@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { insertApplication, upsertJob } from '@wma/db';
+import { insertApplication, ledger, upsertJob } from '@wma/db';
 import { dropAlreadyApplied } from '../../src/discovery/applied';
 import { discover } from '../../src/discovery/discover';
 import type { RemovedCompany, SourceAdapter } from '../../src/discovery/types';
@@ -213,5 +213,44 @@ describe('dropAlreadyApplied', () => {
     });
     expect((await dropAlreadyApplied(a.handle, a.userId, [c])).dropped).toHaveLength(1);
     expect((await dropAlreadyApplied(b.handle, b.userId, [c])).dropped).toHaveLength(0);
+  });
+
+  it('suppresses an undated Greenhouse role recorded by hand in the ledger (manual check, isolated)', async () => {
+    const t = await env.makeTenant();
+    const other = await env.makeTenant();
+    const record = (
+      status: 'draft' | 'recorded',
+      url: string,
+      kind: 'application' | 'attempt' = 'application',
+    ) =>
+      ledger.recordActivity(t.handle, t.userId, {
+        idempotency_key: `test-${Math.random().toString(36).slice(2)}`,
+        status,
+        classification: { type: 'employment', variant: 'primary' },
+        kind,
+        new_organization: { display_name: 'Acorn Example' },
+        new_opportunity: { role_title: 'Backend Engineer', url },
+        duplicate_decision: { confirm_new: true },
+        facts: {
+          occurred: { precision: 'unknown' },
+          result: status === 'draft' ? null : kind === 'attempt' ? 'failed' : 'submitted',
+        },
+      });
+    await record('recorded', 'https://boards.greenhouse.io/acorn/jobs/4012345?gh_src=feed');
+    await record('draft', 'https://boards.greenhouse.io/acorn/jobs/4012346');
+    await record('recorded', 'https://boards.greenhouse.io/acorn/jobs/4012347', 'attempt');
+    const posted = (id: string, suffix = '') =>
+      candidate({
+        title: 'Backend Engineer',
+        url: `https://job-boards.greenhouse.io/acorn/jobs/${id}${suffix}`,
+      });
+    const tracked = posted('4012345', '?utm_source=linkedin&gh_src=x#app');
+    const draftOnly = posted('4012346');
+    const failedOnly = posted('4012347');
+    const r = await dropAlreadyApplied(t.handle, t.userId, [tracked, draftOnly, failedOnly]);
+    expect(r.dropped).toEqual([tracked]);
+    expect(r.kept).toEqual([draftOnly, failedOnly]);
+    // Another tenant's suppression is unchanged.
+    expect((await dropAlreadyApplied(other.handle, other.userId, [tracked])).dropped).toEqual([]);
   });
 });
