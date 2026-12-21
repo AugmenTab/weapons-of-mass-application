@@ -4,6 +4,15 @@ An agent that runs a job search end to end: builds a profile from your connected
 
 Hackathon MVP of a multi-tenant SaaS.
 
+## Personal instance (Record mode)
+
+```bash
+pnpm install --frozen-lockfile
+pnpm personal:up        # private local workspace on 127.0.0.1; prints the URL and secret file location
+```
+
+A local, single-owner record of employment and commercial activity that needs no provider login and performs no external actions. Start with [docs/personal/README.md](docs/personal/README.md).
+
 ## Documents
 
 | File | What it is |

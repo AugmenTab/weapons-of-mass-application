@@ -1,0 +1,25 @@
+# Personal instance Postgres. Started only by `pnpm personal:up`, which passes the project name
+# (-p) and the generated, owner-only settings file (--env-file). Loopback-only binding, a private
+# named volume per project, generated credentials and a health check. Independent of the legacy
+# docker-compose.yml: no file merging, so no port list can be inherited.
+services:
+  postgres:
+    image: postgres:16
+    labels:
+      woma.personal: '1'
+    environment:
+      POSTGRES_USER: ${WMA_PG_USER:?run pnpm personal:up}
+      POSTGRES_PASSWORD: ${WMA_PG_PASSWORD:?run pnpm personal:up}
+      POSTGRES_DB: ${WMA_PG_DB:?run pnpm personal:up}
+    ports:
+      - '127.0.0.1:${WMA_PG_PORT:?run pnpm personal:up}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: 'no'
+volumes:
+  pgdata: {}

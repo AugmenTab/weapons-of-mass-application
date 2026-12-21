@@ -1,0 +1,384 @@
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  closeSync,
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  cpSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join, relative, resolve, sep } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { spawn } from 'node:child_process';
+import { runMigrations } from '../migrate';
+import { ArchiveCipherError, decryptArchive, encryptArchive } from '../vault/archive';
+import { execSync } from './exec';
+import {
+  ensureLayout,
+  ensurePrivateDir,
+  initConfig,
+  OpsError,
+  psqlOwner,
+  startPostgres,
+  stopPostgres,
+  writePrivateFile,
+} from './instance';
+import {
+  ownerUrl,
+  personalPaths,
+  resolveAbsolute,
+  type PersonalConfig,
+  type PersonalPaths,
+} from './paths';
+import { endAllSessions, hashOwnerSecret, newOwnerSecret, rotateOwnerSecret } from './provision';
+
+export const BACKUP_FORMAT = 'woma-backup';
+export const BACKUP_VERSION = 1;
+
+export class BackupError extends Error {
+  constructor(
+    readonly kind: 'wrong_key' | 'damaged' | 'format' | 'integrity' | 'refused',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'BackupError';
+  }
+}
+
+/** Default key location: outside the data directory, so data and key are not in one place. */
+export function defaultKeyFile(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.WMA_BACKUP_KEY_FILE) return resolveAbsolute(env.WMA_BACKUP_KEY_FILE);
+  const base = env.XDG_CONFIG_HOME ? resolve(env.XDG_CONFIG_HOME) : join(homedir(), '.config');
+  return join(base, 'woma', 'backup.key');
+}
+
+export function loadKey(
+  file: string,
+  opts: { create: boolean },
+): { key: Buffer; created: boolean } {
+  if (existsSync(file)) {
+    const key = Buffer.from(readFileSync(file, 'utf8').trim(), 'base64');
+    if (key.length !== 32)
+      throw new BackupError('wrong_key', 'the backup key file is not a 32-byte key');
+    return { key, created: false };
+  }
+  if (!opts.create) throw new BackupError('wrong_key', 'the backup key file does not exist');
+  const key = randomBytes(32);
+  writePrivateFile(file, key.toString('base64') + '\n');
+  return { key, created: true };
+}
+
+export const sha256File = async (file: string): Promise<string> => {
+  const h = createHash('sha256');
+  await pipeline(createReadStream(file), h);
+  return h.digest('hex');
+};
+
+export interface ManifestEntry {
+  path: string;
+  sha256: string;
+  bytes: number;
+}
+
+export interface BackupManifest {
+  format: typeof BACKUP_FORMAT;
+  version: number;
+  created_at: string;
+  schema: { migrations: number; latest_tag: string | null };
+  components: ManifestEntry[];
+}
+
+function walkFiles(root: string): string[] {
+  const out: string[] = [];
+  if (!existsSync(root)) return out;
+  const walk = (dir: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isSymbolicLink()) continue; // never follow links out of the store
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile()) out.push(p);
+    }
+  };
+  walk(root);
+  return out.sort();
+}
+
+function journalTags(): string[] {
+  const j = JSON.parse(
+    readFileSync(resolve(import.meta.dirname, '../../drizzle/meta/_journal.json'), 'utf8'),
+  ) as { entries: Array<{ tag: string }> };
+  return j.entries.map((e) => e.tag);
+}
+
+function runToFile(
+  args: string[],
+  file: string,
+  input?: string,
+): Promise<{ code: number; stderr: string }> {
+  return new Promise((res, rej) => {
+    const fd = openSync(file, 'w', 0o600);
+    const inFd = input ? openSync(input, 'r') : 'ignore';
+    const child = spawn('docker', args, { stdio: [inFd, fd, 'pipe'] });
+    let stderr = '';
+    child.stderr!.on('data', (d) => (stderr += d));
+    child.on('error', rej);
+    child.on('close', (code) => {
+      closeSync(fd);
+      if (typeof inFd === 'number') closeSync(inFd);
+      res({ code: code ?? 1, stderr });
+    });
+  });
+}
+
+function composeArgs(paths: PersonalPaths, cfg: PersonalConfig, rest: string[]): string[] {
+  return [
+    'compose',
+    '-f',
+    resolve(import.meta.dirname, '../../../../deploy/personal/compose.yaml'),
+    '-p',
+    cfg.WMA_COMPOSE_PROJECT,
+    '--env-file',
+    paths.configFile,
+    ...rest,
+  ];
+}
+
+/**
+ * One consistent, encrypted snapshot of everything the instance holds: the database (pg_dump,
+ * custom format) and the file store, with per-component checksums and the schema revision. Writes
+ * are quiesced with the maintenance flag while the snapshot is taken.
+ */
+export async function createBackup(
+  paths: PersonalPaths,
+  cfg: PersonalConfig,
+  opts: { keyFile: string; outDir?: string; now?: Date },
+): Promise<{
+  archive: string;
+  sha256: string;
+  bytes: number;
+  manifest: BackupManifest;
+  keyCreated: boolean;
+}> {
+  const { key, created } = loadKey(opts.keyFile, { create: true });
+  const outDir = opts.outDir ? resolveAbsolute(opts.outDir) : paths.backupsDir;
+  ensurePrivateDir(outDir);
+  const staging = mkdtempSync(join(outDir, '.staging-'));
+  const now = opts.now ?? new Date();
+  writePrivateFile(paths.maintenanceFile, now.toISOString());
+  try {
+    await new Promise((r) => setTimeout(r, 300)); // let in-flight writes finish
+    const dump = join(staging, 'db.dump');
+    const r = await runToFile(
+      composeArgs(paths, cfg, [
+        'exec',
+        '-T',
+        'postgres',
+        'pg_dump',
+        '-U',
+        cfg.WMA_PG_USER,
+        '-d',
+        cfg.WMA_PG_DB,
+        '-Fc',
+      ]),
+      dump,
+    );
+    if (r.code !== 0 || statSync(dump).size === 0) {
+      throw new OpsError(`pg_dump failed: ${r.stderr.trim()}`);
+    }
+    const [count] = psqlOwner(paths, cfg, 'select count(*) from drizzle.__drizzle_migrations');
+    const migrations = Number(count);
+    const tags = journalTags();
+    if (existsSync(paths.filesDir))
+      cpSync(paths.filesDir, join(staging, 'files'), { recursive: true, verbatimSymlinks: true });
+    const components: ManifestEntry[] = [];
+    for (const f of walkFiles(staging)) {
+      components.push({
+        path: relative(staging, f).split(sep).join('/'),
+        sha256: await sha256File(f),
+        bytes: statSync(f).size,
+      });
+    }
+    const manifest: BackupManifest = {
+      format: BACKUP_FORMAT,
+      version: BACKUP_VERSION,
+      created_at: now.toISOString(),
+      schema: { migrations, latest_tag: tags[migrations - 1] ?? null },
+      components,
+    };
+    writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2), {
+      mode: 0o600,
+    });
+    const tar = join(outDir, `.${randomBytes(6).toString('hex')}.tar`);
+    const t = execSync('tar', ['-C', staging, '-cf', tar, '.']);
+    if (t.code !== 0) throw new OpsError(`tar failed: ${t.stderr.trim()}`);
+    const stamp = now
+      .toISOString()
+      .replace(/[-:]/g, '')
+      .replace(/\.\d+Z$/, 'Z');
+    const archive = join(outDir, `woma-backup-${stamp}.wbk`);
+    try {
+      await encryptArchive(tar, archive, key);
+    } finally {
+      rmSync(tar, { force: true });
+    }
+    return {
+      archive,
+      sha256: await sha256File(archive),
+      bytes: statSync(archive).size,
+      manifest,
+      keyCreated: created,
+    };
+  } finally {
+    rmSync(paths.maintenanceFile, { force: true });
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+/** Decrypts and verifies an archive into a fresh private directory; returns it and the manifest. */
+export async function openArchive(
+  archive: string,
+  keyFile: string,
+): Promise<{ dir: string; manifest: BackupManifest; cleanup(): void }> {
+  if (!existsSync(archive)) throw new BackupError('format', 'the archive does not exist');
+  const { key } = loadKey(keyFile, { create: false });
+  const dir = mkdtempSync(join(tmpdir(), 'woma-restore-'));
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  try {
+    const tar = join(dir, 'archive.tar');
+    try {
+      await decryptArchive(archive, tar, key);
+    } catch (e) {
+      if (e instanceof ArchiveCipherError) throw new BackupError(e.kind, e.message);
+      throw e;
+    }
+    const content = join(dir, 'content');
+    mkdirSync(content, { mode: 0o700 });
+    const x = execSync('tar', [
+      '-C',
+      content,
+      '--no-same-owner',
+      '--no-same-permissions',
+      '-xf',
+      tar,
+    ]);
+    rmSync(tar, { force: true });
+    if (x.code !== 0) throw new BackupError('damaged', 'the archive content could not be unpacked');
+    const manifestFile = join(content, 'manifest.json');
+    if (!existsSync(manifestFile)) throw new BackupError('format', 'the archive has no manifest');
+    const manifest = JSON.parse(readFileSync(manifestFile, 'utf8')) as BackupManifest;
+    if (manifest.format !== BACKUP_FORMAT || manifest.version !== BACKUP_VERSION) {
+      throw new BackupError('format', 'unsupported backup format');
+    }
+    const listed = new Set(manifest.components.map((c) => c.path));
+    for (const c of manifest.components) {
+      if (c.path.includes('..') || c.path.startsWith('/'))
+        throw new BackupError('integrity', 'unsafe path in manifest');
+      const f = join(content, c.path);
+      if (!existsSync(f) || statSync(f).size !== c.bytes || (await sha256File(f)) !== c.sha256) {
+        throw new BackupError('integrity', `checksum mismatch for ${c.path}`);
+      }
+    }
+    for (const f of walkFiles(content)) {
+      const rel = relative(content, f).split(sep).join('/');
+      if (rel !== 'manifest.json' && !listed.has(rel))
+        throw new BackupError('integrity', `unlisted file ${rel}`);
+    }
+    if (manifest.schema.migrations > journalTags().length) {
+      throw new BackupError('refused', 'the archive comes from a newer schema than this checkout');
+    }
+    return { dir: content, manifest, cleanup };
+  } catch (e) {
+    cleanup();
+    throw e;
+  }
+}
+
+export interface RestoreResult {
+  home: string;
+  manifest: BackupManifest;
+  counts: Record<string, number>;
+}
+
+/**
+ * Restores into a new, isolated target: a new storage root, compose project, volume, ports and
+ * credentials. Never in place. The archive is decrypted and verified before anything is created;
+ * live sessions are not carried over and the restored owner gets a new secret.
+ */
+export async function restoreBackup(
+  archive: string,
+  target: string,
+  opts: { keyFile: string; currentHome: string; env?: NodeJS.ProcessEnv },
+): Promise<RestoreResult> {
+  const home = resolveAbsolute(target);
+  if (home === resolveAbsolute(opts.currentHome)) {
+    throw new BackupError(
+      'refused',
+      'refusing to restore over the current instance; choose a new target',
+    );
+  }
+  if (existsSync(home) && readdirSync(home).length > 0) {
+    throw new BackupError('refused', 'the restore target exists and is not empty');
+  }
+  const opened = await openArchive(archive, opts.keyFile);
+  try {
+    const paths = personalPaths(home);
+    const { cfg } = await initConfig(paths, opts.env ?? process.env);
+    ensureLayout(paths);
+    await startPostgres(paths, cfg);
+    psqlOwner(
+      paths,
+      cfg,
+      `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'wma_app') THEN EXECUTE format('CREATE ROLE wma_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', '${cfg.WMA_APP_DB_PASSWORD}'); END IF; END $$`,
+    );
+    const out = join(opened.dir, 'restore.log');
+    const r = await runToFile(
+      composeArgs(paths, cfg, [
+        'exec',
+        '-T',
+        'postgres',
+        'pg_restore',
+        '-U',
+        cfg.WMA_PG_USER,
+        '-d',
+        cfg.WMA_PG_DB,
+        '--exit-on-error',
+        '--no-owner',
+        '--role',
+        cfg.WMA_PG_USER,
+      ]),
+      out,
+      join(opened.dir, 'db.dump'),
+    );
+    if (r.code !== 0)
+      throw new OpsError(`pg_restore failed: ${r.stderr.trim().split('\n').slice(-3).join(' ')}`);
+    psqlOwner(paths, cfg, `GRANT CONNECT ON DATABASE "${cfg.WMA_PG_DB}" TO wma_app`);
+    await runMigrations({ url: ownerUrl(cfg), appPassword: cfg.WMA_APP_DB_PASSWORD });
+    const files = join(opened.dir, 'files');
+    if (existsSync(files)) cpSync(files, paths.filesDir, { recursive: true });
+    for (const c of opened.manifest.components.filter((x) => x.path.startsWith('files/'))) {
+      const f = join(paths.filesDir, c.path.slice('files/'.length));
+      if (!existsSync(f) || (await sha256File(f)) !== c.sha256) {
+        throw new BackupError('integrity', `restored file differs: ${c.path}`);
+      }
+    }
+    await endAllSessions(ownerUrl(cfg));
+    const secret = newOwnerSecret();
+    writePrivateFile(paths.ownerSecretFile, secret + '\n');
+    await rotateOwnerSecret(ownerUrl(cfg), hashOwnerSecret(secret));
+    const counts: Record<string, number> = {};
+    for (const t of ['users', 'local_installation', 'sessions']) {
+      counts[t] = Number(psqlOwner(paths, cfg, `select count(*) from ${t}`)[0]);
+    }
+    stopPostgres(paths, cfg);
+    return { home, manifest: opened.manifest, counts };
+  } finally {
+    opened.cleanup();
+  }
+}
