@@ -46,6 +46,8 @@ export interface LedgerReadRow {
   opportunity_variant: string | null;
   opportunity_id: string | null;
   opportunity_label: string | null;
+  /** The address the opportunity was created with; a follow-up's own posting_url is often empty. */
+  opportunity_url: string | null;
   subject_id: string | null;
   subject_kind: string | null;
   subject_label: string | null;
@@ -133,7 +135,7 @@ export async function readLedgerInTx(
        order by e.activity_id, e.revision desc
     )
     select a.id as activity_id, a.kind, a.domain, a.opportunity_type, a.opportunity_variant, a.opportunity_id,
-           o.label as opportunity_label, a.subject_id, s.kind as subject_kind, s.label as subject_label,
+           o.label as opportunity_label, o.source_url as opportunity_url, a.subject_id, s.kind as subject_kind, s.label as subject_label,
            s.parent_id as parent_subject_id, a.organization_id, org.display_name as organization_name,
            a.source_namespace, a.source_key, first.seq::text as first_seq, first.recorded_at as first_recorded_at,
            eff.id as event_id, eff.revision, eff.op, eff.status, eff.time_precision, eff.occurred_at,
@@ -161,6 +163,7 @@ export async function readLedgerInTx(
     opportunity_variant: (x.opportunity_variant as string) ?? null,
     opportunity_id: (x.opportunity_id as string) ?? null,
     opportunity_label: (x.opportunity_label as string) ?? null,
+    opportunity_url: (x.opportunity_url as string) ?? null,
     subject_id: (x.subject_id as string) ?? null,
     subject_kind: (x.subject_kind as string) ?? null,
     subject_label: (x.subject_label as string) ?? null,

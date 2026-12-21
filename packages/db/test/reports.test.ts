@@ -862,6 +862,75 @@ describe('time (02-B)', () => {
 });
 
 describe('late evidence and delayed outcomes (02-B)', () => {
+  it("a follow-up without its own posting address uses its opportunity's, so it is not flagged", async () => {
+    const o = await owner();
+    const app = await ledger.recordActivity(
+      o.handle,
+      o.userId,
+      {
+        idempotency_key: k(),
+        classification: { type: 'employment', variant: 'primary' },
+        kind: 'application',
+        new_organization: { display_name: 'Rowan Example' },
+        new_opportunity: { role_title: 'Engineer' },
+        facts: {
+          occurred: { precision: 'date', date: '2026-12-14' },
+          result: 'submitted',
+          method: 'online',
+          posting_url: 'https://rowan.example/jobs/3?utm_source=board',
+        },
+      },
+      o.deps,
+    );
+    const interview = await ledger.recordActivity(
+      o.handle,
+      o.userId,
+      {
+        idempotency_key: k(),
+        classification: { type: 'employment', variant: 'primary' },
+        kind: 'interview',
+        opportunity_id: app.opportunity_id,
+        subject_id: app.subject_id,
+        organization_id: app.organization_id,
+        facts: {
+          occurred: { precision: 'date', date: '2026-12-16' },
+          result: 'completed',
+          method: 'video',
+        },
+      },
+      o.deps,
+    );
+    const r = await create(o, employment('2026-12-13', '2026-12-19'));
+    const row = (kind: string) => r.data.rows.find((x) => x.kind === kind)!;
+    expect(row('application').address).toBe('https://rowan.example/jobs/3');
+    expect(row('interview').address).toBe('https://rowan.example/jobs/3');
+    await reports.selectForWeek(
+      o.handle,
+      o.userId,
+      {
+        week_start: '2026-12-13',
+        activity_id: interview.activity_id,
+        revision: 1,
+        reviewed_assisted: false,
+      },
+      'America/Chicago',
+      o.deps,
+    );
+    const weekly = await create(o, {
+      version: 1,
+      request_key: k(),
+      type: 'weekly',
+      start: '2026-12-13',
+      end: '2026-12-19',
+    });
+    expect(weekly.data.rows.map((x) => [x.kind, x.address])).toEqual([
+      ['interview', 'https://rowan.example/jobs/3'],
+    ]);
+    expect(weekly.data.warnings.map((w) => w.message).join('\n')).not.toMatch(
+      /Rowan Example: missing/,
+    );
+  });
+
   it('a late receipt, a correction and a later rejection never move the submission', async () => {
     const o = await owner();
     const app = await ledger.recordActivity(

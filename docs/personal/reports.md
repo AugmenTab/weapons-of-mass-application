@@ -70,7 +70,7 @@ continuation pages.
 | Activity | Applied for a job, Interviewed, Contacted an employer, Attended a job fair or Other work-search activity, from the action. |
 | Type of job | Role title. |
 | Employer, service or agency | Organization display name. |
-| Street or internet address | Contact street, otherwise the posting address (scheme, host and path only). |
+| Street or internet address | Contact street, otherwise the posting address (scheme, host and path only): the activity's own, else the one its opportunity was recorded with, so a follow-up interview needs no retyping. |
 | City, State, ZIP, Phone, Person contacted, Email, fax or website | The activity's contact snapshot. |
 | Posting intermediary | Contact snapshot (a job board or agency, if you entered one). |
 | Contact method | Online, Email, Phone, In person, Mail, Fax, Video, Other or Unknown. |

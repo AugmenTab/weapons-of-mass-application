@@ -295,7 +295,12 @@ function employmentModel(ctx: BuildContext) {
       organization: r.organization_name ?? r.contact.organization_name ?? null,
       title: r.role_title ?? r.opportunity_label ?? null,
       candidacy: r.subject_id ? publicRowId(ctx.rowSalt, r.subject_id) : null,
-      address: publicAddress(r.posting_url) ?? publicAddress(r.contact.web_address),
+      // A follow-up (interview, confirmation) rarely repeats the posting address: fall back to the
+      // address its opportunity was recorded with, then the contact's website.
+      address:
+        publicAddress(r.posting_url) ??
+        publicAddress(r.opportunity_url) ??
+        publicAddress(r.contact.web_address),
       contact: emptyContact(r.contact),
       receipt,
       evidence_count: r.evidence.filter((e) => !e.removed_at).length,
