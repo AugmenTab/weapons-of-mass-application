@@ -95,6 +95,9 @@ const NETWORK_IDLE_MS = 8_000;
 const STABLE_MS = 500;
 const STABLE_MAX_MS = 10_000;
 const RESULTS_WAIT_MS = 1_500;
+const PICK_ATTEMPTS = 4;
+const STALE_ROW_MS = 1_000;
+const REREAD_MS = 150;
 const MAX_STEPS = 12;
 const STEP_WAIT_MS = 3_000;
 
@@ -498,34 +501,50 @@ async function chooseOne(page: Page, q: Question, wanted: string): Promise<void>
   }
 }
 
-/** Clicks the first option that matches by the first mode that has a hit; returns its text. */
+/**
+ * Clicks the first option that matches by the first mode that has a hit; returns its text.
+ * A list can be rebuilt between reading it and clicking (filtered results arriving one per
+ * keystroke): the stamped row is then gone, so the list is read again and the match chosen anew,
+ * a bounded number of times, instead of waiting on a row that no longer exists.
+ */
 async function pickOption(
   page: Page,
+  q: Question,
   rows: OptionRow[],
   value: string,
   modes: Array<'equals' | 'starts' | 'contains'>,
   shortest = false,
 ): Promise<string | null> {
   const v = low(value);
-  if (shortest) {
-    // Rule 44: "United States+1" over "United States Minor Outlying Islands+1".
-    const hit = rows
-      .filter((r) => low(r.text).startsWith(v))
-      .sort((a, b) => a.text.length - b.text.length)[0];
-    if (hit) {
-      await page.locator(`[data-wma-o="${hit.i}"]`).first().click({ timeout: ACTION_TIMEOUT_MS });
-      return hit.text;
+  const choose = (list: OptionRow[]): OptionRow | undefined => {
+    if (shortest) {
+      // Rule 44: "United States+1" over "United States Minor Outlying Islands+1".
+      return list
+        .filter((r) => low(r.text).startsWith(v))
+        .sort((a, b) => a.text.length - b.text.length)[0];
     }
-    return null;
-  }
-  for (const mode of modes) {
-    const hit = rows.find((r) => {
-      const t = low(r.text);
-      return mode === 'equals' ? t === v : mode === 'starts' ? t.startsWith(v) : t.includes(v);
-    });
-    if (hit) {
-      await page.locator(`[data-wma-o="${hit.i}"]`).first().click({ timeout: ACTION_TIMEOUT_MS });
+    for (const mode of modes) {
+      const hit = list.find((r) => {
+        const t = low(r.text);
+        return mode === 'equals' ? t === v : mode === 'starts' ? t.startsWith(v) : t.includes(v);
+      });
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  let hit = choose(rows);
+  for (let attempt = 1; hit; attempt++) {
+    const last = attempt >= PICK_ATTEMPTS;
+    const row = page.locator(`[data-wma-o="${hit.i}"]`).first();
+    try {
+      await row.click({ timeout: last ? ACTION_TIMEOUT_MS : STALE_ROW_MS });
       return hit.text;
+    } catch (e) {
+      // Only a row that disappeared is retried; a row that is there but will not take the click
+      // fails as before.
+      if (last || (await row.count()) > 0) throw e;
+      await sleep(REREAD_MS);
+      hit = choose(await collectOptions(page, q, 0, 0));
     }
   }
   return null;
@@ -538,7 +557,7 @@ async function fillCombobox(page: Page, q: Question, intent: Intent): Promise<vo
   await control.click({ timeout: ACTION_TIMEOUT_MS });
   let rows = await collectOptions(page, q, OPTIONS_WAIT_MS, OPTIONS_EARLY_MS);
   if (rows.length > 0) {
-    const first = await pickOption(page, rows, text, ['equals', 'starts'], isPhoneCountry(q));
+    const first = await pickOption(page, q, rows, text, ['equals', 'starts'], isPhoneCountry(q));
     if (first !== null) {
       intent.chosen = first;
       return;
@@ -550,6 +569,7 @@ async function fillCombobox(page: Page, q: Question, intent: Intent): Promise<vo
     rows = await waitForResults(page, q, text, before, RESULTS_WAIT_MS);
     const second = await pickOption(
       page,
+      q,
       rows,
       text,
       ['equals', 'starts', 'contains'],
@@ -569,7 +589,7 @@ async function fillCombobox(page: Page, q: Question, intent: Intent): Promise<vo
     await control.pressSequentially(text, { delay: 15 });
   });
   rows = await waitForResults(page, q, text, [], TYPED_OPTIONS_WAIT_MS);
-  const picked = await pickOption(page, rows, text, ['equals', 'starts', 'contains']);
+  const picked = await pickOption(page, q, rows, text, ['equals', 'starts', 'contains']);
   if (picked !== null) intent.chosen = picked;
   // None within 3 s: the typed text stays. A free-text autocomplete keeps it; a select-style
   // combobox has no committed selection then, which the verification reports (rule 9).
