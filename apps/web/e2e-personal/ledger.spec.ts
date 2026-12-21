@@ -9,16 +9,23 @@ function syntheticReceipt(name: string, text: string): string {
   return path;
 }
 
-test('01-A: record an application with a receipt in under a minute, then find it again', async ({ page }) => {
+test('01-A: record an application with a receipt in under a minute, then find it again', async ({
+  page,
+}) => {
   const done = guardEgress(page);
   await signIn(page);
-  const receipt = syntheticReceipt('synthetic-receipt-a.txt', 'Synthetic receipt: Willow Example received your application.\n');
+  const receipt = syntheticReceipt(
+    'synthetic-receipt-a.txt',
+    'Synthetic receipt: Willow Example received your application.\n',
+  );
   const started = Date.now();
   await page.getByRole('link', { name: 'Record', exact: true }).click();
   await expect(page.getByLabel('What was it for?')).toHaveValue('employment:primary');
   await page.getByLabel('Employer').fill('Willow Example');
   await page.getByLabel('Role').fill('Platform Engineer');
-  await page.getByLabel('Posting address (optional)').fill('https://willow.example/jobs/7?utm_source=board');
+  await page
+    .getByLabel('Posting address (optional)')
+    .fill('https://willow.example/jobs/7?utm_source=board');
   await page.getByLabel('Date', { exact: true }).fill('2026-12-15');
   await page.getByLabel('Result').selectOption('submitted');
   await page.getByLabel('Choose files, or drop them here').setInputFiles(receipt);
@@ -56,7 +63,9 @@ test('01-A: record an application with a receipt in under a minute, then find it
   // Correct with a reason: the history keeps both versions.
   await page.getByRole('button', { name: 'Correct this activity…' }).click();
   await page.getByLabel('Date', { exact: true }).fill('2026-12-17');
-  await page.getByLabel('Reason for the correction (required)').fill('The interview was a day earlier');
+  await page
+    .getByLabel('Reason for the correction (required)')
+    .fill('The interview was a day earlier');
   await page.getByRole('button', { name: 'Save correction' }).click();
   await expect(page.getByText('Correction saved')).toBeVisible();
   await expect(page.getByText('Reason: The interview was a day earlier')).toBeVisible();
@@ -97,19 +106,21 @@ test('01-B and 01-H: every manual entry path saves without fake jobs', async ({ 
   await page.getByLabel('What was it for?').selectOption('deliverable:batch');
   await page.getByLabel('What happened?').selectOption('proposal');
   await page.getByLabel('Client or counterparty (optional)').fill('Maple Example');
-  await page.getByLabel('Opportunity label').fill('Reconciliation');
+  await page.getByLabel('Opportunity label').fill('Spreadsheet cleanup');
   await page.getByLabel('Date', { exact: true }).fill('2026-12-14');
   await page.getByLabel('Result').selectOption('submitted');
   await page.getByLabel('Amount').fill('250.00');
   await page.getByLabel('Basis').selectOption('per_batch');
   await page.screenshot({ path: evidence('01-entry-proposal.png'), fullPage: true });
   await page.getByRole('button', { name: 'Record activity' }).click();
-  await expect(page.getByRole('heading', { name: 'Proposal: Reconciliation' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Proposal: Spreadsheet cleanup' })).toBeVisible();
   await page.getByRole('link', { name: 'Record engagement' }).click();
   await page.getByLabel('Date', { exact: true }).fill('2026-12-15');
   await page.getByLabel('Result').selectOption('agreed');
   await page.getByRole('button', { name: 'Record activity' }).click();
-  await expect(page.getByRole('heading', { name: 'Engagement: Reconciliation' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Engagement: Spreadsheet cleanup' }),
+  ).toBeVisible();
 
   // An idea with only a label and a note.
   await go();
@@ -125,9 +136,9 @@ test('01-B and 01-H: every manual entry path saves without fake jobs', async ({ 
   // Histories stay separate: the commercial items are not in the employment view.
   await page.goto('/ledger');
   await expect(page.getByRole('link', { name: 'Platform Engineer' }).first()).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Reconciliation' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Spreadsheet cleanup' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Commercial' }).click();
-  await expect(page.getByRole('link', { name: 'Reconciliation' })).toHaveCount(2);
+  await expect(page.getByRole('link', { name: 'Spreadsheet cleanup' })).toHaveCount(2);
   await expect(page.getByRole('link', { name: 'Platform Engineer' })).toHaveCount(0);
   await page.screenshot({ path: evidence('01-commercial-history.png'), fullPage: true });
   done();

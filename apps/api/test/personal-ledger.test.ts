@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
@@ -266,5 +266,48 @@ describe('/api/ledger (01-A, 01-C, 01-E)', () => {
       display_name: 'Acorn Example',
       roles: ['employer'],
     });
+  });
+
+  it('imports CSV: template, preview writes nothing, commit once, explicit refusals', async () => {
+    const csv = readFileSync(
+      join(__dirname, '../../../packages/db/test/fixtures/ledger/activities.csv'),
+      'utf8',
+    );
+    const tpl = await call('/api/ledger/import/template/mixed-v2');
+    expect(tpl.headers.get('content-disposition')).toMatch(/^attachment/);
+    expect(await tpl.text()).toMatch(/^external_id,opportunity_key/);
+    expect((await call('/api/ledger/import/template/other')).status).toBe(400);
+    const before = Number((await owner.query('select count(*) from ledger_events')).rows[0].count);
+    const preview = await call('/api/ledger/import/preview', { method: 'POST', body: { csv } });
+    expect(preview.status).toBe(200);
+    // The Acorn posting was already recorded by hand above, so its rows ask for a check.
+    const counts = ((await preview.json()) as { counts: Record<string, number> }).counts;
+    expect(counts).toMatchObject({ total: 14, invalid: 1 });
+    expect(counts.valid! + counts.review!).toBe(13);
+    expect(counts.review).toBeGreaterThan(0);
+    expect(Number((await owner.query('select count(*) from ledger_events')).rows[0].count)).toBe(
+      before,
+    );
+    const body = { csv, batch_key: `batch-${randomUUID()}`, include: ['A01', 'B01'] };
+    const first = await call('/api/ledger/import/commit', { method: 'POST', body });
+    expect(first.status).toBe(201);
+    expect(((await first.json()) as { counts: object }).counts).toMatchObject({ accepted: 2 });
+    const replay = await call('/api/ledger/import/commit', { method: 'POST', body });
+    expect(replay.status).toBe(200);
+    const unknown = await call('/api/ledger/import/preview', {
+      method: 'POST',
+      body: { csv: 'when,what\n1,2\n' },
+    });
+    expect(unknown.status).toBe(400);
+    expect(((await unknown.json()) as { code: string }).code).toBe('unknown_layout');
+    const cross = await app.request(
+      req('/api/ledger/import/commit', {
+        method: 'POST',
+        cookie,
+        body,
+        headers: { origin: 'https://evil.example' },
+      }),
+    );
+    expect(cross.status).toBe(403);
   });
 });

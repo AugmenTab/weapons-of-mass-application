@@ -1,6 +1,6 @@
 # Personal instance (Record mode)
 
-A private, local workspace for recording your own employment and commercial history. It runs on your machine, binds only to 127.0.0.1, and needs no Google account, model, mailbox, browser worker or profile. It never applies, sends mail, contacts anyone, fetches postings or runs background work. See [record-mode.md](record-mode.md) for the guarantees and [capability-inventory.md](capability-inventory.md) for what is turned off.
+A private, local workspace for recording your own employment and commercial history. It runs on your machine, binds only to 127.0.0.1, and needs no Google account, model, mailbox, browser worker or profile. It never applies, sends mail, contacts anyone, fetches postings or runs background work. See [record-mode.md](record-mode.md) for the guarantees, [capability-inventory.md](capability-inventory.md) for what is turned off, and [ledger.md](ledger.md) for recording, evidence and importing history.
 
 ## Prerequisites
 
@@ -40,6 +40,7 @@ Repeated `personal:up` runs reuse the settings, data and secret. Nothing is rese
 | `pnpm personal:backup --recover` | Undoes what an interrupted backup left: resumes writes and removes its unencrypted staging folder. See *An interrupted backup*. |
 | `pnpm personal:restore ARCHIVE --target NEW_DIR` | Verifies the archive, then restores it into a new, separate instance: new storage root, compose project, volume, ports, credentials and owner secret. Refuses the current instance or any non-empty directory. Live sessions are not carried over. |
 | `pnpm personal:rotate-secret` | Issues a new owner secret and ends every session. Use it after losing the secret file, or as routine rotation. |
+| `pnpm personal:reconcile-files` | Compares stored evidence files with their recorded hashes. Marks missing or damaged ones, and deletes nothing. |
 | `pnpm test:personal` | Fresh synthetic end-to-end run in throwaway directories, projects and ports. |
 
 ## Where things live
@@ -122,10 +123,10 @@ Stop the instance with `personal:down`, keep its encrypted backup, then check ou
 
 - `pnpm db:test-up && pnpm db:test-reset` provides the isolated integration-test database. Set `TEST_DATABASE_URL=postgres://wma:wma@127.0.0.1:55432/wma_test`, then run `pnpm test`.
 - `pnpm test:personal` starts everything from scratch:
-  1. Checks the browser flows with an egress monitor.
-  2. Restarts the instance twice.
+  1. Checks the browser flows with an egress monitor, including ledger quick entry, every manual entry path and CSV import.
+  2. Restarts the instance twice. Imports a synthetic history with a linked receipt, then checks that the ledger and files are identical after another restart.
   3. Backs it up, then checks that wrong keys, altered archives and invalid archives are refused, and that restoring in place is refused.
-  4. Restores into a second instance and signs in to it.
+  4. Restores into a second instance and signs in to it. Checks that its ledger events, links, evidence and file hashes match the original, and that the receipt downloads unchanged.
   5. Removes the throwaway projects.
 
   Evidence, meaning screenshots, a status transcript and `summary.json`, stays in the printed temporary directory, outside the repository.

@@ -1,0 +1,15 @@
+external_id,application_key,employer,role,url,kind,occurred,zone,mode,result,method,evidence,notes
+A01,A,Acorn Example,Backend Engineer,https://acorn.example/jobs/101?utm_source=demo,application,2026-12-12T23:59:00-06:00,America/Chicago,personal,submitted,online,self_recorded,PRIVATE_SENTINEL_42
+A02,A,Acorn Example,Backend Engineer,https://acorn.example/jobs/101,confirmation,2026-12-13T00:02:00-06:00,America/Chicago,personal,received,email,email,Link synthetic receipt separately
+A03,A,Acorn Example,Backend Engineer,https://acorn.example/jobs/101,interview,2026-12-15,America/Chicago,personal,completed,phone,none,First interview
+A04,A,Acorn Example,Backend Engineer,https://acorn.example/jobs/101,outcome,2026-12-17,America/Chicago,personal,rejected,email,none,Incoming decision
+B01,B,"Birch, Example",Developer,https://birch.example/openings/B,application,2026-12-13,America/Chicago,personal,submitted,online,self_recorded,No receipt yet
+C01,C,Cedar Example,API Engineer,https://cedar.example/c,application,2026-12-14,America/Chicago,assisted,submitted,online,page,Synthetic prior assisted history
+D01,D,Dogwood Example,Software Engineer,https://dogwood.example/d,application,2026-12-15,America/Chicago,autonomous,submitted,online,email,Synthetic prior automated history
+E01,E,Elm Example,Engineer,https://elm.example/e,attempt,2026-12-16,America/Chicago,personal,failed,online,none,Form failed
+F01,F,Fir Example,Engineer,https://fir.example/f,attempt,2026-12-16,America/Chicago,personal,unconfirmed,online,none,Timeout
+G01,G,Ginkgo Example,Engineer,https://ginkgo.example/g,application,,America/Chicago,personal,submitted,online,self_recorded,Unknown date
+H01,,Hickory Example,Backend Engineer,,employer_contact,2026-12-18,America/Chicago,personal,completed,phone,none,Real action in fixture
+I01,,Indigo Example,Developer,,job_fair,2026-12-19,America/Chicago,personal,attended,in_person,none,Local event in fixture
+J01,J,Juniper Example,Engineer,https://juniper.example/j,application,2026-12-20T00:00:00-06:00,America/Chicago,personal,submitted,online,self_recorded,Next week boundary
+K01,K,Kōwhai Example,Engineer,https://kowhai.example/k,application,2026-02-30,America/Chicago,personal,submitted,online,none,Intentionally invalid date

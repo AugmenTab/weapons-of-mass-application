@@ -4,6 +4,9 @@ import { bodyLimit } from 'hono/body-limit';
 import { z, ZodError } from 'zod';
 import { ledger } from '@wma/db';
 import {
+  ImportCommitInput,
+  ImportFormat,
+  ImportPreviewInput,
   CorrectActivityInput,
   LinkEvidenceInput,
   NewEvidenceInput,
@@ -40,6 +43,12 @@ export function ledgerError(e: unknown, c: Context<PersonalEnv>): Response | nul
   }
   if (e instanceof ledger.EvidenceRejectedError) {
     return c.json({ code: e.code, message: e.message }, e.code === 'too_large' ? 413 : 415);
+  }
+  if (e instanceof ledger.CsvError) {
+    return c.json(
+      { code: e.code, message: e.message },
+      e.code === 'too_large' || e.code === 'too_many_rows' ? 413 : 400,
+    );
   }
   if (e instanceof ledger.LedgerNotFoundError) {
     return c.json({ code: 'not_found', message: 'Not found' }, 404);
@@ -79,12 +88,17 @@ export function ledgerRoutes(filesDir: string | null | undefined): Hono<Personal
     maxSize: 256 * 1024,
     onError: (c) => c.json({ code: 'too_large', message: 'The request is too large.' }, 413),
   });
-  // Evidence uploads stream with their own per-file limit; every other route takes small JSON.
-  r.use('*', async (c, next) =>
-    c.req.method === 'POST' && c.req.path.endsWith('/api/ledger/evidence')
-      ? next()
-      : jsonLimit(c, next),
-  );
+  const importLimit = bodyLimit({
+    maxSize: 3 * 1024 * 1024,
+    onError: (c) => c.json({ code: 'too_large', message: 'The file is too large to import.' }, 413),
+  });
+  // Evidence uploads stream with their own per-file limit; imports carry a CSV file; every other
+  // route takes small JSON.
+  r.use('*', async (c, next) => {
+    if (c.req.method === 'POST' && c.req.path.endsWith('/api/ledger/evidence')) return next();
+    if (c.req.path.includes('/api/ledger/import/')) return importLimit(c, next);
+    return jsonLimit(c, next);
+  });
   const store = () => {
     if (!filesDir) throw new ledger.LedgerNotFoundError('file store');
     return filesDir;
@@ -204,6 +218,26 @@ export function ledgerRoutes(filesDir: string | null | undefined): Hono<Personal
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Content-Security-Policy', "sandbox; default-src 'none'");
     return c.body(Readable.toWeb(file.stream) as ReadableStream);
+  });
+
+  r.get('/import/template/:format', (c) => {
+    const format = ImportFormat.parse(c.req.param('format'));
+    c.header('Content-Type', 'text/csv; charset=utf-8');
+    c.header('Content-Disposition', `attachment; filename="woma-${format}-template.csv"`);
+    return c.body(ledger.importTemplate(format));
+  });
+
+  r.post('/import/preview', async (c) => {
+    const { handle, userId } = c.get('session');
+    const input = ImportPreviewInput.parse(await jsonBody(c));
+    return c.json(await ledger.previewImport(handle, userId, input));
+  });
+
+  r.post('/import/commit', async (c) => {
+    const { handle, userId } = c.get('session');
+    const input = ImportCommitInput.parse(await jsonBody(c));
+    const result = await ledger.commitImport(handle, userId, input, deps(c));
+    return c.json(result, result.replayed ? 200 : 201);
   });
 
   r.onError((e, c) => {

@@ -1189,6 +1189,8 @@ export const ledgerActivities = pgTable(
     sourceKey: text('source_key'),
     /** Set when this activity replaces a voided one under a different classification. */
     reclassifiedFrom: uuid('reclassified_from'),
+    /** SHA-256 of the normalized source row an import created this from (replay detection). */
+    sourceHash: text('source_hash'),
     createdAt: createdAt(),
     // Projection of the latest event (reproducible from ledger_events).
     currentRevision: integer('current_revision').notNull(),

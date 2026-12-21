@@ -1514,3 +1514,12 @@ fieldset.field legend {
     padding: 0.1rem 0;
   }
 }
+
+.ledger-import .mapping {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.5rem 1rem;
+}
+.ledger-table tr.refused td {
+  background: var(--paper-2, rgba(0, 0, 0, 0.03));
+}

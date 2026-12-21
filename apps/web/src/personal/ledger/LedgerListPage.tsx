@@ -91,6 +91,9 @@ export function LedgerListPage() {
     <section>
       <div className="row">
         <h1 className="grow">History</h1>
+        <Link className="button" to="/ledger/import">
+          Import
+        </Link>
         <Link className="button primary" to="/ledger/new">
           Record an activity
         </Link>

@@ -262,6 +262,7 @@ export async function recordActivity(
     actor?: 'user' | 'import';
     sourceNamespace?: string;
     sourceKey?: string | null;
+    sourceHash?: string | null;
     importBatchId?: string | null;
   } = {},
 ): Promise<RecordResult> {
@@ -288,6 +289,7 @@ export async function recordInTx(
     actor?: 'user' | 'import';
     sourceNamespace?: string;
     sourceKey?: string | null;
+    sourceHash?: string | null;
     importBatchId?: string | null;
   } = {},
 ): Promise<RecordResult> {
@@ -351,6 +353,7 @@ export async function recordInTx(
     kind: input.kind,
     sourceNamespace: extra.sourceNamespace ?? 'manual',
     sourceKey: extra.sourceKey ?? null,
+    sourceHash: extra.sourceHash ?? null,
     currentRevision: 1,
     currentEventId: eventId,
     status: input.status,

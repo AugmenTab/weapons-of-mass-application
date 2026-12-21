@@ -199,3 +199,27 @@ export const LinkEvidenceInput = z
   })
   .strict();
 export type LinkEvidenceRequest = z.input<typeof LinkEvidenceInput>;
+
+/** CSV import: preview (validation only) and commit (selected valid rows, once per batch key). */
+export const ImportFormat = z.enum(['legacy-jobs', 'mixed-v2']);
+export const ImportPreviewInput = z
+  .object({
+    /** The file's text, at most 2 MiB (checked again by the parser). */
+    csv: z
+      .string()
+      .min(1)
+      .max(2 * 1024 * 1024),
+    format: ImportFormat.nullable().default(null),
+    namespace: z.string().trim().max(64).nullable().default(null),
+    /** Canonical column -> the file's header, for a layout that is not recognized as-is. */
+    mapping: z.record(z.string(), z.string().max(200)).nullable().default(null),
+    /** Source organization key -> an existing organization id (explicit cross-source links only). */
+    organization_map: z.record(z.string().max(200), id).nullable().default(null),
+  })
+  .strict();
+export type ImportPreviewRequest = z.input<typeof ImportPreviewInput>;
+export const ImportCommitInput = ImportPreviewInput.extend({
+  batch_key: key,
+  include: z.array(z.string().max(200)).max(5000).nullable().default(null),
+}).strict();
+export type ImportCommitRequest = z.input<typeof ImportCommitInput>;

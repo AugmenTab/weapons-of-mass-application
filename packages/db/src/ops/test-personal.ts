@@ -16,6 +16,7 @@ import { BackupError, createBackup, openArchive, restoreBackup } from './backup'
 import { down, status, up } from './cli';
 import { compose, stopApi, WEB_DIR } from './instance';
 import { ownerUrl, personalPaths, readPersonalConfig } from './paths';
+import { ledgerSuite, type PersonalSuite } from './suites';
 
 interface Check {
   id: string;
@@ -39,16 +40,8 @@ async function expectRejects(p: Promise<unknown>, kind: string): Promise<boolean
   }
 }
 
-/** Runs extra suites (phases 01 and 02 register theirs in this list). */
-export const PERSONAL_SUITES: Array<
-  (ctx: {
-    home: string;
-    url: string;
-    secretFile: string;
-    evidence: string;
-    check: typeof check;
-  }) => Promise<void>
-> = [];
+/** Extra suites, in phase order; each runs on the original and on the restored instance. */
+export const PERSONAL_SUITES: PersonalSuite[] = [ledgerSuite];
 
 async function apiSignIn(url: string, secretFile: string): Promise<string | null> {
   const r = await fetch(`${url}/auth/local/signin`, {
@@ -155,7 +148,20 @@ async function main(): Promise<number> {
     );
 
     for (const suite of PERSONAL_SUITES) {
-      await suite({ home: homeA, url: a.url, secretFile: a.secretFile, evidence, check });
+      await suite({
+        home: homeA,
+        url: a.url,
+        secretFile: a.secretFile,
+        evidence,
+        check,
+        phase: 'original',
+        restart: async () => {
+          await down(homeA);
+          const again = await up(homeA);
+          a.url = again.url;
+          return again.url;
+        },
+      });
     }
 
     // 00-F: backup, invalid archive, wrong key, in-place refusal, separate restore.
@@ -225,6 +231,11 @@ async function main(): Promise<number> {
         secretFile: restored.secretFile,
         evidence,
         check,
+        phase: 'restored',
+        restart: async () => {
+          await down(homeB);
+          return (await up(homeB)).url;
+        },
       });
     }
     await down(homeB);

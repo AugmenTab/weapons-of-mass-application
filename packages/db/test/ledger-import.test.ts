@@ -1,0 +1,335 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ledger } from '../src';
+import { setupEnv, type TestEnv } from './helpers';
+
+const fixture = (name: string) => readFileSync(join(__dirname, 'fixtures/ledger', name), 'utf8');
+const LEGACY = fixture('activities.csv');
+const MIXED = fixture('mixed.csv');
+
+let env: TestEnv;
+const deps = { now: () => new Date('2026-12-21T15:00:00Z') };
+const batch = () => `batch-${randomUUID()}`;
+
+beforeAll(async () => {
+  env = await setupEnv();
+});
+afterAll(async () => {
+  await env.cleanup();
+});
+
+const count = async (table: string, tenant: string) =>
+  Number(
+    (await env.owner.query(`select count(*) from ${table} where tenant_id = $1`, [tenant])).rows[0]
+      .count,
+  );
+
+/** The same file with its data rows in reverse order. */
+function reversed(csv: string): string {
+  const { header, records } = ledger.parseCsv(csv);
+  const q = (c: string) => (/[",\r\n]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c);
+  return [header, ...records.reverse().map((r) => r.cells)]
+    .map((r) => r.map(q).join(','))
+    .join('\n');
+}
+
+describe('CSV parsing', () => {
+  it('handles a BOM, CRLF, quoted commas, quotes and embedded newlines', () => {
+    const csv = '\uFEFFa,b,c\r\n1,"x, y","say ""hi"""\r\n2,"line one\nline two",\r\n\r\n';
+    const { header, records } = ledger.parseCsv(csv);
+    expect(header).toEqual(['a', 'b', 'c']);
+    expect(records).toEqual([
+      { line: 2, cells: ['1', 'x, y', 'say "hi"'] },
+      { line: 3, cells: ['2', 'line one\nline two', ''] },
+    ]);
+  });
+  it('refuses unterminated quotes, oversize files and too many rows', () => {
+    expect(() => ledger.parseCsv('a\n"open')).toThrow(/never ends/);
+    expect(() => ledger.parseCsv('a\n' + 'x'.repeat(ledger.IMPORT_MAX_BYTES))).toThrow(/larger/);
+    expect(() => ledger.parseCsv('a\n' + '1\n'.repeat(ledger.IMPORT_MAX_ROWS + 1))).toThrow(
+      /more than/,
+    );
+  });
+  it('never guesses an unknown layout; an explicit mapping works', () => {
+    expect(() => ledger.resolveLayout(['when', 'what'])).toThrow(/not recognized/);
+    const renamed = [...ledger.LEGACY_COLUMNS].map((c) => `My ${c}`);
+    const mapping = Object.fromEntries(ledger.LEGACY_COLUMNS.map((c) => [c, `My ${c}`]));
+    expect(ledger.resolveLayout(renamed, 'legacy-jobs', mapping).format).toBe('legacy-jobs');
+    expect(() =>
+      ledger.resolveLayout(renamed, 'legacy-jobs', { ...mapping, kind: 'nope' }),
+    ).toThrow(/Map the "kind"/);
+  });
+  it('the downloadable templates are synthetic and parse to their own layout', () => {
+    for (const f of ['legacy-jobs', 'mixed-v2'] as const) {
+      const t = ledger.importTemplate(f);
+      expect(ledger.resolveLayout(ledger.parseCsv(t).header).format).toBe(f);
+      expect(t).toMatch(/example/i);
+    }
+  });
+});
+
+describe('legacy-jobs import (oracle)', () => {
+  it('previews 13 valid and K01 invalid at line 15 without writing anything', async () => {
+    const T = await env.makeTenant();
+    const p = await ledger.previewImport(T.handle, T.userId, { csv: LEGACY });
+    expect(p.format).toBe('legacy-jobs');
+    expect(p.counts).toMatchObject({ total: 14, valid: 13, invalid: 1 });
+    const bad = p.rows.filter((r) => r.status === 'invalid');
+    expect(bad).toEqual([expect.objectContaining({ external_id: 'K01', line: 15 })]);
+    expect(bad[0]!.issues[0]).toMatchObject({ field: 'occurred', code: 'invalid_date' });
+    const g = p.rows.find((r) => r.external_id === 'G01')!;
+    expect(g.date).toBeNull();
+    expect(g.warnings.map((w) => w.code)).toEqual(['unknown_date']);
+    expect(p.rows.find((r) => r.external_id === 'C01')!.warnings.map((w) => w.code)).toEqual([
+      'incomplete_provenance',
+    ]);
+    // A01 is Saturday in Chicago even though it is Dec 13 in UTC.
+    expect(p.rows.find((r) => r.external_id === 'A01')!.date).toBe('2026-12-12');
+    for (const t of [
+      'ledger_activities',
+      'ledger_events',
+      'ledger_organizations',
+      'ledger_import_batches',
+    ]) {
+      expect(await count(t, T.id), t).toBe(0);
+    }
+  });
+
+  it('imports 13 rows once; a retry with a new batch key changes nothing', async () => {
+    const T = await env.makeTenant();
+    const key = batch();
+    const r = await ledger.commitImport(T.handle, T.userId, { csv: LEGACY, batch_key: key }, deps);
+    expect(r.counts).toMatchObject({ accepted: 13, invalid: 1, unchanged: 0 });
+    expect(await count('ledger_events', T.id)).toBe(13);
+    // Acorn: four events, one candidacy, one opportunity; one organization per employer.
+    const acorn = await env.owner.query(
+      `select count(distinct a.subject_id) as subjects, count(*) as events, count(distinct a.opportunity_id) as opps
+         from ledger_activities a join ledger_organizations o on o.id = a.organization_id
+        where a.tenant_id = $1 and o.display_name = 'Acorn Example'`,
+      [T.id],
+    );
+    expect(acorn.rows[0]).toMatchObject({ subjects: '1', events: '4', opps: '1' });
+    expect(await count('ledger_organizations', T.id)).toBe(10);
+    // Unlinked actions have no candidacy.
+    const unlinked = await env.owner.query(
+      `select source_key from ledger_activities where tenant_id = $1 and subject_id is null order by source_key`,
+      [T.id],
+    );
+    expect(unlinked.rows.map((x) => x.source_key)).toEqual(['H01', 'I01']);
+    // The same batch key replays the stored result.
+    const again = await ledger.commitImport(
+      T.handle,
+      T.userId,
+      { csv: LEGACY, batch_key: key },
+      deps,
+    );
+    expect(again).toMatchObject({ replayed: true, batch_id: r.batch_id });
+    // A new batch key: 13 unchanged, 1 invalid, no events.
+    const retry = await ledger.commitImport(
+      T.handle,
+      T.userId,
+      { csv: LEGACY, batch_key: batch() },
+      deps,
+    );
+    expect(retry.counts).toMatchObject({ accepted: 0, unchanged: 13, invalid: 1 });
+    expect(await count('ledger_events', T.id)).toBe(13);
+    // History rows read like manual ones; the source claim is not an attachment.
+    const list = await ledger.listLedgerActivities(T.handle, T.userId, {
+      domain: 'employment',
+      limit: 50,
+    });
+    expect(list.items).toHaveLength(13);
+    expect(list.items.every((i) => i.evidence_count === 0)).toBe(true);
+    // Suppression covers imported submissions, including the undated one.
+    const keys = await ledger.listLedgerSubmittedJobKeys(T.handle, T.userId);
+    expect(keys.length).toBe(5 + 1);
+  });
+
+  it('a changed row is a conflict, never a silent overwrite', async () => {
+    const T = await env.makeTenant();
+    await ledger.commitImport(T.handle, T.userId, { csv: LEGACY, batch_key: batch() }, deps);
+    const edited = LEGACY.replace(
+      '2026-12-15,America/Chicago,personal,completed',
+      '2026-12-16,America/Chicago,personal,completed',
+    );
+    const p = await ledger.previewImport(T.handle, T.userId, { csv: edited });
+    expect(p.counts).toMatchObject({ unchanged: 12, conflict: 1, invalid: 1 });
+    expect(p.rows.find((r) => r.status === 'conflict')!.external_id).toBe('A03');
+  });
+
+  it('selection imports only chosen rows; a posting already recorded by hand needs review', async () => {
+    const T = await env.makeTenant();
+    await ledger.recordActivity(
+      T.handle,
+      T.userId,
+      {
+        idempotency_key: `req-${randomUUID()}`,
+        classification: { type: 'employment', variant: 'primary' },
+        kind: 'application',
+        new_organization: { display_name: 'Cedar Example' },
+        new_opportunity: { role_title: 'API Engineer', url: 'https://cedar.example/c?ref=mail' },
+        facts: { occurred: { precision: 'date', date: '2026-12-14' }, result: 'submitted' },
+      },
+      deps,
+    );
+    const p = await ledger.previewImport(T.handle, T.userId, { csv: LEGACY });
+    const c = p.rows.find((r) => r.external_id === 'C01')!;
+    expect(c.status).toBe('review');
+    expect(c.warnings.map((w) => w.code)).toContain('possible_duplicate');
+    const r = await ledger.commitImport(
+      T.handle,
+      T.userId,
+      { csv: LEGACY, batch_key: batch(), include: ['B01', 'K01'] },
+      deps,
+    );
+    expect(r.accepted.map((a) => a.external_id)).toEqual(['B01']);
+    expect(r.counts.skipped).toBe(12);
+  });
+});
+
+describe('mixed-v2 import (oracle)', () => {
+  it('previews 12 valid and X01-X03 invalid, whatever the row order', async () => {
+    const T = await env.makeTenant();
+    for (const csv of [MIXED, reversed(MIXED)]) {
+      const p = await ledger.previewImport(T.handle, T.userId, { csv });
+      expect(p.counts).toMatchObject({ total: 15, valid: 12, invalid: 3 });
+      const bad = Object.fromEntries(
+        p.rows
+          .filter((r) => r.status === 'invalid')
+          .map((r) => [r.external_id, r.issues.map((i) => i.code)]),
+      );
+      expect(bad).toEqual({
+        X01: ['kind_not_allowed'],
+        X02: [expect.stringMatching(/variant/)],
+        X03: ['parent_other_opportunity'],
+      });
+    }
+    expect(await count('ledger_activities', T.id)).toBe(0);
+  });
+
+  it('a cycle or a missing parent is refused before anything is written', async () => {
+    const T = await env.makeTenant();
+    const head = ledger.MIXED_COLUMNS.join(',');
+    const csv = [
+      head,
+      'E1,O,G,Org Example,Work,deliverable,batch,delivery,DA,DB,2026-12-14,delivered,,,,',
+      'E2,O,G,Org Example,Work,deliverable,batch,delivery,DB,DA,2026-12-14,delivered,,,,',
+      'E3,O,G,Org Example,Work,deliverable,batch,acceptance,AC,DZ,2026-12-15,accepted,,,,',
+      'E4,O,G,Org Example,Work,deliverable,batch,payment,PY,,2026-12-15,received,1.00,USD,payment,',
+    ].join('\n');
+    const p = await ledger.previewImport(T.handle, T.userId, {
+      csv,
+      format: 'mixed-v2',
+      namespace: 'cycles',
+    });
+    const codes = Object.fromEntries(
+      p.rows.map((r) => [r.external_id, r.issues.map((i) => i.code)]),
+    );
+    expect(codes.E1).toContain('cyclic_reference');
+    expect(codes.E2).toContain('cyclic_reference');
+    expect(codes.E3).toEqual(['missing_parent']);
+    expect(codes.E4).toEqual([expect.stringMatching(/parent/)]);
+  });
+
+  it('S01 first, then the commercial rows; employment is untouched and replays are unchanged', async () => {
+    const T = await env.makeTenant();
+    await ledger.commitImport(T.handle, T.userId, { csv: LEGACY, batch_key: batch() }, deps);
+    const [acorn] = (
+      await env.owner.query(
+        `select id from ledger_organizations where tenant_id = $1 and display_name = 'Acorn Example'`,
+        [T.id],
+      )
+    ).rows;
+    const s = await ledger.commitImport(
+      T.handle,
+      T.userId,
+      { csv: MIXED, batch_key: batch(), include: ['S01'], organization_map: { ORG1: acorn.id } },
+      deps,
+    );
+    expect(s.accepted.map((a) => a.external_id)).toEqual(['S01']);
+    const employment = async () =>
+      (
+        await env.owner.query(
+          `select a.source_namespace, a.source_key, a.local_date, a.result, a.opportunity_variant
+             from ledger_activities a where a.tenant_id = $1 and a.domain = 'employment'
+            order by 1, 2`,
+          [T.id],
+        )
+      ).rows;
+    const baseline = await employment();
+    expect(baseline).toHaveLength(14);
+    expect(baseline.find((r) => r.source_key === 'S01')).toMatchObject({
+      source_namespace: 'mixed-v2',
+      opportunity_variant: 'supplemental',
+    });
+    const c = await ledger.commitImport(
+      T.handle,
+      T.userId,
+      { csv: MIXED, batch_key: batch(), organization_map: { ORG1: acorn.id } },
+      deps,
+    );
+    expect(c.counts).toMatchObject({ accepted: 11, unchanged: 1, invalid: 3 });
+    expect(await employment()).toEqual(baseline);
+    // ORG1 is Acorn: an employer (legacy) and a client (consulting); still one organization.
+    const orgs = await ledger.listOrganizations(T.handle, T.userId, 'Acorn');
+    expect(orgs).toEqual([
+      expect.objectContaining({ id: acorn.id, roles: ['employer', 'client'] }),
+    ]);
+    // Overlapping source ids (A01, B01, I01) stay separate per namespace.
+    const overlap = await env.owner.query(
+      `select source_namespace, domain from ledger_activities where tenant_id = $1 and source_key = 'B01' order by 1`,
+      [T.id],
+    );
+    expect(overlap.rows).toEqual([
+      { source_namespace: 'legacy-jobs', domain: 'employment' },
+      { source_namespace: 'mixed-v2', domain: 'commercial' },
+    ]);
+    // Replaying all 15 rows: twelve unchanged, three invalid, nothing new.
+    const events = await count('ledger_events', T.id);
+    const replay = await ledger.commitImport(
+      T.handle,
+      T.userId,
+      { csv: MIXED, batch_key: batch(), organization_map: { ORG1: acorn.id } },
+      deps,
+    );
+    expect(replay.counts).toMatchObject({ accepted: 0, unchanged: 12, invalid: 3 });
+    expect(await count('ledger_events', T.id)).toBe(events);
+    // Commercial Dec 13-19: five opportunities and eleven events; the chain is linked.
+    const comm = await env.owner.query(
+      `select count(distinct opportunity_id) as opps, count(*) as events from ledger_activities
+        where tenant_id = $1 and domain = 'commercial' and local_date between '2026-12-13' and '2026-12-19'`,
+      [T.id],
+    );
+    expect(comm.rows[0]).toEqual({ opps: '5', events: '11' });
+    const chain = await env.owner.query(
+      `select s.source_key, p.source_key as parent from ledger_subjects s
+         left join ledger_subjects p on p.id = s.parent_id
+        where s.tenant_id = $1 and s.source_namespace = 'mixed-v2' and s.parent_id is not null order by 1`,
+      [T.id],
+    );
+    expect(chain.rows).toEqual([
+      { source_key: 'AC1', parent: 'D1' },
+      { source_key: 'D1', parent: 'E3' },
+      { source_key: 'D2', parent: 'E3' },
+      { source_key: 'E3', parent: 'P3' },
+      { source_key: 'R1', parent: 'E3' },
+    ]);
+    // Imported commercial rows never feed reapplication suppression.
+    expect((await ledger.listLedgerSubmittedJobKeys(T.handle, T.userId)).length).toBe(6);
+  });
+
+  it('an organization link to someone else is refused', async () => {
+    const T = await env.makeTenant();
+    const p = await ledger.previewImport(T.handle, T.userId, {
+      csv: MIXED,
+      organization_map: { ORG1: randomUUID() },
+    });
+    expect(
+      p.rows
+        .filter((r) => r.issues.some((i) => i.code === 'unknown_link'))
+        .map((r) => r.external_id),
+    ).toEqual(['S01', 'A01', 'Q02']);
+  });
+});
