@@ -48,8 +48,20 @@ export function WeeklyPage() {
   async function toggle(c: WeekCandidate) {
     setBusy(c.activity_id);
     setError(null);
+    const deselect = c.selected && !c.stale;
+    // Show the choice at once; the reload below confirms it (or the error restores it).
+    setData((d) =>
+      d
+        ? {
+            ...d,
+            candidates: d.candidates.map((x) =>
+              x.activity_id === c.activity_id ? { ...x, selected: !deselect, stale: false } : x,
+            ),
+          }
+        : d,
+    );
     try {
-      if (c.selected && !c.stale) await reportsApi.deselect(week, c.activity_id);
+      if (deselect) await reportsApi.deselect(week, c.activity_id);
       else
         await reportsApi.select({
           week_start: week,
@@ -60,6 +72,7 @@ export function WeeklyPage() {
       await load();
     } catch (e) {
       setError(errorMessage(e));
+      await load();
     } finally {
       setBusy(null);
     }

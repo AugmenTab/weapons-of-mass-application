@@ -191,3 +191,153 @@ export const ledgerSuite: PersonalSuite = async (ctx) => {
     !!dl && dl.text === seen.download,
   );
 };
+
+/** Saved reports and export files: snapshot hashes, file hashes and bytes on disk. */
+async function reportFingerprint(
+  home: string,
+): Promise<{ digest: string; snapshots: number; files: number; bad: number }> {
+  const paths = personalPaths(home);
+  const cfg = readPersonalConfig(paths)!;
+  const db = new pg.Client({ connectionString: ownerUrl(cfg) });
+  await db.connect();
+  try {
+    const snapshots = (
+      await db.query(
+        `select id, root_id, revision, type, data_sha256 from report_snapshots order by id`,
+      )
+    ).rows;
+    const files = (
+      await db.query(
+        `select id, format, sha256, byte_count, blob_key from report_files order by id`,
+      )
+    ).rows;
+    let bad = 0;
+    for (const f of files) {
+      const p = join(paths.filesDir, f.blob_key as string);
+      if (!existsSync(p) || createHash('sha256').update(readFileSync(p)).digest('hex') !== f.sha256)
+        bad++;
+    }
+    const digest = createHash('sha256').update(JSON.stringify({ snapshots, files })).digest('hex');
+    return { digest, snapshots: snapshots.length, files: files.length, bad };
+  } finally {
+    await db.end();
+  }
+}
+
+async function downloadSha(url: string, cookie: string, fileId: string) {
+  const r = await fetch(`${url}/api/reports/files/${fileId}`, { headers: { cookie } });
+  const bytes = Buffer.from(await r.arrayBuffer());
+  return {
+    status: r.status,
+    sha: createHash('sha256').update(bytes).digest('hex'),
+    disposition: r.headers.get('content-disposition') ?? '',
+    cache: r.headers.get('cache-control') ?? '',
+  };
+}
+
+const reportSeen: { digest?: string; files?: Record<string, string>; reportId?: string } = {};
+
+/**
+ * 02-F: a report exported through the running instance survives a restart and an encrypted
+ * backup and restore: same snapshot, same files, same bytes. Runs after the ledger suite,
+ * which imported the synthetic history and linked A02's receipt.
+ */
+export const reportsSuite: PersonalSuite = async (ctx) => {
+  const { check } = ctx;
+  if (ctx.phase === 'original') {
+    const cookie = await session(ctx.url, ctx.secretFile);
+    const call = api(ctx.url, cookie);
+    const made = await call('POST', '/api/reports', {
+      version: 1,
+      request_key: 'test-personal-report-01',
+      type: 'employment',
+      // The fixture-only week: the browser checks record their own activities from Dec 14.
+      start: '2026-12-06',
+      end: '2026-12-12',
+      zone: 'America/Chicago',
+    });
+    const view = made.body as unknown as {
+      id?: string;
+      data?: {
+        employment?: { submitted: number; with_receipt: number };
+        evidence?: Array<{ link_id: string; purpose: string }>;
+      };
+    };
+    check(
+      '02-A',
+      'an employment report freezes the synthetic oracle (Dec 6-12: 1 submitted, with its receipt)',
+      made.status === 201 &&
+        view.data?.employment?.submitted === 1 &&
+        view.data?.employment?.with_receipt === 1,
+      `status ${made.status}; submitted ${view.data?.employment?.submitted}, with receipt ${view.data?.employment?.with_receipt}`,
+    );
+    const receipt = view.data?.evidence?.find((e) => e.purpose === 'confirmation');
+    const ex = await call('POST', `/api/reports/${view.id}/exports`, {
+      request_key: 'test-personal-export-01',
+      formats: ['pdf', 'csv', 'json'],
+      zip: false,
+    });
+    const zip = await call('POST', `/api/reports/${view.id}/exports`, {
+      request_key: 'test-personal-export-02',
+      formats: ['pdf'],
+      zip: true,
+      evidence_link_ids: receipt ? [receipt.link_id] : [],
+    });
+    const files = [
+      ...(((ex.body as unknown as { files?: Array<{ id: string; format: string }> }).files ??
+        []) as Array<{ id: string; format: string }>),
+      ...(((zip.body as unknown as { files?: Array<{ id: string; format: string }> }).files ??
+        []) as Array<{ id: string; format: string }>),
+    ];
+    const shas: Record<string, string> = {};
+    let headersOk = true;
+    for (const f of files) {
+      const d = await downloadSha(ctx.url, cookie, f.id);
+      shas[f.id] = d.sha;
+      headersOk &&=
+        d.status === 200 &&
+        d.disposition.startsWith('attachment;') &&
+        d.cache === 'private, no-store';
+    }
+    check(
+      '02-E',
+      'PDF, CSV, JSON and a ZIP with one chosen receipt download as private attachments',
+      ex.status === 201 && zip.status === 201 && files.length === 4 && headersOk,
+      `${files.length} files`,
+    );
+    const before = await reportFingerprint(ctx.home);
+    const url = await ctx.restart();
+    const after = await reportFingerprint(ctx.home);
+    const again = await session(url, ctx.secretFile);
+    let same = true;
+    for (const [id, sha] of Object.entries(shas))
+      same &&= (await downloadSha(url, again, id)).sha === sha;
+    check(
+      '02-F',
+      'saved reports and export files are unchanged across a restart',
+      before.digest === after.digest && after.bad === 0 && same,
+      `${after.snapshots} reports, ${after.files} files`,
+    );
+    reportSeen.digest = after.digest;
+    reportSeen.files = shas;
+    reportSeen.reportId = view.id;
+    return;
+  }
+  const fp = await reportFingerprint(ctx.home);
+  check(
+    '02-F',
+    'restored reports match: snapshot hashes, export records and file bytes',
+    reportSeen.digest !== undefined && fp.digest === reportSeen.digest && fp.bad === 0,
+    `${fp.snapshots} reports, ${fp.files} files`,
+  );
+  const cookie = await session(ctx.url, ctx.secretFile);
+  let same = Object.keys(reportSeen.files ?? {}).length === 4;
+  for (const [id, sha] of Object.entries(reportSeen.files ?? {}))
+    same &&= (await downloadSha(ctx.url, cookie, id)).sha === sha;
+  const listed = await api(ctx.url, cookie)('GET', `/api/reports/${reportSeen.reportId}`);
+  check(
+    '02-F',
+    'restored export files download with the same bytes, and the report still opens',
+    same && listed.status === 200,
+  );
+};

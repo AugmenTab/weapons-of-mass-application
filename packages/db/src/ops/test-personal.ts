@@ -16,7 +16,7 @@ import { BackupError, createBackup, openArchive, restoreBackup } from './backup'
 import { down, status, up } from './cli';
 import { compose, stopApi, WEB_DIR } from './instance';
 import { ownerUrl, personalPaths, readPersonalConfig } from './paths';
-import { ledgerSuite, type PersonalSuite } from './suites';
+import { ledgerSuite, reportsSuite, type PersonalSuite } from './suites';
 
 interface Check {
   id: string;
@@ -41,7 +41,7 @@ async function expectRejects(p: Promise<unknown>, kind: string): Promise<boolean
 }
 
 /** Extra suites, in phase order; each runs on the original and on the restored instance. */
-export const PERSONAL_SUITES: PersonalSuite[] = [ledgerSuite];
+export const PERSONAL_SUITES: PersonalSuite[] = [ledgerSuite, reportsSuite];
 
 async function apiSignIn(url: string, secretFile: string): Promise<string | null> {
   const r = await fetch(`${url}/auth/local/signin`, {
@@ -106,10 +106,10 @@ async function main(): Promise<number> {
     writeFileSync(join(evidence, '00-status.txt'), st.lines.join('\n') + '\n');
     check('00-G', 'status reports Record mode, loopback listeners only', st.ok);
 
-    // Browser coverage of the shell (any further suites add their own specs).
+    // Browser coverage: every spec in apps/web/e2e-personal, each with an egress monitor.
     check(
-      '00-A/B/D',
-      'browser: sign-in, reload, sign-out, cross-origin refusal, no egress',
+      '00-A/B/D 01-A/B/D 02-A/C/E/H',
+      'browser: shell, ledger entry and import, reports and exports, no egress',
       playwright(a.url, a.secretFile, evidence),
     );
 
