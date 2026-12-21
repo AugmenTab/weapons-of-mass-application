@@ -47,7 +47,7 @@ const blobKeyFor = (tenantId: string, sha: string) => {
 };
 
 /** Resolves a store-relative key inside the root, refusing traversal and symlinked components. */
-async function safePath(root: string, key: string, create = false): Promise<string> {
+export async function safePath(root: string, key: string, create = false): Promise<string> {
   if (key.split('/').some((s) => s === '' || s === '.' || s === '..')) {
     throw new Error('evidence key is not a plain relative path');
   }

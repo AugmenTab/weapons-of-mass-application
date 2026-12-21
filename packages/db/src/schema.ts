@@ -1470,3 +1470,190 @@ export const ledgerImportBatches = pgTable(
   },
   (t) => [userRef(t), unique('ledger_import_batches_key').on(t.tenantId, t.userId, t.batchKey)],
 );
+
+// ---------------------------------------------------------------------------------------------
+// Reports (phase 02): frozen snapshots and their stored files, weekly selections, user-entered
+// requirements and reminders. Snapshots, files and requirements are append-only for the app.
+// ---------------------------------------------------------------------------------------------
+
+export const reportSnapshots = pgTable(
+  'report_snapshots',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    type: text('type').notNull(),
+    /** First revision of this report's chain (itself for revision 1). */
+    rootId: uuid('root_id').notNull(),
+    parentId: uuid('parent_id'),
+    revision: integer('revision').notNull(),
+    requestKey: text('request_key').notNull(),
+    request: jsonb('request').notNull(),
+    /** Record cursor the report was frozen at. */
+    cutoffSeq: bigint('cutoff_seq', { mode: 'bigint' }).notNull(),
+    generatedAt: timestamp('generated_at', { withTimezone: true }).notNull(),
+    schemaVersion: integer('schema_version').notNull(),
+    templateVersion: text('template_version').notNull(),
+    data: jsonb('data').notNull(),
+    dataSha256: text('data_sha256').notNull(),
+    filingDate: date('filing_date'),
+    hold: boolean('hold').notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('report_snapshots_tenant_id_key').on(t.tenantId, t.id),
+    unique('report_snapshots_request_key').on(t.tenantId, t.userId, t.requestKey),
+    unique('report_snapshots_revision_key').on(t.tenantId, t.rootId, t.revision),
+    check('report_snapshots_type_check', sql`${t.type} in ('employment','weekly','commercial')`),
+    index('report_snapshots_owner_idx').on(t.tenantId, t.userId, t.createdAt),
+  ],
+);
+
+export const reportExports = pgTable(
+  'report_exports',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    snapshotId: uuid('snapshot_id').notNull(),
+    requestKey: text('request_key').notNull(),
+    request: jsonb('request').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    foreignKey({
+      columns: [t.tenantId, t.snapshotId],
+      foreignColumns: [reportSnapshots.tenantId, reportSnapshots.id],
+    }),
+    unique('report_exports_tenant_id_key').on(t.tenantId, t.id),
+    unique('report_exports_request_key').on(t.tenantId, t.userId, t.requestKey),
+  ],
+);
+
+export const reportFiles = pgTable(
+  'report_files',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    exportId: uuid('export_id').notNull(),
+    snapshotId: uuid('snapshot_id').notNull(),
+    format: text('format').notNull(),
+    fileName: text('file_name').notNull(),
+    blobKey: text('blob_key').notNull(),
+    sha256: text('sha256').notNull(),
+    byteCount: bigint('byte_count', { mode: 'number' }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    foreignKey({
+      columns: [t.tenantId, t.exportId],
+      foreignColumns: [reportExports.tenantId, reportExports.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.snapshotId],
+      foreignColumns: [reportSnapshots.tenantId, reportSnapshots.id],
+    }),
+    check('report_files_format_check', sql`${t.format} in ('pdf','csv','json','zip')`),
+    check('report_files_sha_check', sql`${t.sha256} ~ '^[0-9a-f]{64}$'`),
+    index('report_files_snapshot_idx').on(t.tenantId, t.snapshotId),
+  ],
+);
+
+export const reportSelections = pgTable(
+  'report_selections',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    weekStart: date('week_start').notNull(),
+    activityId: uuid('activity_id').notNull(),
+    /** Always employment: the composite key below makes any other domain impossible. */
+    domain: ledgerDomain('domain').notNull().default('employment'),
+    revision: integer('revision').notNull(),
+    reviewedAssisted: boolean('reviewed_assisted').notNull().default(false),
+    selectedAt: timestamp('selected_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    userRef(t),
+    foreignKey({
+      columns: [t.tenantId, t.activityId, t.domain],
+      foreignColumns: [ledgerActivities.tenantId, ledgerActivities.id, ledgerActivities.domain],
+    }),
+    unique('report_selections_key').on(t.tenantId, t.userId, t.weekStart, t.activityId),
+    check('report_selections_domain_check', sql`${t.domain} = 'employment'`),
+    check('report_selections_sunday_check', sql`extract(dow from ${t.weekStart}) = 0`),
+  ],
+);
+
+export const reportRequirements = pgTable(
+  'report_requirements',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    effectiveSunday: date('effective_sunday').notNull(),
+    endSunday: date('end_sunday'),
+    status: text('status').notNull(),
+    value: integer('value'),
+    note: text('note'),
+    /** Later entries win where ranges overlap; earlier ones stay as history. */
+    ordinal: bigint('ordinal', { mode: 'number' }).generatedAlwaysAsIdentity(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    check('report_requirements_status_check', sql`${t.status} in ('value','unknown','exempt')`),
+    check(
+      'report_requirements_value_check',
+      sql`(${t.status} = 'value') = (${t.value} is not null)`,
+    ),
+    check('report_requirements_sunday_check', sql`extract(dow from ${t.effectiveSunday}) = 0`),
+  ],
+);
+
+export const reportReminders = pgTable(
+  'report_reminders',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    kind: text('kind').notNull(),
+    title: text('title').notNull(),
+    normalizedTitle: text('normalized_title').notNull(),
+    dueDate: date('due_date').notNull(),
+    note: text('note'),
+    acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
+    snoozedUntil: date('snoozed_until'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('report_reminders_dedupe_key').on(
+      t.tenantId,
+      t.userId,
+      t.kind,
+      t.dueDate,
+      t.normalizedTitle,
+    ),
+    check(
+      'report_reminders_kind_check',
+      sql`${t.kind} in ('filing','payment_request','documentation','retention','other')`,
+    ),
+  ],
+);

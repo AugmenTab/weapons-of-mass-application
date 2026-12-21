@@ -88,6 +88,12 @@ export function offsetMinutes(ms: number, zone: string): number {
 
 const pad = (n: number, l = 2) => String(n).padStart(l, '0');
 
+/** Local wall-clock HH:MM of an instant in a zone. */
+export function localTimeOf(ms: number, zone: string): string {
+  const w = wallOf(ms, zone);
+  return `${pad(w.h)}:${pad(w.mi)}`;
+}
+
 export function localDateOf(ms: number, zone: string): string {
   const w = wallOf(ms, zone);
   return `${pad(w.y, 4)}-${pad(w.mo)}-${pad(w.d)}`;
