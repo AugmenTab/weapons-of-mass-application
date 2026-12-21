@@ -109,7 +109,8 @@ describe('personal app boundary (00-D)', () => {
       method: 'POST',
       headers: { host: '127.0.0.1:4317', 'sec-fetch-site': 'same-origin' },
     });
-    expect((await app.request(sameSite)).status).toBe(404);
+    // Passes the origin guard and reaches the session check.
+    expect((await app.request(sameSite)).status).toBe(401);
   });
 
   it('quiesces writes while a backup holds the maintenance flag', async () => {
@@ -119,7 +120,7 @@ describe('personal app boundary (00-D)', () => {
     expect((await app.request(req('/api/anything', { method: 'POST' }))).status).toBe(503);
     expect((await app.request(req('/health'))).status).toBe(200);
     rmSync(flag);
-    expect((await app.request(req('/api/anything', { method: 'POST' }))).status).toBe(404);
+    expect((await app.request(req('/api/anything', { method: 'POST' }))).status).toBe(401);
   });
 
   it('serves the built shell without remote assets and refuses path escapes', async () => {
@@ -146,6 +147,7 @@ describe('personal app boundary (00-D)', () => {
       const r = await app.request(req(p));
       expect(await r.text()).not.toContain('outside');
     }
-    expect((await app.request(req('/api/unknown'))).status).toBe(404);
+    expect((await app.request(req('/api/unknown'))).status).toBe(401);
+    expect((await app.request(req('/auth/unknown'))).status).toBe(404);
   });
 });

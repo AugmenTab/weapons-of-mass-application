@@ -32,12 +32,16 @@ export function errorMessage(err: unknown): string {
   return 'Something went wrong. Please try again.';
 }
 
-interface RequestOptions {
+export interface RequestOptions {
   json?: unknown;
   form?: FormData;
 }
 
-async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
+export async function request<T>(
+  method: string,
+  path: string,
+  opts: RequestOptions = {},
+): Promise<T> {
   const init: RequestInit = { method, credentials: 'include', headers: {} };
   if (opts.json !== undefined) {
     init.body = JSON.stringify(opts.json);

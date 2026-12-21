@@ -78,6 +78,7 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         'interviews',
         'jobs',
         'llm_usage',
+        'local_installation',
         'mail_sync_state',
         'outgoing_messages',
         'pending_jobs',

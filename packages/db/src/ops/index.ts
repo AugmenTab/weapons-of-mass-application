@@ -1,3 +1,5 @@
 export * from './paths';
 export * from './stop';
 export * from './test-target';
+export * from './provision';
+export * from './scratch-db';

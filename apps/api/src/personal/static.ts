@@ -26,7 +26,10 @@ export function personalIndexHtml(html: string): string {
       /\s*<link\s+rel="stylesheet"\s+href="https:\/\/fonts\.googleapis\.com[^"]*"\s*\/>/g,
       '',
     )
-    .replace('<head>', '<head>\n    <meta name="wma-mode" content="record" />')
+    .replace(
+      /<head>(\s*<meta charset="[^"]*"\s*\/?>)?/i,
+      (m) => `${m}\n    <meta name="wma-mode" content="record" />`,
+    )
     .replace(/<title>[^<]*<\/title>/, '<title>WoMA · Record mode</title>');
 }
 

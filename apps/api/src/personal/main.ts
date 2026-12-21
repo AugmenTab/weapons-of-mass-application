@@ -37,6 +37,7 @@ export async function startPersonal(runtime: RuntimeConfig): Promise<void> {
     origins: [`http://127.0.0.1:${port}`, `http://localhost:${port}`],
     maintenanceFile: paths.maintenanceFile,
     webDist: env.WMA_WEB_DIST ?? WEB_DIST,
+    filesDir: paths.filesDir,
   });
   const server = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, (info) => {
     console.log(`personal api listening on 127.0.0.1:${info.port} (Record mode)`);

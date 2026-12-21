@@ -3,6 +3,8 @@ import type { Db } from '@wma/db';
 import { CapabilityDeniedError, type RuntimeConfig } from '@wma/shared';
 import type { AppEnv } from '../middleware/session';
 import { hostGuard, legacyDenial, maintenanceGuard, originGuard, securityHeaders } from './guards';
+import { localAuthRoutes, requireOwnerSession } from './auth';
+import { localStatusRoutes, sessionRoutes } from './session-routes';
 import { staticSite } from './static';
 
 export type PersonalEnv = {
@@ -19,6 +21,8 @@ export interface PersonalAppOptions {
   maintenanceFile?: string | null;
   /** Built web app (apps/web/dist); null serves the API only. */
   webDist?: string | null;
+  /** Evidence and report storage root, checked by the status endpoint. */
+  filesDir?: string | null;
 }
 
 /**
@@ -52,7 +56,11 @@ export function createPersonalApp(opts: PersonalAppOptions) {
 
   app.get('/health', (c) => c.json({ status: 'ok', mode: opts.runtime.mode }));
 
-  mountPersonalRoutes(app);
+  app.route('/auth', localAuthRoutes());
+  app.use('/api/*', requireOwnerSession());
+  app.route('/api/session', sessionRoutes());
+  app.route('/api/local-status', localStatusRoutes(opts.filesDir));
+  mountPersonalRoutes(app, opts);
 
   app.notFound((c) => {
     const p = c.req.path;
@@ -87,5 +95,5 @@ export function createPersonalApp(opts: PersonalAppOptions) {
 
 export type PersonalApp = Hono<PersonalEnv>;
 
-/** Authenticated and local routes are added by later commits. */
-function mountPersonalRoutes(_app: PersonalApp): void {}
+/** Ledger and report routes are mounted by later phases. */
+function mountPersonalRoutes(_app: PersonalApp, _opts: PersonalAppOptions): void {}
