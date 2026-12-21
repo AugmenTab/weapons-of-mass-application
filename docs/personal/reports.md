@@ -117,6 +117,33 @@ CSP. A stored file is re-hashed on every download and refused if it changed on d
 an export with the same request key returns the first result without writing anything again.
 Rendering has a time budget. A failure or timeout saves nothing.
 
+### Checking the PDF layout by eye
+
+The API tests render a 45-row, multi-page employment history (long Unicode names and links)
+and a seven-action weekly log, and extract their text. To look at the pages:
+
+```sh
+mkdir -p /tmp/woma-pdf
+WOMA_KEEP_PDF=/tmp/woma-pdf TEST_DATABASE_URL=postgres://wma:wma@127.0.0.1:55432/wma_test \
+  pnpm -F @wma/api exec vitest run test/personal-reports.test.ts -t long
+pdfinfo /tmp/woma-pdf/long-employment.pdf      # US Letter, 12 pages
+pdftoppm -r 100 -png -f 1 -l 1 /tmp/woma-pdf/long-employment.pdf /tmp/woma-pdf/first
+pdftoppm -r 100 -png -f 6 -l 6 /tmp/woma-pdf/long-employment.pdf /tmp/woma-pdf/middle
+pdftoppm -r 100 -png -f 12 -l 12 /tmp/woma-pdf/long-employment.pdf /tmp/woma-pdf/last
+pdftoppm -r 100 -png /tmp/woma-pdf/long-weekly.pdf /tmp/woma-pdf/weekly
+```
+
+Check that:
+
+- every continuation page repeats the report (and, on the weekly log, the week and the name)
+  with "(continued)";
+- long names and links wrap inside their cells;
+- no row is cut at a page break;
+- the claimant ID field is blank;
+- every page is numbered "Page n of N".
+
+The data is synthetic.
+
 ## Storage
 
 | Table | Holds | Changes |

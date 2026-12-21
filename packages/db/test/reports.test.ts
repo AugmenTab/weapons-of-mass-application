@@ -860,3 +860,80 @@ describe('time (02-B)', () => {
     await expect(rec({ precision: 'local', date: '2026-03-08', time: '02:30' })).rejects.toThrow();
   });
 });
+
+describe('late evidence and delayed outcomes (02-B)', () => {
+  it('a late receipt, a correction and a later rejection never move the submission', async () => {
+    const o = await owner();
+    const app = await ledger.recordActivity(
+      o.handle,
+      o.userId,
+      {
+        idempotency_key: k(),
+        classification: { type: 'employment', variant: 'primary' },
+        kind: 'application',
+        new_organization: { display_name: 'Late Example' },
+        new_opportunity: { role_title: 'Analyst' },
+        facts: {
+          occurred: { precision: 'date', date: '2026-12-14' },
+          result: 'submitted',
+          method: 'online',
+        },
+      },
+      o.deps,
+    );
+    const before = await create(o, employment('2026-12-13', '2026-12-19'));
+    expect(pick(before.data.employment!)).toMatchObject({ submitted: 1, with_receipt: 0 });
+    // The employer's confirmation arrives the next week, with a receipt linked to it.
+    const follow = (kind: string, date: string, result: string) =>
+      ledger.recordActivity(
+        o.handle,
+        o.userId,
+        {
+          idempotency_key: k(),
+          classification: { type: 'employment', variant: 'primary' },
+          kind: kind as never,
+          opportunity_id: app.opportunity_id,
+          subject_id: app.subject_id,
+          organization_id: app.organization_id,
+          facts: { occurred: { precision: 'date', date }, result, method: 'email' },
+        },
+        o.deps,
+      );
+    const conf = await follow('confirmation', '2026-12-22', 'received');
+    await attach(o, o.root, conf.activity_id, 'Synthetic late receipt.\n', {}, o.deps);
+    // A correction that does not touch the date, and a rejection weeks later.
+    await ledger.correctActivity(
+      o.handle,
+      o.userId,
+      app.activity_id,
+      {
+        idempotency_key: k(),
+        expected_revision: 1,
+        reason: 'Fix the role title',
+        changes: { role_title: 'Data Analyst' },
+      },
+      o.deps,
+    );
+    await follow('outcome', '2027-01-08', 'rejected');
+    const after = await reports.regenerateReport(o.handle, o.userId, before.id, k(), o.deps);
+    const week = after.data.weeks[0]!;
+    expect(pick(after.data.employment!)).toMatchObject({
+      submitted: 1,
+      with_receipt: 1,
+      rejections: 0,
+    });
+    expect(after.data.rows.find((r) => r.kind === 'application')).toMatchObject({
+      date: '2026-12-14',
+      receipt: 'available',
+    });
+    expect(week.row_ids).toHaveLength(1);
+    // The later confirmation and rejection are shown apart, never counted in this period.
+    expect(after.data.later.map((r) => [r.kind, r.date])).toEqual([
+      ['confirmation', '2026-12-22'],
+      ['outcome', '2027-01-08'],
+    ]);
+    // Their own week counts the confirmation, and the application stays in the earlier one.
+    const next = await create(o, employment('2026-12-20', '2026-12-26'));
+    expect(next.data.employment!).toMatchObject({ submitted: 0, confirmations: 1 });
+  });
+});

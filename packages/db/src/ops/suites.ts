@@ -235,7 +235,13 @@ async function downloadSha(url: string, cookie: string, fileId: string) {
   };
 }
 
-const reportSeen: { digest?: string; files?: Record<string, string>; reportId?: string } = {};
+const reportSeen: {
+  digest?: string;
+  files?: Record<string, string>;
+  reportId?: string;
+  revision2?: string;
+  digests?: { r1: string; r2: string };
+} = {};
 
 /**
  * 02-F: a report exported through the running instance survives a restart and an encrypted
@@ -318,9 +324,68 @@ export const reportsSuite: PersonalSuite = async (ctx) => {
       before.digest === after.digest && after.bad === 0 && same,
       `${after.snapshots} reports, ${after.files} files`,
     );
-    reportSeen.digest = after.digest;
+    // 02-F: correct a record, prepare revision 2; revision 1 and its files stay as they were.
+    const call2 = api(url, again);
+    const r1 = (await call2('GET', `/api/reports/${view.id}`)).body as unknown as {
+      data_sha256?: string;
+      live_changed?: boolean;
+      data?: { rows?: Array<{ activity_id: string; kind: string }> };
+    };
+    const target = r1.data?.rows?.find((r) => r.kind === 'application');
+    const detail = target
+      ? ((await call2('GET', `/api/ledger/activities/${target.activity_id}`)).body as unknown as {
+          activity?: { revision: number };
+        })
+      : {};
+    const fixed = target
+      ? await call2('POST', `/api/ledger/activities/${target.activity_id}/corrections`, {
+          idempotency_key: 'test-personal-correct-01',
+          expected_revision: detail.activity?.revision ?? 1,
+          reason: 'Synthetic correction for the revision check',
+          changes: { role_title: 'Corrected Synthetic Role' },
+        })
+      : { status: 0 };
+    const r1b = (await call2('GET', `/api/reports/${view.id}`)).body as unknown as {
+      data_sha256?: string;
+      live_changed?: boolean;
+    };
+    const rev2 = await call2('POST', `/api/reports/${view.id}/regenerate`, {
+      request_key: 'test-personal-regenerate-01',
+    });
+    const v2 = rev2.body as unknown as { id?: string; revision?: number; data_sha256?: string };
+    const ex2 = await call2('POST', `/api/reports/${v2.id}/exports`, {
+      request_key: 'test-personal-export-03',
+      formats: ['csv'],
+    });
+    const f2 = ((ex2.body as unknown as { files?: Array<{ id: string }> }).files ?? [])[0];
+    const csv2 = f2
+      ? await fetch(`${url}/api/reports/files/${f2.id}`, { headers: { cookie: again } })
+      : null;
+    const csv2Text = csv2 ? await csv2.text() : '';
+    let rev1Same = true;
+    for (const [id, sha] of Object.entries(shas))
+      rev1Same &&= (await downloadSha(url, again, id)).sha === sha;
+    check(
+      '02-F',
+      'after a correction, revision 1 keeps its digest and file bytes; revision 2 shows the change',
+      fixed.status === 200 &&
+        r1b.data_sha256 === r1.data_sha256 &&
+        r1b.live_changed === true &&
+        rev2.status === 201 &&
+        v2.revision === 2 &&
+        v2.data_sha256 !== r1.data_sha256 &&
+        csv2Text.includes('Corrected Synthetic Role') &&
+        rev1Same,
+      `correction ${fixed.status}, revision ${v2.revision}`,
+    );
+    if (f2) shas[f2.id] = createHash('sha256').update(Buffer.from(csv2Text)).digest('hex');
+    reportSeen.digest = (await reportFingerprint(ctx.home)).digest;
+    // The correction is a new ledger event; the backup (taken after every suite) includes it.
+    seen.digest = (await ledgerFingerprint(ctx.home)).digest;
     reportSeen.files = shas;
     reportSeen.reportId = view.id;
+    reportSeen.revision2 = v2.id;
+    reportSeen.digests = { r1: r1.data_sha256 ?? '', r2: v2.data_sha256 ?? '' };
     return;
   }
   const fp = await reportFingerprint(ctx.home);
@@ -331,13 +396,23 @@ export const reportsSuite: PersonalSuite = async (ctx) => {
     `${fp.snapshots} reports, ${fp.files} files`,
   );
   const cookie = await session(ctx.url, ctx.secretFile);
-  let same = Object.keys(reportSeen.files ?? {}).length === 4;
+  let same = Object.keys(reportSeen.files ?? {}).length === 5;
   for (const [id, sha] of Object.entries(reportSeen.files ?? {}))
     same &&= (await downloadSha(ctx.url, cookie, id)).sha === sha;
-  const listed = await api(ctx.url, cookie)('GET', `/api/reports/${reportSeen.reportId}`);
+  const get = api(ctx.url, cookie);
+  const one = (await get('GET', `/api/reports/${reportSeen.reportId}`)).body as unknown as {
+    data_sha256?: string;
+    revisions?: unknown[];
+  };
+  const two = (await get('GET', `/api/reports/${reportSeen.revision2}`)).body as unknown as {
+    data_sha256?: string;
+  };
   check(
     '02-F',
-    'restored export files download with the same bytes, and the report still opens',
-    same && listed.status === 200,
+    'restored: both revisions open with their digests, and all five files have the same bytes',
+    same &&
+      one.data_sha256 === reportSeen.digests?.r1 &&
+      two.data_sha256 === reportSeen.digests?.r2 &&
+      one.revisions?.length === 2,
   );
 };

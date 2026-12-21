@@ -556,8 +556,77 @@ describe('long reports render legibly (02-D)', () => {
       expect(all.replace(/ /g, '')).toContain(`https://careers.example/jobs/${'x'.repeat(120)}0`);
       // Every row made it to the CSV, too.
       expect(csvRows((await download(B, files.csv)).bytes)).toHaveLength(45);
-      // For a visual check: WOMA_KEEP_PDF=/some/dir/long.pdf, then render it with pdftoppm.
-      if (process.env.WOMA_KEEP_PDF) writeFileSync(process.env.WOMA_KEEP_PDF, pdf.bytes);
+      // For a visual check: WOMA_KEEP_PDF=<dir>, then render pages with pdftoppm (docs/personal/reports.md).
+      if (process.env.WOMA_KEEP_PDF)
+        writeFileSync(join(process.env.WOMA_KEEP_PDF, 'long-employment.pdf'), pdf.bytes);
+    } finally {
+      await close(B);
+    }
+  });
+});
+
+describe('long weekly log (02-D)', () => {
+  it('continuation pages repeat the name and week; every selected action is printed', async () => {
+    const B = await instance();
+    try {
+      for (let n = 0; n < 7; n++) {
+        const r = await ledger.recordActivity(
+          B.me.handle,
+          B.me.userId,
+          {
+            idempotency_key: k(),
+            classification: { type: 'employment', variant: 'primary' },
+            kind: n % 3 === 2 ? 'employer_contact' : 'application',
+            new_organization: { display_name: `Weekly Example Organization With A Long Name ${n}` },
+            duplicate_decision: { confirm_new: true },
+            facts: {
+              occurred: {
+                precision: 'date',
+                date: `2026-12-${String(13 + (n % 7)).padStart(2, '0')}`,
+              },
+              result: n % 3 === 2 ? 'completed' : 'submitted',
+              method: n % 2 ? 'phone' : 'online',
+              role_title: `Role ${n}`,
+              contact: {
+                person: `Contact Person ${n}`,
+                city: 'Austin',
+                state: 'TX',
+                postal_code: '78701',
+                phone: '512-555-0100',
+              },
+            },
+          },
+          B.deps,
+        );
+        const sel = await call(B, '/api/reports/selections', {
+          method: 'POST',
+          body: { week_start: '2026-12-13', activity_id: r.activity_id, revision: 1 },
+        });
+        expect(sel.status).toBe(204);
+      }
+      const v = await report(B, {
+        type: 'weekly',
+        start: '2026-12-13',
+        end: '2026-12-19',
+        claimant_name: 'Sample Person',
+      });
+      const ex = await exportAll(B, v.id, { formats: ['pdf'], accept_incomplete: true });
+      const bytes = (await download(B, ex.body.files[0].id)).bytes;
+      if (process.env.WOMA_KEEP_PDF)
+        writeFileSync(join(process.env.WOMA_KEEP_PDF, 'long-weekly.pdf'), bytes);
+      const { pages } = await pdfText(bytes);
+      expect(pages.length).toBeGreaterThanOrEqual(2);
+      expect(pages[0]).toContain('Claimant ID (leave blank; complete privately)');
+      for (const p of pages.slice(1)) {
+        expect(p).toContain(
+          'Work search activity log · Week: Sun, Dec 13, 2026 – Sat, Dec 19, 2026 · Name: Sample Person (continued)',
+        );
+      }
+      const all = pages.join(' ');
+      for (let n = 1; n <= 7; n++) expect(all).toContain(`Activity ${n}`);
+      expect(all).not.toContain('Activity 8');
+      expect(all).toContain('Contact Person 6');
+      expect(pages[pages.length - 1]).toContain(`Page ${pages.length} of ${pages.length}`);
     } finally {
       await close(B);
     }
