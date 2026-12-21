@@ -14,6 +14,8 @@
     "db:generate": "pnpm --filter @wma/db db:generate",
     "db:migrate": "pnpm --filter @wma/db db:migrate",
     "db:check": "pnpm --filter @wma/db db:check",
+    "db:test-up": "docker compose -f deploy/test/compose.yaml -p woma-test up -d --wait",
+    "db:test-down": "docker compose -f deploy/test/compose.yaml -p woma-test down",
     "db:test-reset": "scripts/db-test-reset.sh",
     "dev": "concurrently -k -n api,worker,web -c blue,green,magenta \"pnpm -F @wma/api dev\" \"pnpm -F @wma/worker dev\" \"pnpm -F @wma/web dev\"",
     "test:e2e": "pnpm -F @wma/web test:e2e",

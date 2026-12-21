@@ -31,13 +31,22 @@ Other database scripts:
 ## Run the checks
 
 ```bash
-scripts/db-test-reset.sh   # drop, recreate and migrate the wma_test database
+pnpm db:test-up            # disposable test Postgres (project woma-test, 127.0.0.1:55432, tmpfs)
+pnpm db:test-reset         # drop, recreate and migrate wma_test inside it
+export TEST_DATABASE_URL=postgres://wma:wma@127.0.0.1:55432/wma_test
 pnpm typecheck
 pnpm lint
 pnpm test
 ```
 
-`scripts/db-test-reset.sh --help` lists its flags (`--keep` to keep an existing database, `--no-migrate`, `--db`, `--container`). It refuses to touch the `wma` database. The database integration tests in `packages/db` use `wma_test` (override with `TEST_DATABASE_URL`) and fail with a clear message if it has not been migrated.
+`pnpm db:test-reset --help` lists its flags: `--keep` keeps an existing database, plus `--no-migrate`, `--db`, `--project` and `--container`. The reset refuses before opening any destructive connection unless all of these hold:
+
+- The database name is `wma_test` or `wma_test_<suffix>`.
+- The container carries the `woma.disposable=1` / `woma.role=test` labels from `deploy/test/compose.yaml`.
+- The URL is loopback and resolves to that container's published port.
+- Nothing points at a personal instance's port, owner role or database.
+
+The legacy `wma-postgres` dev container has no such labels, so it is refused. `pnpm db:test-down` removes the test container, and its data with it. The database integration tests use `TEST_DATABASE_URL` and fail with a clear message if it has not been migrated.
 
 ## Run the apps
 
