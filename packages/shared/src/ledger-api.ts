@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import {
   ActivityKind,
+  EvidenceLabel,
+  LinkPurpose,
   ContactMethod,
   ContactSnapshot,
   EvidenceClaim,
@@ -174,3 +176,26 @@ export interface RecordResult {
   /** True when this response replays an earlier identical request. */
   replayed: boolean;
 }
+
+export const NewEvidenceInput = z
+  .object({
+    idempotency_key: key,
+    domain: z.enum(['employment', 'commercial', 'unclassified']),
+    label: EvidenceLabel,
+    display_name: z.string().max(400),
+    acquired_at: z.iso.datetime({ offset: true }).nullable().default(null),
+    source_ref: z.string().trim().max(500).nullable().default(null),
+    redaction_of: id.nullable().default(null),
+  })
+  .strict();
+export type NewEvidenceRequest = z.input<typeof NewEvidenceInput>;
+
+export const LinkEvidenceInput = z
+  .object({
+    idempotency_key: key,
+    evidence_id: id,
+    purpose: LinkPurpose,
+    attestation: z.string().trim().max(2000).nullable().default(null),
+  })
+  .strict();
+export type LinkEvidenceRequest = z.input<typeof LinkEvidenceInput>;
