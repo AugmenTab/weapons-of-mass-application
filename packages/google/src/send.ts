@@ -1,6 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import type { TenantHandle } from '@wma/db';
-import type { EmailAttachment, GmailSender, OutgoingEmail } from '@wma/shared';
+import {
+  assertExternalCapability,
+  type EmailAttachment,
+  type GmailSender,
+  type OutgoingEmail,
+} from '@wma/shared';
 import { getGmailClient } from './client';
 
 const b64 = (b: Buffer | string) => Buffer.from(b).toString('base64');
@@ -71,6 +76,7 @@ export function buildMime(email: OutgoingEmail): string {
 export function createGmailSender(handle: TenantHandle): GmailSender {
   return {
     async send(email) {
+      assertExternalCapability('outbound_email');
       const gmail = await getGmailClient(handle, email.userId);
       const res = await gmail.users.messages.send({
         userId: 'me',

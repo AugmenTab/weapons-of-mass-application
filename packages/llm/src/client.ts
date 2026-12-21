@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { assertExternalCapability } from '@wma/shared';
 import { createCliLlm, parseBackend, type LlmBackend } from './cli';
 import { outputFormatFor } from './schema';
 import type { StructuredLlm, StructuredRequest, StructuredResponse } from './types';
@@ -24,6 +25,7 @@ export interface LlmClientOptions {
 
 /** Picks the backend (`LLM_BACKEND`) and builds it. Makes no network calls. */
 export function createLlmClient(options: LlmClientOptions = {}): LlmClient {
+  assertExternalCapability('model_call');
   const backend = options.backend ?? parseBackend(process.env.LLM_BACKEND);
   if (backend === 'anthropic') return createAnthropicClient(options);
   return createCliLlm(backend, { model: options.model ?? process.env.LLM_MODEL });
@@ -31,6 +33,7 @@ export function createLlmClient(options: LlmClientOptions = {}): LlmClient {
 
 /** Builds the Anthropic API client wrapper (pay per token). Makes no network calls. */
 export function createAnthropicClient(options: LlmClientOptions = {}): LlmClient {
+  assertExternalCapability('model_call');
   const apiKey = options.apiKey ?? process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error('llm: ANTHROPIC_API_KEY is not set');
   const model = options.model ?? DEFAULT_MODEL;

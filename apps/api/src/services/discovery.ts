@@ -1,4 +1,5 @@
 import { PgBoss } from 'pg-boss';
+import { assertExternalCapability } from '@wma/shared';
 import {
   activity,
   DEFAULT_DATABASE_URL,
@@ -239,6 +240,7 @@ export interface RunQueue {
 
 let boss: Promise<PgBoss> | null = null;
 function getBoss(): Promise<PgBoss> {
+  assertExternalCapability('workflow_dispatch');
   boss ??= (async () => {
     const b = new PgBoss({
       connectionString: process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL,

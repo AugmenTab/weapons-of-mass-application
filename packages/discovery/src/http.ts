@@ -1,3 +1,5 @@
+import { assertExternalCapability } from '@wma/shared';
+
 export class HttpError extends Error {
   constructor(
     readonly kind: 'timeout' | 'network' | 'status',
@@ -79,6 +81,7 @@ function buffered(res: Response, body: string): HttpResponse {
 
 /** HTTP client with a per-host concurrency cap, timeouts, and exponential backoff on 429/5xx. */
 export function createHttp(options: HttpOptions = {}): Http {
+  assertExternalCapability('external_read');
   const doFetch = options.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const sleep = options.sleep ?? defaultSleep;
   const timeoutMs = options.timeoutMs ?? 10_000;

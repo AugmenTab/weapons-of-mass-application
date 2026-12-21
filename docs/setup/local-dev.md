@@ -12,7 +12,7 @@ This starts Postgres 16 as `wma-postgres` on localhost:5432 (user `wma`, passwor
 
 ## Configure
 
-Copy `.env.example` to `.env` and fill in the keys you have. `DATABASE_URL` defaults to `postgres://wma:wma@localhost:5432/wma`. `APP_DB_PASSWORD` (default `wma_app`) is the password of the non-owner application role created by the migration.
+Copy `.env.example` to `.env` and fill in the keys you have. `.env.example` sets `WMA_MODE=legacy`, the explicit opt-in the original app now requires. Without it the API and worker refuse to start. The personal instance does not use this file; see [docs/personal/README.md](../personal/README.md). `DATABASE_URL` defaults to `postgres://wma:wma@localhost:5432/wma`. `APP_DB_PASSWORD` (default `wma_app`) is the password of the non-owner application role created by the migration.
 
 ## Install and migrate
 

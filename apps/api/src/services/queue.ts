@@ -1,5 +1,6 @@
 import { PgBoss } from 'pg-boss';
 import { DEFAULT_DATABASE_URL } from '@wma/db';
+import { assertExternalCapability } from '@wma/shared';
 
 export const PROFILE_BUILD_JOB = 'profile.build';
 
@@ -23,6 +24,7 @@ let boss: Promise<PgBoss> | null = null;
 
 /** A producer-only pg-boss client, started on first use (the worker owns scheduling/maintenance). */
 export function getBoss(): Promise<PgBoss> {
+  assertExternalCapability('workflow_dispatch');
   boss ??= (async () => {
     const b = new PgBoss({
       connectionString: process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL,

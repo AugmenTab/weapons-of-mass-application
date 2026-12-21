@@ -918,3 +918,21 @@ export const llmUsage = pgTable(
     }).onDelete('set null'),
   ],
 );
+
+/**
+ * Record mode: instance-level audit of denied capability probes. Category and time only, never a
+ * request body, URL, token or user record. Not tenant data, so no tenant column and no RLS; the
+ * application role may insert and read, never change or delete.
+ */
+export const capabilityDenials = pgTable(
+  'capability_denials',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    /** api, worker or startup. */
+    surface: text('surface').notNull(),
+    /** A capability name from @wma/shared runtime.ts. */
+    category: text('category').notNull(),
+  },
+  (t) => [index('capability_denials_at_idx').on(t.at)],
+);
