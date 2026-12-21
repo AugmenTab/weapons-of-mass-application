@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { errorMessage } from '../api';
 import { personalApi, type LocalStatus } from './api';
 import { usePersonalSession } from './PersonalLayout';
+import { DashboardPanel } from './reports/DashboardPanel';
 
 const label = (v: string) =>
   v === 'ok' ? 'OK' : v === 'not_configured' ? 'Not configured' : 'Unavailable';
@@ -22,6 +23,7 @@ export function PersonalHomePage() {
         This workspace records what you did by hand. It never applies, sends email, contacts
         employers or clients, fetches postings, calls a model or runs background work.
       </p>
+      <DashboardPanel />
       <section className="card" aria-labelledby="status-heading">
         <h2 id="status-heading">This instance</h2>
         <dl className="facts">
