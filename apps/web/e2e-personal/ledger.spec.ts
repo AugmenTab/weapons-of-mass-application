@@ -40,8 +40,14 @@ test('01-A: record an application with a receipt in under a minute, then find it
   await expect(page.getByRole('link', { name: 'synthetic-receipt-a.txt' })).toBeVisible();
   await page.screenshot({ path: evidence('01-application-detail.png'), fullPage: true });
 
-  // Reload and browse: the timeline is still there.
+  // Reload, sign out and back in: the timeline is still there.
+  const detailUrl = page.url();
   await page.reload();
+  await expect(page.getByRole('link', { name: 'synthetic-receipt-a.txt' })).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/signin$/);
+  await signIn(page);
+  await page.goto(detailUrl);
   await expect(page.getByRole('link', { name: 'synthetic-receipt-a.txt' })).toBeVisible();
   await page.getByRole('link', { name: 'History', exact: true }).click();
   await expect(page.getByRole('link', { name: 'Platform Engineer' })).toBeVisible();

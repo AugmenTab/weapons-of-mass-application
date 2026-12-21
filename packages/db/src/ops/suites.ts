@@ -123,7 +123,7 @@ export const ledgerSuite: PersonalSuite = async (ctx) => {
       batch_key: 'test-personal-legacy-01',
     });
     check(
-      '01-E',
+      '01-D',
       'synthetic history imports through the API (13 rows, K01 refused)',
       imported.status === 201 &&
         imported.body.counts?.invalid === 1 &&
@@ -149,7 +149,7 @@ export const ledgerSuite: PersonalSuite = async (ctx) => {
         })
       : { status: 0 };
     check(
-      '01-C',
+      '01-A',
       'a receipt is stored and linked deliberately',
       up.status === 201 && link.status === 201,
     );

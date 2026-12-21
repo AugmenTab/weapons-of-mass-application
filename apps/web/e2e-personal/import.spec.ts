@@ -4,7 +4,7 @@ import { evidence, guardEgress, signIn } from './support';
 
 const MIXED = join(import.meta.dirname, '../../../packages/db/test/fixtures/ledger/mixed.csv');
 
-test('01-E: preview a mixed history, import only the valid rows, then nothing twice', async ({
+test('01-D and 01-H: preview a mixed history, import only the valid rows, then nothing twice', async ({
   page,
 }) => {
   const done = guardEgress(page);
