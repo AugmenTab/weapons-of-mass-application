@@ -42,6 +42,29 @@ Repeated `personal:up` runs reuse the settings, data and secret. Nothing is rese
 | `pnpm personal:rotate-secret` | Issues a new owner secret and ends every session. Use it after losing the secret file, or as routine rotation. |
 | `pnpm personal:reconcile-files` | Compares stored evidence files with their recorded hashes. Marks missing or damaged ones, and deletes nothing. |
 | `pnpm test:personal` | Fresh synthetic end-to-end run in throwaway directories, projects and ports. |
+| `pnpm personal:demo` | The walkthrough, automated: a captioned screenshot of every step. See below. |
+
+## See it working: `pnpm personal:demo`
+
+Runs the whole walkthrough in a browser, with synthetic data only, on a disposable instance with
+its own project (prefix `woma-demo-`), ports and owner secret. Your own instance is not touched,
+and the run fails if any request leaves the machine. It takes a few seconds after the containers
+start and prints the path of an `index.html` to open:
+
+1. Sign in (Record mode).
+2. Record an application with a synthetic receipt, then an interview from it.
+3. Import a synthetic history (preview first), then the employment and commercial histories.
+4. Freeze an employment report for Dec 13–19, 2026.
+5. Export a PDF, then a ZIP with the CSV and the one receipt picked.
+6. Enter a weekly requirement, select two actions by hand, prepare and export the weekly log.
+7. Correct the application with a reason; the report flags the change; prepare revision 2.
+8. Prepare the separate commercial (private) report; list saved reports.
+9. Add a reminder on the home page.
+
+Each step has a screenshot and caption, and the exported files are kept in `files/` beside it.
+The instance is removed at the end. To look around in it yourself, use
+`pnpm personal:demo --keep`: it prints the address and where the owner secret is, and
+`pnpm personal:demo --clean <root>` removes it later (the walkthrough itself is kept).
 
 ## Where things live
 
