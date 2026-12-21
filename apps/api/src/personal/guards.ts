@@ -66,11 +66,14 @@ export function maintenanceGuard(
 export function securityHeaders(): MiddlewareHandler {
   return async (c, next) => {
     await next();
+    // A handler may set a stricter policy (file downloads use a sandbox); keep it.
+    const own = c.res.headers.get('Content-Security-Policy');
     c.header(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
-        "font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; " +
-        "base-uri 'none'; form-action 'self'",
+      own ??
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+          "font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; " +
+          "base-uri 'none'; form-action 'self'",
     );
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'no-referrer');
@@ -78,7 +81,7 @@ export function securityHeaders(): MiddlewareHandler {
     c.header('Cross-Origin-Opener-Policy', 'same-origin');
     c.header('Cross-Origin-Resource-Policy', 'same-origin');
     if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/auth/')) {
-      c.header('Cache-Control', 'no-store');
+      c.header('Cache-Control', c.res.headers.get('Cache-Control') ?? 'no-store');
     }
   };
 }

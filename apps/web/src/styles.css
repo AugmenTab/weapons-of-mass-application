@@ -1425,3 +1425,92 @@ button.chip.active {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
+
+/* Ledger (Record mode) */
+label.inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 500;
+}
+label.inline input {
+  width: auto;
+}
+.ledger-form form {
+  max-width: 52rem;
+}
+.ledger-form .row > .field,
+.ledger-form .row > label {
+  flex: 1 1 12rem;
+}
+fieldset.field {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.5rem 0.75rem 0.75rem;
+}
+fieldset.field legend {
+  font-weight: 600;
+  font-size: 0.9rem;
+  padding: 0 0.3rem;
+}
+.dropzone {
+  border: 2px dashed var(--line-strong);
+  border-radius: var(--radius);
+  padding: 0.75rem;
+}
+.dropzone.over {
+  border-color: var(--focus);
+  background: var(--warn-bg);
+}
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin: 0.5rem 0;
+}
+.tabs button.active {
+  background: var(--olive);
+  color: var(--bone);
+}
+.filters {
+  align-items: flex-end;
+  margin-bottom: 0.75rem;
+}
+.filters > label {
+  flex: 1 1 9rem;
+}
+.ledger-table td .badge {
+  margin-left: 0.25rem;
+}
+.ledger-table tr.voided td {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.ledger-detail .rows li.removed {
+  color: var(--muted);
+}
+.ledger-detail .revision {
+  flex-direction: column;
+  align-items: stretch;
+}
+.break {
+  overflow-wrap: anywhere;
+}
+.void-row {
+  margin-top: 1rem;
+  align-items: flex-end;
+}
+@media (max-width: 720px) {
+  .ledger-table thead {
+    display: none;
+  }
+  .ledger-table tr {
+    display: block;
+    border-bottom: 1px dashed var(--line-strong);
+    padding: 0.4rem 0;
+  }
+  .ledger-table td {
+    display: block;
+    border: 0;
+    padding: 0.1rem 0;
+  }
+}

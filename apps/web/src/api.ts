@@ -35,6 +35,8 @@ export function errorMessage(err: unknown): string {
 export interface RequestOptions {
   json?: unknown;
   form?: FormData;
+  /** Raw bytes (a file) sent with its own content type. */
+  raw?: { body: Blob; type: string };
 }
 
 export async function request<T>(
@@ -48,6 +50,9 @@ export async function request<T>(
     (init.headers as Record<string, string>)['Content-Type'] = 'application/json';
   } else if (opts.form) {
     init.body = opts.form;
+  } else if (opts.raw) {
+    init.body = opts.raw.body;
+    (init.headers as Record<string, string>)['Content-Type'] = opts.raw.type;
   }
 
   let res: Response;
