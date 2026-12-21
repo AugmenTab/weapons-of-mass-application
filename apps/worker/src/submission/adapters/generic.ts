@@ -1,6 +1,7 @@
 import type { Locator, Page } from 'playwright';
 import { SubmissionFailure } from '../failure';
 import type { CaptchaHandle, FieldDescriptor, FieldValues, FormNotice } from '../types';
+import { declineOption } from '../answers/classify';
 import { classifyField } from './classify';
 import { OPTIONS_SCRIPT, PROBE_SCRIPT, SCAN_SCRIPT } from './scan-script';
 
@@ -888,18 +889,30 @@ function findQuestion(scan: PageScan, q: Question): Question | undefined {
   return scan.questions.find((x) => !isAnonymous(x.id) && x.label === q.label);
 }
 
+/** A value that only declines to answer (every chosen option declines), never an answer. */
+function isDecline(value: FieldValues[string]): boolean {
+  const list = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+  return list.length > 0 && list.every((v) => declineOption([v]) !== null);
+}
+
 /**
  * Fills the questions that have values, then rescans and compares (rule 9). A self-identification
- * question is filled only when it has a value (its decline option); file questions are never touched. Returns the required questions whose value did not stick,
- * and every required question still empty on the final scan (an answer can reveal a new one).
+ * question is filled only with a value that itself declines to answer, whatever the caller passes;
+ * file questions are never touched. Returns the required questions whose value did not stick, and
+ * every required question still empty on the final scan (an answer can reveal a new one).
  */
 export async function fillPage(page: Page, values: FieldValues): Promise<FillFailure[]> {
   const initial = await scanPage(page);
   const isSelfId = (q: Question): boolean =>
     classifyField({ label: q.label, type: descriptorType(q), hint: q.context }) ===
     'self-identification';
-  // A self-identification question has a value only when the resolver chose its decline option.
-  const wanted = (q: Question): boolean => values[q.id] !== undefined && q.kind !== 'file';
+  // The resolver passes a self-identification value only when the profile says to decline; this
+  // is the last check before the page, so anything other than a decline is still refused here.
+  const wanted = (q: Question): boolean => {
+    const value = values[q.id];
+    if (value === undefined || q.kind === 'file') return false;
+    return !isSelfId(q) || isDecline(value);
+  };
   const plan = initial.questions.filter(wanted);
   const intents = new Map<string, Intent>();
   for (const q of plan) intents.set(q.id, intentOf(q, values[q.id]!));
