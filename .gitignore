@@ -26,3 +26,5 @@ __pycache__/
 .claude/worktrees/
 
 .DS_Store
+
+.local/
