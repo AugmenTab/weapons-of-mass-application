@@ -211,6 +211,74 @@ export interface BackupOptions {
   snapshotDatabase?: SnapshotDatabase;
 }
 
+interface BackupRunRecord {
+  token: string;
+  /** Exactly `<output folder>/.staging-<token>`; nothing else is ever removed by recovery. */
+  staging: string;
+  started_at: string;
+  pid: number;
+}
+
+export interface RecoveryResult {
+  /** An interrupted run was found and undone. */
+  recovered: boolean;
+  /** Its staging folder (plain-text dump and file copy), removed. */
+  stagingRemoved: string | null;
+  /** Its maintenance flag, lowered: writes resume. */
+  flagLowered: boolean;
+}
+
+const stagingFor = (outDir: string, token: string) => join(outDir, `.staging-${token}`);
+
+/**
+ * Undoes what an interrupted backup of this instance left: its exact staging folder and its
+ * maintenance flag, both identified by the run record. Call only while holding the backup lock:
+ * no backup of the instance is then running, so anything the record names is abandoned. Staging
+ * folders of other runs or instances, even in the same output folder, are never touched.
+ */
+export function recoverInterruptedBackup(paths: PersonalPaths): RecoveryResult {
+  const result: RecoveryResult = { recovered: false, stagingRemoved: null, flagLowered: false };
+  let rec: BackupRunRecord | null = null;
+  try {
+    rec = JSON.parse(readFileSync(paths.backupRunFile, 'utf8')) as BackupRunRecord;
+  } catch {
+    rec = null;
+  }
+  if (rec && /^[0-9a-f]{32}$/.test(rec.token)) {
+    result.recovered = true;
+    const staging = resolve(rec.staging);
+    // Only the folder this run created: absolute, and named for its own token.
+    if (staging === rec.staging && staging.endsWith(`${sep}.staging-${rec.token}`)) {
+      if (existsSync(staging)) {
+        rmSync(staging, { recursive: true, force: true });
+        result.stagingRemoved = staging;
+      }
+    }
+    if (existsSync(paths.maintenanceFile)) {
+      lowerMaintenance(paths.maintenanceFile, rec.token);
+      result.flagLowered = !existsSync(paths.maintenanceFile);
+    }
+  }
+  rmSync(paths.backupRunFile, { force: true });
+  return result;
+}
+
+/** Takes the backup lock and recovers an interrupted backup; `pnpm personal:backup --recover`. */
+export async function recoverBackup(
+  paths: PersonalPaths,
+  cfg: PersonalConfig,
+  opts: { lockDatabaseUrl?: string; lockWaitMs?: number } = {},
+): Promise<RecoveryResult> {
+  const lock = await acquireBackupLock(opts.lockDatabaseUrl ?? ownerUrl(cfg), {
+    waitMs: opts.lockWaitMs ?? 0,
+  });
+  try {
+    return recoverInterruptedBackup(paths);
+  } finally {
+    await lock.release();
+  }
+}
+
 /**
  * One consistent, encrypted snapshot of everything the instance holds: the database (pg_dump,
  * custom format) and the file store, with per-component checksums and the schema revision.
@@ -240,8 +308,19 @@ export async function createBackup(
   });
   let staging: string | null = null;
   try {
+    // Holding the lock, first undo whatever an interrupted run left (writes paused, plain text).
+    recoverInterruptedBackup(paths);
+    // Record exactly what this run will create before creating it, so recovery can find it.
+    staging = stagingFor(outDir, lock.token);
+    const record: BackupRunRecord = {
+      token: lock.token,
+      staging,
+      started_at: new Date().toISOString(),
+      pid: process.pid,
+    };
+    writePrivateFile(paths.backupRunFile, JSON.stringify(record));
     const { key, created } = loadKey(opts.keyFile, { create: true });
-    staging = mkdtempSync(join(outDir, '.staging-')); // 0700, whatever the folder's mode
+    mkdirSync(staging, { mode: 0o700 }); // 0700, whatever the folder's mode; never pre-existing
     const content = join(staging, 'content');
     mkdirSync(content, { mode: 0o700 });
     const now = opts.now ?? new Date();
@@ -306,6 +385,9 @@ export async function createBackup(
     };
   } finally {
     if (staging) rmSync(staging, { recursive: true, force: true });
+    lowerMaintenance(paths.maintenanceFile, lock.token);
+    // Last: once the record is gone, nothing of this run remains to recover.
+    rmSync(paths.backupRunFile, { force: true });
     await lock.release();
   }
 }

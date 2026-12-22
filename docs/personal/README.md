@@ -35,8 +35,9 @@ Repeated `personal:up` runs reuse the settings, data and secret. Nothing is rese
 | `pnpm personal:up` | Start, or confirm running: preflight, settings, Postgres, migrations, owner, API. |
 | `pnpm personal:status` | Mode, API readiness, database readiness and binding, storage permissions, stop and backup flags, and effective listeners (warns on any non-loopback address). Exits 0 only when healthy. |
 | `pnpm personal:down` | Stops this instance's API (only the process recorded for this storage root), then its Postgres. Data is kept, and the volume is never removed. |
-| `pnpm personal:backup [--out DIR]` | Pauses new writes and waits for changes in progress to be saved, then takes a consistent snapshot of the database and the file store. Encrypts it with your backup key and writes `woma-backup-<UTC>.wbk` (with `-2`, `-3`… if that name exists; nothing is ever overwritten), with per-file SHA-256 and the schema revision inside. One backup of an instance runs at a time; a second one waits for the first. The lock is held in the instance's database, so an interrupted backup leaves nothing to clean up. An existing `--out` folder keeps its own permissions (the archive itself is 0600); a missing one is created 0700. |
+| `pnpm personal:backup [--out DIR]` | Pauses new writes and waits for changes in progress to be saved, then takes a consistent snapshot of the database and the file store. Encrypts it with your backup key and writes `woma-backup-<UTC>.wbk` (with `-2`, `-3`… if that name exists; nothing is ever overwritten), with per-file SHA-256 and the schema revision inside. One backup of an instance runs at a time; a second one waits for the first. The lock is held in the instance's database and is released if a backup is interrupted; what the interrupted run left behind is undone as described under *Failures and recovery*. An existing `--out` folder keeps its own permissions (the archive itself is 0600); a missing one is created 0700. |
 | `pnpm personal:backup --verify ARCHIVE` | Decrypts and checks an archive without restoring it. |
+| `pnpm personal:backup --recover` | Undoes what an interrupted backup left: resumes writes and removes its unencrypted staging folder. See *An interrupted backup*. |
 | `pnpm personal:restore ARCHIVE --target NEW_DIR` | Verifies the archive, then restores it into a new, separate instance: new storage root, compose project, volume, ports, credentials and owner secret. Refuses the current instance or any non-empty directory. Live sessions are not carried over. |
 | `pnpm personal:rotate-secret` | Issues a new owner secret and ends every session. Use it after losing the secret file, or as routine rotation. |
 | `pnpm test:personal` | Fresh synthetic end-to-end run in throwaway directories, projects and ports. |
@@ -50,7 +51,7 @@ Paths are relative to your home directory. `WMA_HOME` overrides the storage root
 | `~/.local/share/woma/config/personal.env` | Generated settings and database passwords | 0600 |
 | `~/.local/share/woma/config/owner-secret` | Owner sign-in secret | 0600 |
 | `~/.local/share/woma/files/` | Evidence and report files | 0700 |
-| `~/.local/share/woma/run/` | API pid and log, backup flag, count of changes in progress | 0700 |
+| `~/.local/share/woma/run/` | API pid and log, backup flag and run record, count of changes in progress | 0700 |
 | `~/.local/share/woma/backups/` | Encrypted backups | 0700 |
 | `~/.config/woma/backup.key` | Backup key (`WMA_BACKUP_KEY_FILE` overrides); its folder keeps its own permissions | 0600 |
 | Docker volume `<project>_pgdata` | The database | – |
@@ -71,6 +72,31 @@ A backup covers the database and the whole file store, including private commerc
 | `this archive was encrypted with a different key` / `damaged or was altered` | Wrong key file, or a corrupted archive. Nothing was restored. |
 
 If startup stops partway, `personal:up` can always be rerun. `personal:down` stops whatever parts are running.
+
+### An interrupted backup
+
+A backup that is killed or crashes partway (Ctrl-C twice, a closed terminal, a power cut) can
+leave two things behind:
+
+- **Writes paused.** Its maintenance flag stays in `run/maintenance`, so saving anything in the
+  app answers "A backup is in progress". `personal:status` shows `backup flag present` and a
+  `backup run` line.
+- **Unencrypted data.** Its staging folder, `.staging-<run token>` inside the backup's output
+  folder (the instance's `backups/` or the `--out` folder), still holds the plain database dump
+  and a copy of the file store. It is owner-only (0700), but it is not encrypted.
+
+Each run records its token and the exact staging folder in `run/backup-run.json` before it
+creates anything, so recovery removes exactly what that run made: never another run's or
+another instance's staging folder in the same output folder. Recovery happens:
+
+1. **Automatically** at the start of the next backup, and on `pnpm personal:up`.
+2. **On demand** with `pnpm personal:backup --recover`. It says what it removed, or "no
+   interrupted backup found". If a backup is still running it refuses and changes nothing; let
+   that backup finish (it cleans up after itself).
+
+All three take the backup lock first, so recovery can never interfere with a backup that is
+actually running. Do not delete `run/maintenance` or a `.staging-*` folder by hand while a
+backup might be running.
 
 ## Stop flag
 

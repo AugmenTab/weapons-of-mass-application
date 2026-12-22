@@ -13,7 +13,14 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { createBackup, loadKey, openArchive, type SnapshotDatabase } from '../src/ops/backup';
+import {
+  createBackup,
+  loadKey,
+  openArchive,
+  recoverBackup,
+  recoverInterruptedBackup,
+  type SnapshotDatabase,
+} from '../src/ops/backup';
 import { ensureWritableDir, writePrivateFile } from '../src/ops/instance';
 import { personalPaths, type PersonalConfig } from '../src/ops/paths';
 import {
@@ -387,5 +394,139 @@ describe('overlapping backups (review P1-2)', () => {
     writeFileSync(other, 'existing');
     expect(publishExclusive(keyFile, other)).toBe(false);
     expect(readFileSync(other, 'utf8')).toBe('existing');
+  });
+});
+
+describe('an interrupted backup (review P2)', () => {
+  const PKG = join(import.meta.dirname, '..');
+
+  /** Runs a real backup in another process and kills it once the plain-text dump is written. */
+  async function killedMidSnapshot(home: string, out: string, keyFile: string): Promise<void> {
+    const script = join(fresh('child'), 'run.mts');
+    mkdirSync(join(script, '..'));
+    writeFileSync(
+      script,
+      `import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createBackup } from ${JSON.stringify(join(PKG, 'src/ops/backup.ts'))};
+import { personalPaths } from ${JSON.stringify(join(PKG, 'src/ops/paths.ts'))};
+await createBackup(personalPaths(process.env.W_HOME!), {} as never, {
+  lockDatabaseUrl: process.env.W_DB,
+  keyFile: process.env.W_KEY!,
+  outDir: process.env.W_OUT,
+  snapshotDatabase: async (dir) => {
+    writeFileSync(join(dir, 'db.dump'), 'SYNTHETIC PLAINTEXT DUMP');
+    process.stdout.write('dumped');
+    await new Promise(() => {});
+    return { migrations: 1 };
+  },
+});
+`,
+    );
+    // One process (no tsx launcher in between), so the kill really ends the backup.
+    const child = spawn(process.execPath, ['--import', 'tsx', script], {
+      cwd: PKG,
+      env: { ...process.env, W_HOME: home, W_DB: DB, W_KEY: keyFile, W_OUT: out },
+    });
+    await new Promise<void>((res, rej) => {
+      let err = '';
+      child.stdout.on('data', (d: Buffer) => d.toString().includes('dumped') && res());
+      child.stderr.on('data', (d: Buffer) => (err += d.toString()));
+      child.on('exit', (code) => rej(new Error(`backup process exited early (${code}): ${err}`)));
+    });
+    child.kill('SIGKILL');
+    await new Promise((r) => child.once('exit', r));
+  }
+
+  function setting() {
+    const paths = instance();
+    const out = sharedDir('out'); // a custom destination shared with another instance
+    const keyFile = join(fresh('keys'), 'backup.key');
+    // Another instance's backup in progress in the same folder, and its paused writes.
+    const other = instance();
+    const otherStaging = join(out, `.staging-${'b'.repeat(32)}`);
+    mkdirSync(join(otherStaging, 'content'), { recursive: true });
+    writeFileSync(join(otherStaging, 'content', 'db.dump'), 'OTHER INSTANCE DUMP');
+    raiseMaintenance(other.maintenanceFile, 'c'.repeat(32));
+    // Something unrelated that merely looks similar.
+    mkdirSync(join(out, '.staging-notes'));
+    return { paths, out, keyFile, other, otherStaging };
+  }
+
+  const ownStaging = (out: string) =>
+    readdirSync(out).filter(
+      (e) => /^\.staging-[0-9a-f]{32}$/.test(e) && e !== `.staging-${'b'.repeat(32)}`,
+    );
+
+  function expectOthersIntact(s: ReturnType<typeof setting>) {
+    expect(readFileSync(join(s.otherStaging, 'content', 'db.dump'), 'utf8')).toBe(
+      'OTHER INSTANCE DUMP',
+    );
+    expect(existsSync(s.other.maintenanceFile)).toBe(true);
+    expect(existsSync(join(s.out, '.staging-notes'))).toBe(true);
+    expect(mode(s.out)).toBe(0o750);
+  }
+
+  it('leaves writes paused and plain text behind; recovery undoes exactly that run', async () => {
+    const s = setting();
+    await killedMidSnapshot(s.paths.home, s.out, s.keyFile);
+    const gate = new WriteGate(s.paths.maintenanceFile, null);
+    // What the reviewer found: the lock is free, but writes stay paused and the dump remains.
+    expect(gate.enter()).toBe(false);
+    const [abandoned] = ownStaging(s.out);
+    expect(readFileSync(join(s.out, abandoned!, 'content', 'db.dump'), 'utf8')).toBe(
+      'SYNTHETIC PLAINTEXT DUMP',
+    );
+    expect(existsSync(s.paths.backupRunFile)).toBe(true);
+
+    const r = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
+    expect(r).toEqual({
+      recovered: true,
+      stagingRemoved: join(s.out, abandoned!),
+      flagLowered: true,
+    });
+    expect(gate.enter()).toBe(true);
+    gate.leave();
+    expect(ownStaging(s.out)).toEqual([]);
+    expect(existsSync(s.paths.backupRunFile)).toBe(false);
+    expectOthersIntact(s);
+    // Nothing left to recover the second time.
+    expect((await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB })).recovered).toBe(false);
+  });
+
+  it('the next backup recovers first on its own, then succeeds', async () => {
+    const s = setting();
+    await killedMidSnapshot(s.paths.home, s.out, s.keyFile);
+    expect(ownStaging(s.out)).toHaveLength(1);
+    const b = await createBackup(s.paths, cfg, {
+      lockDatabaseUrl: DB,
+      keyFile: s.keyFile,
+      outDir: s.out,
+      snapshotDatabase: fakeDump(),
+    });
+    expect(ownStaging(s.out)).toEqual([]);
+    expect(existsSync(s.paths.maintenanceFile)).toBe(false);
+    expect(existsSync(s.paths.backupRunFile)).toBe(false);
+    (await openArchive(b.archive, s.keyFile)).cleanup();
+    expectOthersIntact(s);
+  });
+
+  it('a run record that names anything but its own staging folder removes nothing', () => {
+    const paths = instance();
+    const victim = fresh('victim');
+    mkdirSync(victim);
+    writeFileSync(join(victim, 'keep.txt'), 'keep');
+    writeFileSync(
+      paths.backupRunFile,
+      JSON.stringify({ token: 'd'.repeat(32), staging: victim, started_at: '', pid: 1 }),
+    );
+    raiseMaintenance(paths.maintenanceFile, 'e'.repeat(32)); // not this run's flag
+    expect(recoverInterruptedBackup(paths)).toEqual({
+      recovered: true,
+      stagingRemoved: null,
+      flagLowered: false,
+    });
+    expect(readFileSync(join(victim, 'keep.txt'), 'utf8')).toBe('keep');
+    expect(existsSync(paths.maintenanceFile)).toBe(true);
   });
 });

@@ -13,7 +13,16 @@
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { runMigrations } from '../migrate';
-import { BackupError, createBackup, defaultKeyFile, openArchive, restoreBackup } from './backup';
+import {
+  BackupError,
+  createBackup,
+  defaultKeyFile,
+  openArchive,
+  recoverBackup,
+  restoreBackup,
+  type RecoveryResult,
+} from './backup';
+import { QuiesceError } from './quiesce';
 import { execSync } from './exec';
 import {
   ensureLayout,
@@ -64,6 +73,14 @@ export async function up(home: string): Promise<{ url: string; secretFile: strin
   out(`postgres ready on 127.0.0.1:${cfg.WMA_PG_PORT} (project ${cfg.WMA_COMPOSE_PROJECT})`);
   await runMigrations({ url: ownerUrl(cfg), appPassword: cfg.WMA_APP_DB_PASSWORD });
   out('migrations applied');
+  // An interrupted backup leaves writes paused and plain text in its staging folder: undo it,
+  // unless a backup is running right now (it then cleans up after itself).
+  try {
+    reportRecovery(await recoverBackup(paths, cfg, { lockWaitMs: 0 }));
+  } catch (e) {
+    if (!(e instanceof QuiesceError)) throw e;
+    out('a backup is running; writes resume when it finishes');
+  }
   let secretHash: string;
   if (existsSync(paths.ownerSecretFile)) {
     secretHash = hashOwnerSecret(readFileSync(paths.ownerSecretFile, 'utf8').trim());
@@ -91,6 +108,14 @@ export async function up(home: string): Promise<{ url: string; secretFile: strin
   out(`Open ${url}`);
   out(`Sign in with the secret in ${displayPath(paths.ownerSecretFile)} (never printed).`);
   return { url, secretFile: paths.ownerSecretFile };
+}
+
+function reportRecovery(r: RecoveryResult): void {
+  if (!r.recovered) return;
+  out('recovered an interrupted backup:');
+  if (r.stagingRemoved)
+    out(`  removed its unencrypted staging folder ${displayPath(r.stagingRemoved)}`);
+  if (r.flagLowered) out('  lowered its maintenance flag; writes resume');
 }
 
 function listeners(ports: string[]): string[] {
@@ -135,6 +160,11 @@ export async function status(home: string): Promise<{ ok: boolean; lines: string
   lines.push(
     `backup flag     ${existsSync(paths.maintenanceFile) ? 'present (writes paused)' : 'absent'}`,
   );
+  if (existsSync(paths.backupRunFile)) {
+    lines.push(
+      'backup run      in progress, or interrupted: if no backup is running, run pnpm personal:backup --recover',
+    );
+  }
   const ls = listeners([cfg.WMA_API_PORT, cfg.WMA_PG_PORT]);
   const nonLoop = ls.filter((a) => !a.startsWith('127.0.0.1:') && !a.startsWith('[::1]:'));
   lines.push(
@@ -184,6 +214,16 @@ async function main(argv: string[]): Promise<number> {
           return 0;
         }
         const { paths, cfg } = loadInstance(home);
+        if (rest.includes('--recover')) {
+          const rec = await recoverBackup(paths, cfg, { lockWaitMs: 0 }).catch((e: unknown) => {
+            if (e instanceof QuiesceError)
+              throw new OpsError('a backup is running; nothing to recover');
+            throw e;
+          });
+          if (rec.recovered) reportRecovery(rec);
+          else out('no interrupted backup found');
+          return 0;
+        }
         const r = await createBackup(paths, cfg, { keyFile, outDir: arg(rest, '--out') });
         if (r.keyCreated) {
           out(

@@ -24,6 +24,8 @@ export interface PersonalPaths {
   maintenanceFile: string;
   /** The API's count of state-changing requests in progress (see quiesce.ts). */
   inflightFile: string;
+  /** The running backup's token and exact staging folder, for recovery if it is interrupted. */
+  backupRunFile: string;
   /** Kill switch: present means no dispatch or external action, whatever the configuration. */
   stopFile: string;
   backupsDir: string;
@@ -55,6 +57,7 @@ export function personalPaths(home: string): PersonalPaths {
     apiLogFile: join(runDir, 'api.log'),
     maintenanceFile: join(runDir, 'maintenance'),
     inflightFile: join(runDir, 'inflight'),
+    backupRunFile: join(runDir, 'backup-run.json'),
     stopFile: join(h, 'STOP'),
     backupsDir: join(h, 'backups'),
   };
