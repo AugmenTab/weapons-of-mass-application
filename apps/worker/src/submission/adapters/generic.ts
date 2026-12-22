@@ -534,16 +534,18 @@ async function pickOption(
     return undefined;
   };
   let hit = choose(rows);
-  for (let attempt = 1; hit; attempt++) {
-    const last = attempt >= PICK_ATTEMPTS;
+  for (let replaced = 0; hit;) {
     const row = page.locator(`[data-wma-o="${hit.i}"]`).first();
     try {
-      await row.click({ timeout: last ? ACTION_TIMEOUT_MS : STALE_ROW_MS });
+      // A short first try notices a replaced row early; a row that is still mounted then gets the
+      // rest of the full action window (it may be animating or briefly not clickable).
+      await row.click({ timeout: STALE_ROW_MS }).catch(async (e) => {
+        if ((await row.count()) === 0) throw e;
+        await row.click({ timeout: ACTION_TIMEOUT_MS - STALE_ROW_MS });
+      });
       return hit.text;
     } catch (e) {
-      // Only a row that disappeared is retried; a row that is there but will not take the click
-      // fails as before.
-      if (last || (await row.count()) > 0) throw e;
+      if ((await row.count()) > 0 || ++replaced >= PICK_ATTEMPTS) throw e;
       await sleep(REREAD_MS);
       hit = choose(await collectOptions(page, q, 0, 0));
     }
