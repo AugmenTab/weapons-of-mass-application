@@ -974,4 +974,40 @@ describe('exports carry only what the report lists (review)', () => {
       await close(B);
     }
   });
+
+  it('a weekly log with a missing receipt exports as a draft that names only the action', async () => {
+    const B = await instance();
+    try {
+      const { ids, links } = await seedOracle(B.me, B.files, B.deps);
+      const a01 = await json(await call(B, `/api/ledger/activities/${ids.A01!}`));
+      const selected = await call(B, '/api/reports/selections', {
+        method: 'POST',
+        body: { week_start: '2026-12-06', activity_id: ids.A01!, revision: a01.activity.revision },
+      });
+      expect(selected.status).toBe(204);
+      const key = (
+        await B.owner.query(
+          `select b.blob_key from ledger_evidence_links l join ledger_evidence e on e.id = l.evidence_id join ledger_blobs b on b.id = e.blob_id where l.id = $1`,
+          [links.A02.link_id],
+        )
+      ).rows[0].blob_key;
+      unlinkSync(join(B.files, key));
+      const v = await report(B, { type: 'weekly', start: '2026-12-06', end: '2026-12-12' });
+      const refused = await exportAll(B, v.id, { formats: ['pdf'] });
+      expect([refused.status, refused.body.code]).toEqual([409, 'incomplete_needs_decision']);
+      const out = await published(B, v.id, { accept_incomplete: true });
+      expect(out.pdf).toContain('DRAFT — INCOMPLETE');
+      expect(out.pdf).toContain('Activities listed: 1');
+      for (const name of ['pdf', 'json', 'manifest'] as const)
+        expect(out[name], name).toMatch(/receipt file for Acorn Example.*missing or damaged/);
+      // Nothing of the later confirmation (A02, December 13) that held the file.
+      for (const [name, text] of Object.entries(out))
+        expect(text, name).not.toMatch(/Confirmation received|2026-12-13|Dec 13/);
+      // A CSV has rows only: no note and no draft label.
+      expect(out.csv).not.toMatch(/DRAFT|missing or damaged/);
+      expect(csvRows(new TextEncoder().encode(out.csv))).toHaveLength(1);
+    } finally {
+      await close(B);
+    }
+  });
 });

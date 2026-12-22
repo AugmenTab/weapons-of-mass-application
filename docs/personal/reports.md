@@ -38,10 +38,16 @@ the reverse. A ZIP can include only evidence linked inside the report's own doma
    template version, the period, the time zone and the ledger position it read.
 6. **Export.** The default is a PDF with no attachments. You can add CSV and JSON, and bundle
    everything in a ZIP with individually chosen evidence files. The panel lists what will be
-   saved before anything is written. An incomplete report (a weekly log with a partial
-   week, no actions, missing fields or a stale selection; an employment history with a missing
-   or damaged receipt) can only be exported after you tick the explicit draft confirmation. The
-   files then say "DRAFT — INCOMPLETE" and list the omissions.
+   saved before anything is written. A report is incomplete when a linked receipt of a
+   listed action is missing or damaged (an action that never had one is fine), and a weekly log
+   also when it covers a partial week, has no actions, misses fields or has a stale selection.
+   It can only be exported after you tick the explicit draft confirmation. How each file then
+   shows it:
+   - **PDF:** "DRAFT — INCOMPLETE" on every page, with the omissions in the notes on the first.
+   - **JSON:** `incomplete: true`, with the omissions in `warnings`.
+   - **ZIP:** the omissions in `manifest.json`, whatever report files it holds.
+   - **CSV:** nothing. It holds a header and rows only, so a CSV shared on its own does not say
+     that it is a draft or what is missing. Send the PDF or the ZIP with it.
 7. **Correct.** Fix the record in the ledger (corrections are revisions with a reason). The
    frozen report does not change. It shows "Records changed after this report was frozen".
 8. **Reissue.** "Prepare revision N" freezes a new revision in the same chain. Earlier
@@ -103,7 +109,7 @@ CSV and JSON keep the original text. Document metadata holds only the title and 
 formula, so one leading apostrophe is added when a cell starts with `=`, `+`, `-` or `@` (also
 after leading whitespace), or with a tab or carriage return. To get the original back, remove
 exactly one leading apostrophe from cells where what follows starts that way. Stored records
-are never changed.
+are never changed. A CSV carries no notes, warnings or draft label (see Export above).
 
 **JSON.** `schema: "woma.report/1"`, with the type, template, revision, period, filters
 (selected-record filters appear only as "one selected record"), counts, weeks with their row

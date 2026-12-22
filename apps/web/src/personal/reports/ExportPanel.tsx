@@ -128,6 +128,10 @@ export function ExportPanel({ view, onDone }: { view: ReportView; onDone: () => 
           />
           This report is incomplete ({d.warnings.map((w) => w.message).join(' ')}). Export it
           labeled as a draft with these omissions listed.
+          {chosen.includes('csv') &&
+            (zip
+              ? ' The CSV itself has rows only; the ZIP manifest lists the omissions.'
+              : ' The CSV has rows only: it carries no draft label or omissions.')}
         </label>
       )}
       {error && (

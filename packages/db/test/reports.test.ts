@@ -394,6 +394,81 @@ describe('snapshots and revisions (02-F)', () => {
 });
 
 describe('weekly work-search log (02-C)', () => {
+  it('a selected action whose linked receipt is missing makes the log incomplete', async () => {
+    const o = await owner();
+    const { ids, links } = await seedOracle(o, o.root, o.deps);
+    const select = async (week: string, id: string) =>
+      reports.selectForWeek(
+        o.handle,
+        o.userId,
+        {
+          week_start: week,
+          activity_id: id,
+          revision: (await ledger.getActivityDetail(o.handle, o.userId, id)).activity.revision,
+          reviewed_assisted: false,
+        },
+        'America/Chicago',
+        o.deps,
+      );
+    const log = (start: string, end: string) =>
+      create(o, { version: 1, request_key: k(), type: 'weekly', start, end } as never);
+    const prepare = (id: string, accept: boolean) =>
+      reports.prepareExport(
+        o.handle,
+        o.userId,
+        id,
+        {
+          request_key: k(),
+          formats: ['pdf'],
+          zip: false,
+          evidence_link_ids: [],
+          accept_incomplete: accept,
+        },
+        o.deps,
+      );
+    const missing = (d: { warnings: Array<{ code: string; message: string }> }) =>
+      d.warnings.filter((w) => w.code === 'attachment_unavailable');
+
+    await select('2026-12-06', ids.A01!);
+    const intact = await log('2026-12-06', '2026-12-12');
+    expect(intact.data.incomplete).toBe(false);
+    // A01's receipt sits on the later confirmation A02; its file disappears.
+    const blobs = await env.owner.query(
+      `select b.blob_key from ledger_evidence_links l join ledger_evidence e on e.id = l.evidence_id
+         join ledger_blobs b on b.id = e.blob_id where l.id = $1`,
+      [links.A02.link_id],
+    );
+    unlinkSync(join(o.root, blobs.rows[0].blob_key));
+    const v = await log('2026-12-06', '2026-12-12');
+    expect(v.data.incomplete).toBe(true);
+    expect(v.data.weeks[0]!.selected).toBe(1);
+    expect(v.data.rows).toHaveLength(1);
+    expect(missing(v.data)).toEqual([
+      {
+        code: 'attachment_unavailable',
+        message:
+          'The receipt file for Acorn Example (Backend Engineer) is missing or damaged; it is counted without a receipt.',
+        row_id: v.data.rows[0]!.row_id,
+      },
+    ]);
+    await expect(prepare(v.id, false)).rejects.toMatchObject({
+      code: 'incomplete_needs_decision',
+    });
+    await expect(prepare(v.id, true)).resolves.toMatchObject({ prior: null });
+
+    // Controls: B01 never had a receipt, and A03 is an interview of the affected application,
+    // which is itself not selected in this week.
+    await select('2026-12-13', ids.B01!);
+    await select('2026-12-13', ids.A03!);
+    const next = await log('2026-12-13', '2026-12-19');
+    expect(next.data.weeks[0]!.selected).toBe(2);
+    expect(missing(next.data)).toEqual([]);
+    expect(next.data.incomplete).toBe(false);
+    // The affected application, unselected, leaves its own week's log alone too.
+    await reports.deselectForWeek(o.handle, o.userId, '2026-12-06', ids.A01!);
+    expect(missing((await log('2026-12-06', '2026-12-12')).data)).toEqual([]);
+  });
+
   it('two reviewed selections against a target of three; nothing is selected automatically', async () => {
     const o = await owner();
     const { ids } = await seedOracle(o, o.root, o.deps);

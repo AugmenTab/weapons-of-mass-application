@@ -379,6 +379,29 @@ function evidenceFor(
   return [...out.values()];
 }
 
+/**
+ * A linked receipt that cannot be read is a material omission of any report listing its action;
+ * one never attached is not. Named once per application, on the submission when it is listed,
+ * else on the listed action that holds the file. The message describes only the listed row,
+ * never the later confirmation a receipt may sit on.
+ */
+function missingReceiptWarnings(listed: ReportRow[]): ReportWarning[] {
+  const missing = listed.filter((x) => x.receipt === 'unavailable');
+  const namedOnSubmission = new Set(
+    missing.filter((x) => x.kind === 'application').map((x) => x.candidacy),
+  );
+  return missing
+    .filter((x) => x.kind === 'application' || !namedOnSubmission.has(x.candidacy))
+    .map((row) => {
+      const counted = row.kind === 'application' && row.date !== '';
+      return {
+        code: 'attachment_unavailable',
+        message: `The receipt file for ${row.organization ?? 'an application'}${row.title ? ` (${row.title})` : ''} is missing or damaged; it is ${counted ? 'counted' : 'listed'} without a receipt.`,
+        row_id: row.row_id,
+      };
+    });
+}
+
 export function buildEmploymentReport(ctx: BuildContext): ReportData {
   const r = ctx.request;
   if (r.type !== 'employment') throw new Error('employment request expected');
@@ -457,21 +480,7 @@ export function buildEmploymentReport(ctx: BuildContext): ReportData {
     });
   }
   const undatedRows = undated.map((d) => m.project(d));
-  // A receipt that cannot be read is a material omission: named once per application, on the
-  // submission when it is listed, else on the confirmation that holds the file.
-  const missingReceipt = [...rows, ...undatedRows].filter((x) => x.receipt === 'unavailable');
-  const namedOnSubmission = new Set(
-    missingReceipt.filter((x) => x.kind === 'application').map((x) => x.candidacy),
-  );
-  for (const row of missingReceipt) {
-    if (row.kind !== 'application' && namedOnSubmission.has(row.candidacy)) continue;
-    const counted = row.kind === 'application' && row.date !== '';
-    warnings.push({
-      code: 'attachment_unavailable',
-      message: `The receipt file for ${row.organization ?? 'an application'}${row.title ? ` (${row.title})` : ''} is missing or damaged; it is ${counted ? 'counted' : 'listed'} without a receipt.`,
-      row_id: row.row_id,
-    });
-  }
+  warnings.push(...missingReceiptWarnings([...rows, ...undatedRows]));
   for (const row of rows) {
     const src = m.all.find((d) => d.row.activity_id === row.activity_id)!;
     if (row.warnings.includes('incomplete_provenance')) {
@@ -650,6 +659,7 @@ export function buildWeeklyReport(ctx: BuildContext): ReportData {
       message: 'The number of required searches is unknown for at least one week.',
     });
   }
+  warnings.push(...missingReceiptWarnings(rows));
   for (const row of rows) {
     const missing: string[] = [];
     if (!row.organization) missing.push('employer');
@@ -678,7 +688,13 @@ export function buildWeeklyReport(ctx: BuildContext): ReportData {
     warnings,
     evidence: evidenceFor(ctx, rows, source, m.cands),
     incomplete: warnings.some((w) =>
-      ['partial_week', 'missing_fields', 'stale_selection', 'empty'].includes(w.code),
+      [
+        'partial_week',
+        'missing_fields',
+        'stale_selection',
+        'empty',
+        'attachment_unavailable',
+      ].includes(w.code),
     ),
   };
 }

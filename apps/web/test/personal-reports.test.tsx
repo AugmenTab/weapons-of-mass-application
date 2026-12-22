@@ -233,6 +233,9 @@ describe('report view and export (02-A, 02-E)', () => {
     renderAt('/reports/view/s1');
     const save = await screen.findByRole('button', { name: 'Save export' });
     expect(save).toBeDisabled();
+    expect(screen.queryByText(/The CSV has rows only/)).toBeNull();
+    await user.click(screen.getByRole('checkbox', { name: /CSV/ }));
+    expect(screen.getByText(/The CSV has rows only/)).toBeInTheDocument();
     await user.click(screen.getByRole('checkbox', { name: /This report is incomplete/ }));
     expect(save).toBeEnabled();
   });
