@@ -35,6 +35,7 @@ import {
   ledgerRequests,
   ledgerSubjects,
 } from '../schema';
+import { employmentPostings } from './identity';
 import { LedgerConflictError, LedgerNotFoundError, LedgerValidationError } from './errors';
 import { canonicalJson, lockLedger, normalizeName, sha256Hex } from './util';
 
@@ -624,7 +625,23 @@ async function findPossibleDuplicates(
   roleTitle: string | null | undefined,
 ): Promise<DuplicateCandidate[]> {
   const conds = [];
-  if (matchKey) conds.push(sql`o.match_key = ${matchKey}`);
+  // The same posting by its effective identity now, not the address an opening was created with.
+  const samePosting = matchKey
+    ? [
+        ...new Set(
+          (await employmentPostings(tx, tenantId, userId))
+            .filter((r) => r.key === matchKey && !r.voided)
+            .map((r) => r.opportunity_id),
+        ),
+      ]
+    : [];
+  const posting = samePosting.length
+    ? sql`o.id in (${sql.join(
+        samePosting.map((id) => sql`${id}::uuid`),
+        sql`, `,
+      )})`
+    : null;
+  if (posting) conds.push(posting);
   if (organizationId && roleTitle) {
     conds.push(
       sql`(o.organization_id = ${organizationId} and lower(btrim(coalesce(o.role_title, o.label))) = ${roleTitle.trim().toLowerCase()})`,
@@ -639,7 +656,7 @@ async function findPossibleDuplicates(
     same_posting: boolean;
   }>(sql`
     select s.id as subject_id, o.id as opportunity_id, o.label, org.display_name as organization,
-           (o.match_key is not distinct from ${matchKey}) as same_posting
+           (${posting ?? sql`false`}) as same_posting
       from ledger_opportunities o
       join ledger_subjects s on s.tenant_id = o.tenant_id and s.opportunity_id = o.id and s.kind = 'candidacy'
       left join ledger_organizations org on org.tenant_id = o.tenant_id and org.id = o.organization_id
@@ -652,7 +669,7 @@ async function findPossibleDuplicates(
     opportunity_id: x.opportunity_id,
     label: x.label,
     organization: x.organization,
-    reason: x.same_posting && matchKey ? 'same_posting' : 'same_employer_and_title',
+    reason: x.same_posting ? 'same_posting' : 'same_employer_and_title',
   }));
 }
 

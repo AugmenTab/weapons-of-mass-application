@@ -316,4 +316,71 @@ describe('dropAlreadyApplied', () => {
     await revise(c.activity_id, 1, 'correct', 'https://boards.greenhouse.io/birch/jobs/8003');
     expect(await dropped(8003)).toEqual([8003]);
   });
+
+  it('an address cleared on purpose suppresses nothing; an inherited one and an ATS id still do', async () => {
+    const t = await env.makeTenant();
+    const k = () => `test-${Math.random().toString(36).slice(2)}`;
+    const record = (
+      opportunity: { url?: string; ats?: 'greenhouse'; ats_job_id?: string },
+      postingUrl: string | null,
+    ) =>
+      ledger.recordActivity(t.handle, t.userId, {
+        idempotency_key: k(),
+        classification: { type: 'employment', variant: 'primary' },
+        kind: 'application',
+        new_organization: { display_name: 'Cypress Example' },
+        new_opportunity: { role_title: 'Data Engineer', ...opportunity },
+        duplicate_decision: { confirm_new: true },
+        facts: {
+          occurred: { precision: 'date', date: '2026-12-14' },
+          result: 'submitted',
+          ...(postingUrl ? { posting_url: postingUrl } : {}),
+        },
+      });
+    const correct = (id: string, revision: number, url: string | null) =>
+      ledger.correctActivity(t.handle, t.userId, id, {
+        idempotency_key: k(),
+        expected_revision: revision,
+        reason: 'Fix the posting address',
+        changes: { posting_url: url },
+      });
+    const job = (n: number) =>
+      candidate({ title: 'Data Engineer', url: `https://boards.greenhouse.io/cypress/jobs/${n}` });
+    const dropped = async (...ns: number[]) =>
+      (await dropAlreadyApplied(t.handle, t.userId, ns.map(job))).dropped.map((c) =>
+        Number(/jobs\/(\d+)/.exec(c.url)![1]),
+      );
+
+    // A mistaken address, cleared: the opening's original key no longer suppresses it.
+    const cleared = await record({}, 'https://boards.greenhouse.io/cypress/jobs/8100');
+    expect(await dropped(8100)).toEqual([8100]);
+    await correct(cleared.activity_id, 1, null);
+    expect(await dropped(8100)).toEqual([]);
+
+    // Never named an address of its own: it inherits the opening's, and a correction that changes
+    // something else keeps that.
+    const inherited = await record({ url: 'https://boards.greenhouse.io/cypress/jobs/8101' }, null);
+    expect(await dropped(8101)).toEqual([8101]);
+    await ledger.correctActivity(t.handle, t.userId, inherited.activity_id, {
+      idempotency_key: k(),
+      expected_revision: 1,
+      reason: 'Applied a day earlier',
+      changes: { occurred: { precision: 'date', date: '2026-12-13' } },
+    });
+    expect(await dropped(8101)).toEqual([8101]);
+
+    // An ATS job id outranks any address the application names, cleared or corrected.
+    const ats = await record(
+      {
+        ats: 'greenhouse',
+        ats_job_id: '8102',
+        url: 'https://boards.greenhouse.io/cypress/jobs/8102',
+      },
+      'https://boards.greenhouse.io/cypress/jobs/8102',
+    );
+    await correct(ats.activity_id, 1, 'https://boards.greenhouse.io/cypress/jobs/8103');
+    expect(await dropped(8102, 8103)).toEqual([8102]);
+    await correct(ats.activity_id, 2, null);
+    expect(await dropped(8102, 8103)).toEqual([8102]);
+  });
 });
