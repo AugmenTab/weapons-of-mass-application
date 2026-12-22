@@ -73,7 +73,7 @@
         "status": "reject",
         "reasons": ["undisclosed"],
         "next_step": "stop_source",
-        "unresolved": ["incomplete"]
+        "unresolved": ["incomplete", "remote_unconfirmed"]
       }
     },
     {
@@ -262,7 +262,7 @@
         "status": "review",
         "reasons": ["incomplete"],
         "next_step": "recover_source",
-        "unresolved": ["identity"]
+        "unresolved": ["identity", "remote_unconfirmed"]
       }
     },
     {
@@ -304,7 +304,8 @@
       "expected": {
         "status": "review",
         "reasons": ["identity"],
-        "next_step": "resolve_internally"
+        "next_step": "resolve_internally",
+        "unresolved": ["remote_unconfirmed"]
       }
     },
     {
@@ -319,7 +320,7 @@
         "status": "reject",
         "reasons": ["unrelated"],
         "next_step": "stop_role",
-        "unresolved": ["identity", "incomplete", "attendance"]
+        "unresolved": ["identity", "incomplete", "attendance", "remote_unconfirmed"]
       }
     },
     {
@@ -333,7 +334,8 @@
       "expected": {
         "status": "review",
         "reasons": ["incomplete"],
-        "next_step": "recover_source"
+        "next_step": "recover_source",
+        "unresolved": ["remote_unconfirmed"]
       }
     },
     {

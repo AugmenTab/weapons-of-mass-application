@@ -19,6 +19,21 @@ const named = (c: Capture, role: PartyRole) =>
 export const partyKeys = (c: Capture, role: PartyRole): Set<string> =>
   new Set(named(c, role).map((p) => p.key));
 
+const disjoint = (a: readonly { key: string }[], b: readonly { key: string }[]) =>
+  a.length > 0 && b.length > 0 && !a.some((x) => b.some((y) => x.key === y.key));
+
+/** Captures of one source that name different parties in the same role. */
+export function renamedParties(source_id: string, history: readonly Capture[]): Finding[] {
+  return (['employer', 'end_client'] as const).flatMap((role) => {
+    const seen = history.map((c) => named(c, role));
+    const clash = seen.some((a, i) => seen.slice(i + 1).some((b) => disjoint(a, b)));
+    const spans = seen.flat().flatMap((p) => p.spans);
+    return clash
+      ? [{ code: 'identity', effect: 'review', evidence: excerpts(source_id, spans) } as const]
+      : [];
+  });
+}
+
 /** Whether the publisher hires for its own team, so its own name is the disclosure. */
 export function isDirect(source: ScreeningSource, c: Capture): boolean {
   if (c.hiring_for) return c.hiring_for.value === 'own_team';
@@ -70,6 +85,16 @@ export function screenParties(
   if (c.hiring_for?.value === 'unclear') dispute(quote(c.hiring_for.evidence));
   if (c.hiring_for?.value === 'client' && source.role === 'self_hiring_employer') {
     dispute(quote(c.hiring_for.evidence));
+  }
+  const originals = original?.capture ? named(original.capture, 'employer') : [];
+  if (original && c.linked_original && disjoint(employers, originals)) {
+    dispute([
+      ...quote(...employers.map((p) => p.spans)),
+      ...excerpts(
+        original.source.source_id,
+        originals.flatMap((p) => p.spans),
+      ),
+    ]);
   }
   if (findings.length) return findings;
 

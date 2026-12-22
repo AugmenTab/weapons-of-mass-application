@@ -50,3 +50,12 @@ export function screenDuties(source_id: string, c: Capture, policy: ScreeningPol
   }
   return findings;
 }
+
+/** Whether the listing describes this kind of duty as something nobody has to do. */
+export function statesOptional(c: Capture, what: 'unrelated' | 'remote'): boolean {
+  return c.duties.some(
+    (d) =>
+      obligationOf(d) === 'optional' &&
+      (what === 'unrelated' ? isLabor(d) : d.kind === 'office_attendance'),
+  );
+}

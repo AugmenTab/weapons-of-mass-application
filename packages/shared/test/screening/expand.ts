@@ -89,9 +89,30 @@ export const DUTIES: Record<string, ListingFacts['duties']> = {
   weekly_office: [
     { kind: 'office_attendance', says: [['required', 'in_person', 'In the office every Tuesday']] },
   ],
+  quarterly_office_day: [
+    { kind: 'office_attendance', says: [['required', 'in_person', 'One office day a quarter']] },
+  ],
+  shelf_stocking_shift: [
+    { kind: 'retail_service', says: [['required', 'in_person', 'One shift stocking shelves']] },
+  ],
   optional_onsite_visit: [
     { kind: 'site_visit', says: [['optional', 'in_person', 'Visits to our site are welcome']] },
   ],
+};
+
+export const TITLES: Record<string, Pick<ListingFacts, 'advertised' | 'role'>> = {
+  staff_omitted: { advertised: ['unstated', 'AI Engineer'], role: ['staff', 'Staff AI Engineer'] },
+  senior_abbreviated: {
+    advertised: ['senior', 'Sr. Software Engineer'],
+    role: ['senior', 'Senior Software Engineer'],
+  },
+};
+
+export const LOCATIONS: Record<string, ListingFacts['location']> = {
+  none: [],
+  country_only: [{ mode: 'unspecified', residence: { rule: 'unspecified' } }],
+  home_excluded: [{ mode: 'remote', residence: { rule: 'except', states: ['OH'] } }],
+  home_only_list: [{ mode: 'remote', residence: { rule: 'only', states: ['KS', 'NM', 'OH'] } }],
 };
 
 export interface CompactCase {
@@ -105,6 +126,39 @@ export interface CompactCase {
 export function lookup<T>(table: Record<string, T>, label: string): T {
   if (!Object.hasOwn(table, label)) throw new Error(`unknown fixture label: ${label}`);
   return table[label]!;
+}
+
+export interface EvidenceCase {
+  source: string;
+  deliveries: {
+    sequence: number;
+    failure?: string;
+    identity?: string;
+    titles?: string;
+    duty?: string;
+    location?: string;
+    labels?: string[];
+    coverage?: string;
+    form?: string;
+  }[];
+}
+
+/** Deliveries keep their arrival order; anything a delivery leaves out is the compatible default. */
+export function expandEvidence(c: EvidenceCase): ScreeningRequest {
+  const observations = c.deliveries.map((d): Observation => {
+    if (d.failure) return failure(d.failure as Parameters<typeof failure>[0], d.sequence);
+    return listing({
+      sequence: d.sequence,
+      ...lookup<ListingFacts>(IDENTITIES, d.identity ?? 'own_team'),
+      ...(d.titles ? lookup(TITLES, d.titles) : {}),
+      duties: lookup(DUTIES, d.duty ?? 'none'),
+      location: d.location ? lookup(LOCATIONS, d.location) : REMOTE_OK,
+      labels: d.labels as ListingFacts['labels'],
+      completeness: (d.coverage ?? 'complete') as ListingFacts['completeness'],
+      form: (d.form ?? 'listing') as ListingFacts['form'],
+    });
+  });
+  return request([source(c.source as SourceRole, observations)]);
 }
 
 /** The scenario's own listing is always `src-1`. */

@@ -2,15 +2,31 @@ import {
   observationId,
   validateScreening,
   type Capture,
+  type Observation,
   type ScreeningIssue,
   type ScreeningOpportunity,
   type ScreeningPolicy,
   type ScreeningRequest,
   type ScreeningSource,
 } from './contract';
-import { screenDuties } from './duties';
-import { decide, type Finding, type Reason, type ScreeningStatus } from './findings';
-import { isDirect, screenParties, type LinkedOriginal } from './parties';
+import {
+  confirmsRemote,
+  portabilityWarnings,
+  screenLocation,
+  screenTitles,
+  type ScreeningWarning,
+} from './claims';
+import { screenDuties, statesOptional } from './duties';
+import {
+  decide,
+  excerpts,
+  REASONS,
+  type Finding,
+  type Reason,
+  type ReasonCode,
+  type ScreeningStatus,
+} from './findings';
+import { isDirect, renamedParties, screenParties, type LinkedOriginal } from './parties';
 
 /** The one thing a caller may do next. None of them applies, contacts anyone or ranks. */
 export type NextStep =
@@ -38,6 +54,29 @@ export interface SourceDecision {
   unresolved: Reason[];
   next_step: NextStep;
   later_checks: LaterCheck[];
+  warnings: ScreeningWarning[];
+  /** The newest complete listing text. A failed retrieval never replaces it. */
+  last_complete: { snapshot_id: string; sequence: number; sha256: string } | null;
+  /** How the newest retrieval went, whatever evidence is held. */
+  latest_retrieval: { outcome: RetrievalOutcome; sequence: number } | null;
+  /** `closed` only when the source says so. A page that is gone proves nothing. */
+  vacancy: 'listed' | 'closed' | 'unknown';
+  /** Every distinct capture and what it establishes by itself, oldest first. */
+  history: CaptureRecord[];
+}
+
+export type RetrievalOutcome = 'captured' | 'closed' | 'not_found' | 'blocked' | 'empty' | 'error';
+
+export interface CaptureRecord {
+  snapshot_id: string;
+  sequence: number;
+  sha256: string;
+  form: Capture['form'];
+  completeness: Capture['completeness'];
+  /** A later complete listing replaced it as the current description. */
+  superseded: boolean;
+  status: ScreeningStatus;
+  reasons: ReasonCode[];
 }
 
 export type ScreeningResult =
@@ -79,10 +118,19 @@ function screenCapture(request: ScreeningRequest, source: ScreeningSource, c: Ca
   const findings = [
     ...screenParties(source, c, placement, findOriginal(request, c)),
     ...screenDuties(c.source_id, c, policy),
+    ...screenLocation(c.source_id, c, policy),
+    ...screenTitles(c.source_id, c),
   ].filter((f) => f.code !== 'undisclosed' || policy.exclusions.undisclosed_party);
   const here = [
     { kind: 'observation' as const, source_id: c.source_id, observation_id: c.snapshot_id },
   ];
+  if (c.form === 'summary') {
+    // A paraphrase is not listing text: it can point at a question but settles nothing.
+    return [
+      ...findings.map((f): Finding => ({ ...f, effect: 'note' })),
+      { code: 'incomplete', effect: 'review', evidence: here },
+    ];
+  }
   if (c.completeness === 'partial') {
     findings.push({ code: 'incomplete', effect: 'review', evidence: here });
   }
@@ -103,32 +151,166 @@ function nextStep(status: ScreeningStatus, reasons: readonly Reason[]): NextStep
   return has('incomplete', 'unavailable') ? 'recover_source' : 'resolve_internally';
 }
 
-function screenSource(request: ScreeningRequest, source: ScreeningSource): SourceDecision {
-  const base = { source_id: source.source_id, unresolved: [], later_checks: [] };
-  const scope = applicability(request.opportunity);
-  if (scope === 'commercial') {
-    return { ...base, status: 'out_of_scope', reasons: [], next_step: 'commercial_evaluator' };
+interface Standing {
+  source: ScreeningSource;
+  /** The current description: the last complete listing and anything captured after it. */
+  basis: Capture[];
+  current: Capture | undefined;
+  findings: Finding[];
+  history: CaptureRecord[];
+  closed: boolean;
+}
+
+/** What one source establishes over its whole history, without looking at other sources. */
+function assess(request: ScreeningRequest, source: ScreeningSource): Standing {
+  const id = source.source_id;
+  const all = captures(source);
+  const listings = all.filter((c) => c.form === 'listing');
+  const complete = listings.findLast((c) => c.completeness === 'complete');
+  const isCurrent = (o: { sequence: number }) => !complete || o.sequence >= complete.sequence;
+  const basis = (listings.length ? listings : all).filter(isCurrent);
+  const own = new Map(all.map((c) => [c, screenCapture(request, source, c)]));
+  const findings = basis.flatMap((c) => own.get(c)!);
+  const observed = (o: Observation) =>
+    ({ kind: 'observation', source_id: id, observation_id: observationId(o) }) as const;
+
+  const closures = source.observations.filter((o) => o.kind === 'closure' && isCurrent(o));
+  if (closures.length) {
+    const evidence = closures.flatMap((o) =>
+      o.kind === 'closure' ? excerpts(id, [o.statement]) : [],
+    );
+    findings.push({ code: 'closed', effect: 'review', evidence });
   }
-  if (scope === 'unclear') {
-    const reasons: Reason[] = [{ code: 'engagement', scope: 'role', evidence: [] }];
-    return { ...base, status: 'review', reasons, next_step: 'classify_engagement' };
+  const failures = source.observations.filter((o) => o.kind === 'failure');
+  if (!all.length && !closures.length) {
+    findings.push({ code: 'incomplete', effect: 'review', evidence: failures.map(observed) });
+  }
+  const latest = latestRetrieval(source);
+  if (listings.length && !closures.length && latest?.kind === 'failure') {
+    findings.push({ code: 'unavailable', effect: 'review', evidence: [observed(latest)] });
   }
 
-  const current = captures(source).at(-1);
-  const findings: Finding[] = current
-    ? screenCapture(request, source, current)
-    : [
-        {
-          code: 'incomplete',
-          effect: 'review',
-          evidence: source.observations.map((o) => ({
-            kind: 'observation',
-            source_id: source.source_id,
-            observation_id: observationId(o),
-          })),
-        },
-      ];
-  const decision = decide(findings);
+  // A revision that quietly drops a proven exclusion conflicts with what was seen before.
+  const rejected = new Set(findings.filter((f) => f.effect === 'reject').map((f) => f.code));
+  for (const c of listings.filter((x) => !isCurrent(x))) {
+    for (const f of own.get(c)!) {
+      if (f.effect === 'reject' && REASONS[f.code] === 'role' && !rejected.has(f.code)) {
+        findings.push({ code: 'conflicting_update', effect: 'review', evidence: f.evidence });
+      }
+    }
+  }
+  findings.push(...renamedParties(id, listings));
+
+  const history = all.map((c): CaptureRecord => {
+    const { status, reasons } = decide(own.get(c)!);
+    return {
+      snapshot_id: c.snapshot_id,
+      sequence: c.sequence,
+      sha256: c.sha256,
+      form: c.form,
+      completeness: c.completeness,
+      superseded: !isCurrent(c),
+      status,
+      reasons: reasons.map((r) => r.code),
+    };
+  });
+  const current = complete ?? basis.at(-1);
+  return { source, basis, current, findings, history, closed: closures.length > 0 };
+}
+
+/** The newest attempt to read the listing itself. A summary is not one. */
+const latestRetrieval = (s: ScreeningSource) =>
+  s.observations.findLast((o) => o.kind !== 'capture' || o.form === 'listing');
+
+/** Sources proven to list the same opening: only an exact link in current listing text counts. */
+function sameOpening(standings: readonly Standing[], from: Standing): Standing[] {
+  const links = (a: Standing, b: Standing) =>
+    a.basis.some(
+      (c) => c.form === 'listing' && c.linked_original?.source_id === b.source.source_id,
+    );
+  const group = new Set([from]);
+  for (const a of group) {
+    for (const b of standings) if (links(a, b) || links(b, a)) group.add(b);
+  }
+  group.delete(from);
+  return [...group];
+}
+
+/**
+ * Exclusions about the opening hold wherever it is listed; a listing's own disclosure failure does
+ * not travel. A listing that says the opposite makes it a conflict to resolve, never a clearance.
+ */
+function carried(policy: ScreeningPolicy, to: Standing, linked: readonly Standing[]): Finding[] {
+  const { remote } = policy;
+  return linked.flatMap((from) =>
+    from.findings.flatMap((f): Finding[] => {
+      if (f.code === 'closed') return [f];
+      if (f.effect !== 'reject' || (f.code !== 'unrelated' && f.code !== 'remote')) return [];
+      const { code } = f;
+      const denied = to.basis.some(
+        (c) =>
+          c.form === 'listing' &&
+          (statesOptional(c, code) ||
+            (code === 'remote' && remote.required && confirmsRemote(c, remote.home))),
+      );
+      return [denied ? { ...f, code: 'conflicting_update', effect: 'review' } : f];
+    }),
+  );
+}
+
+function conclude(
+  request: ScreeningRequest,
+  standing: Standing,
+  standings: readonly Standing[],
+): SourceDecision {
+  const { source, current, history } = standing;
+  const latest = latestRetrieval(source);
+  const complete = current?.completeness === 'complete' ? current : null;
+  const facts = {
+    last_complete: complete && {
+      snapshot_id: complete.snapshot_id,
+      sequence: complete.sequence,
+      sha256: complete.sha256,
+    },
+    latest_retrieval: latest
+      ? {
+          outcome:
+            latest.kind === 'failure'
+              ? latest.outcome
+              : latest.kind === 'closure'
+                ? ('closed' as const)
+                : ('captured' as const),
+          sequence: latest.sequence,
+        }
+      : null,
+    vacancy: standing.closed
+      ? ('closed' as const)
+      : latest && latest === complete
+        ? ('listed' as const)
+        : ('unknown' as const),
+  };
+
+  const scope = applicability(request.opportunity);
+  if (scope !== 'employment') {
+    // The employment rules say nothing here, so no capture gets an employment verdict either.
+    const status = scope === 'commercial' ? 'out_of_scope' : 'review';
+    const reasons: Reason[] =
+      scope === 'commercial' ? [] : [{ code: 'engagement', scope: 'role', evidence: [] }];
+    return {
+      source_id: source.source_id,
+      status,
+      reasons,
+      unresolved: [],
+      next_step: nextStep(status, reasons),
+      later_checks: [],
+      warnings: [],
+      ...facts,
+      history: history.map((h) => ({ ...h, status, reasons: reasons.map((r) => r.code) })),
+    };
+  }
+
+  const linked = carried(request.policy, standing, sameOpening(standings, standing));
+  const decision = decide([...standing.findings, ...linked]);
   const later_checks: LaterCheck[] =
     decision.status !== 'continue' || !current
       ? []
@@ -140,6 +322,12 @@ function screenSource(request: ScreeningRequest, source: ScreeningSource): Sourc
     ...decision,
     next_step: nextStep(decision.status, decision.reasons),
     later_checks,
+    warnings:
+      current?.form === 'listing'
+        ? portabilityWarnings(source.source_id, current, request.policy)
+        : [],
+    ...facts,
+    history,
   };
 }
 
@@ -155,13 +343,14 @@ export function screenVacancy(input: unknown): ScreeningResult {
   const valid = validateScreening(input);
   if (!valid.ok) return valid;
   const { request } = valid;
-  const policy: Pick<ScreeningPolicy, 'ruleset' | 'revision'> = request.policy;
+  const { policy } = request;
+  const standings = request.sources.map((s) => assess(request, s));
   return {
     ok: true,
     schema: request.schema,
     policy: { ruleset: policy.ruleset, revision: policy.revision },
-    decisions: request.sources
-      .map((s) => screenSource(request, s))
+    decisions: standings
+      .map((s) => conclude(request, s, standings))
       .sort((a, b) => (a.source_id < b.source_id ? -1 : 1)),
   };
 }
