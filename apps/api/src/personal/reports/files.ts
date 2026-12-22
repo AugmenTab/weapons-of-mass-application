@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
 import type { ReportData } from '@wma/shared';
-import { publicFilters, publicRow, type PublicRow } from './project';
+import { publicFilters, publicRow, publicWarnings, type PublicRow } from './project';
 
 // ---------------------------------------------------------------------------------------------
 // CSV
@@ -156,7 +156,7 @@ export function reportJson(data: ReportData, revision: number) {
     rows,
     undated: data.type === 'weekly' ? [] : data.undated.map((r) => publicRow(data.type, r, terms)),
     later: data.later.map((r) => publicRow(data.type, r, terms)),
-    warnings: data.warnings.map((w) => ({
+    warnings: publicWarnings(data).map((w) => ({
       code: w.code,
       message: w.message,
       row_id: w.row_id ?? null,
@@ -252,7 +252,7 @@ export function renderZip(
     files: listed,
     rows: [...byRow.entries()].map(([row_id, files]) => ({ row_id, files })),
     omissions: [
-      ...data.warnings.map((w) => w.message),
+      ...publicWarnings(data).map((w) => w.message),
       ...(data.evidence.length > evidence.length
         ? [
             `${data.evidence.length - evidence.length} linked file(s) were not selected for this packet.`,

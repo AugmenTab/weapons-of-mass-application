@@ -13,7 +13,7 @@ import {
   type ReportData,
   type WeekSection,
 } from '@wma/shared';
-import { publicRow, TYPE_TITLE, type PublicRow } from './project';
+import { publicRow, publicWarnings, TYPE_TITLE, type PublicRow } from './project';
 
 const require = createRequire(import.meta.url);
 const FONT_REGULAR = readFileSync(require.resolve('dejavu-fonts-ttf/ttf/DejaVuSans.ttf'));
@@ -329,13 +329,17 @@ function header(l: Layout, data: ReportData, revision: number, subtitle: string)
     'A private record prepared by you with WoMA. It is not an agency form and has not been filed, reviewed or certified by anyone.',
     { size: 8, color: MUTED },
   );
-  if (data.warnings.length) {
+  const notes = publicWarnings(data);
+  if (notes.length) {
     l.gap(4);
     l.text('Notes', { size: 9, font: l.bold });
-    for (const w of data.warnings) l.text(`• ${w.message}`, { size: 8.5, indent: 6 });
+    for (const w of notes) l.text(`• ${w.message}`, { size: 8.5, indent: 6 });
   }
   l.rule();
 }
+
+const INCOMPLETE_BANNER =
+  'DRAFT — INCOMPLETE. See the notes on the first page. Review before any use.';
 
 const EMP_COLUMNS: Column[] = [
   {
@@ -378,6 +382,7 @@ async function employmentPdf(
   const l = await Layout.create(
     `${TYPE_TITLE.employment} ${data.range.start} to ${data.range.end}`,
     new Date(data.generated_at),
+    data.incomplete ? INCOMPLETE_BANNER : null,
   );
   const rows = new Map(data.rows.map((r) => [r.row_id, publicRow('employment', r, false)]));
   header(
@@ -431,12 +436,11 @@ async function weeklyPdf(
   const l = await Layout.create(
     `${TYPE_TITLE.weekly} ${data.range.start} to ${data.range.end}`,
     new Date(data.generated_at),
-    data.incomplete
-      ? 'DRAFT — INCOMPLETE. See the notes on the first page. Review before any use.'
-      : null,
+    data.incomplete ? INCOMPLETE_BANNER : null,
   );
   const rows = new Map(data.rows.map((r) => [r.row_id, publicRow('weekly', r, false)]));
   const name = data.claimant_name ?? null;
+  const notes = publicWarnings(data);
   data.weeks.forEach((w, wi) => {
     if (wi > 0) l.newPage(false);
     const week = `Week: ${showRange(w.week_start, w.week_end)}${w.partial ? ` (partial: ${showRange(w.slice_start, w.slice_end)} only)` : ''}`;
@@ -481,9 +485,9 @@ async function weeklyPdf(
       `Activities listed: ${w.selected ?? 0}${w.difference ? ` · ${w.difference} fewer than the number you entered` : ''}. This record does not say whether a week meets any requirement.`,
       { size: 8.5 },
     );
-    if (wi === 0 && data.warnings.length) {
+    if (wi === 0 && notes.length) {
       l.text('Notes', { size: 9, font: l.bold });
-      for (const x of data.warnings) l.text(`• ${x.message}`, { size: 8.5, indent: 6 });
+      for (const x of notes) l.text(`• ${x.message}`, { size: 8.5, indent: 6 });
     }
     l.rule();
     const list = w.row_ids.map((id) => rows.get(id)!).filter(Boolean);

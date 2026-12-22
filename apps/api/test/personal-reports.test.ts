@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unzipSync, strFromU8 } from 'fflate';
@@ -866,5 +866,112 @@ describe('reminders and dashboard (02-C)', () => {
     ).toBe(204);
     const after = await json(await call(A, '/api/reports/dashboard'));
     expect(after.reminders.find((r: { id: string }) => r.id === a.id).state).toBe('done');
+  });
+});
+
+describe('exports carry only what the report lists (review)', () => {
+  /** Every text an export publishes: PDF, CSV, JSON and each entry of the ZIP around them. */
+  async function published(i: Instance, id: string, body: Record<string, unknown> = {}) {
+    const ex = await exportAll(i, id, { formats: ['pdf', 'csv', 'json'], zip: true, ...body });
+    expect(ex.status, JSON.stringify(ex.body)).toBe(201);
+    const zip = unzipSync((await download(i, ex.body.files[0].id)).bytes);
+    return {
+      pdf: (await pdfText(zip['report.pdf']!)).pages.join('\n'),
+      csv: strFromU8(zip['report.csv']!),
+      json: strFromU8(zip['report.json']!),
+      manifest: strFromU8(zip['manifest.json']!),
+    };
+  }
+
+  it('a selection left out as stale is counted, never named, in any format', async () => {
+    const B = await instance();
+    try {
+      const { ids } = await seedOracle(B.me, B.files, B.deps);
+      for (const id of [ids.B01!, ids.A03!]) {
+        const d = await json(await call(B, `/api/ledger/activities/${id}`));
+        const r = await call(B, '/api/reports/selections', {
+          method: 'POST',
+          body: { week_start: '2026-12-13', activity_id: id, revision: d.activity.revision },
+        });
+        expect(r.status).toBe(204);
+      }
+      await ledger.correctActivity(
+        B.me.handle,
+        B.me.userId,
+        ids.B01!,
+        {
+          idempotency_key: k(),
+          expected_revision: 1,
+          reason: 'Fix the role title',
+          changes: { role_title: 'Senior Developer' },
+        },
+        B.deps,
+      );
+      const v = await report(B, { type: 'weekly', start: '2026-12-13', end: '2026-12-19' });
+      // The private screen still says which one, so it can be reconfirmed.
+      const note = v.data.warnings.find((w: { code: string }) => w.code === 'stale_selection');
+      expect(note.message).toContain('Birch');
+      expect((await exportAll(B, v.id, { formats: ['pdf'] })).status).toBe(409);
+      const out = await published(B, v.id, { accept_incomplete: true });
+      for (const [name, text] of Object.entries(out)) {
+        expect(text, name).not.toContain('Birch');
+        expect(text, name).not.toContain(note.row_id);
+        if (name !== 'csv') expect(text, name).toContain('1 selected action is left out');
+      }
+      expect(JSON.parse(out.json).rows).toHaveLength(1);
+    } finally {
+      await close(B);
+    }
+  });
+
+  it('filters apply to later events in every format', async () => {
+    const range = { type: 'employment', start: '2026-12-12', end: '2026-12-13' };
+    const all = await published(A, (await report(A, range)).id);
+    expect(JSON.parse(all.json).later.map((r: { category: string }) => r.category)).toContain(
+      'outcome',
+    );
+    expect(all.pdf).toContain('Not selected (rejection)');
+    const v = await report(A, { ...range, filters: { kinds: ['application'] } });
+    const out = await published(A, v.id);
+    const doc = JSON.parse(out.json);
+    expect(doc.later).toEqual([]);
+    // A02, the confirmation holding the receipt, is filtered out and still substantiates A01.
+    expect(
+      doc.rows.find((r: { organization: string }) => r.organization === 'Acorn Example').receipt,
+    ).toBe('available');
+    for (const [name, text] of Object.entries(out)) {
+      expect(text, name).not.toMatch(/Not selected \(rejection\)|Later, outside this period/);
+    }
+  });
+
+  it('a missing receipt needs a decision; the accepted draft keeps the count and says so', async () => {
+    const B = await instance();
+    try {
+      const { links } = await seedOracle(B.me, B.files, B.deps);
+      const key = (
+        await B.owner.query(
+          `select b.blob_key from ledger_evidence_links l join ledger_evidence e on e.id = l.evidence_id join ledger_blobs b on b.id = e.blob_id where l.id = $1`,
+          [links.C01.link_id],
+        )
+      ).rows[0].blob_key;
+      unlinkSync(join(B.files, key));
+      const v = await report(B, { type: 'employment', start: '2026-12-13', end: '2026-12-19' });
+      const refused = await exportAll(B, v.id, { formats: ['pdf'] });
+      expect([refused.status, refused.body.code]).toEqual([409, 'incomplete_needs_decision']);
+      expect(refused.body.detail.omissions.join(' ')).toMatch(/receipt file for Cedar Example/);
+      expect((await json(await call(B, `/api/reports/${v.id}`))).files).toHaveLength(0);
+      const out = await published(B, v.id, { accept_incomplete: true });
+      expect(out.pdf).toContain('DRAFT — INCOMPLETE');
+      expect(out.pdf).toContain('Applications submitted: 3');
+      for (const name of ['pdf', 'json', 'manifest'] as const) {
+        expect(out[name], name).toMatch(/receipt file for Cedar Example.*missing or damaged/);
+      }
+      expect(JSON.parse(out.json)).toMatchObject({ incomplete: true, counts: { submitted: 3 } });
+      expect(csvRows(new TextEncoder().encode(out.csv)).map((r) => r.receipt)).toContain(
+        'unavailable',
+      );
+    } finally {
+      await close(B);
+    }
   });
 });

@@ -38,8 +38,9 @@ the reverse. A ZIP can include only evidence linked inside the report's own doma
    template version, the period, the time zone and the ledger position it read.
 6. **Export.** The default is a PDF with no attachments. You can add CSV and JSON, and bundle
    everything in a ZIP with individually chosen evidence files. The panel lists what will be
-   saved before anything is written. An incomplete report (partial week, no actions, missing
-   files and so on) can only be exported after you tick the explicit draft confirmation. The
+   saved before anything is written. An incomplete report (a weekly log with a partial
+   week, no actions, missing fields or a stale selection; an employment history with a missing
+   or damaged receipt) can only be exported after you tick the explicit draft confirmation. The
    files then say "DRAFT — INCOMPLETE" and list the omissions.
 7. **Correct.** Fix the record in the ledger (corrections are revisions with a reason). The
    frozen report does not change. It shows "Records changed after this report was frozen".
@@ -85,6 +86,10 @@ Every format is built by allowlist from the same frozen rows:
 
 - Every row has a public row id (a salted hash that is stable within a revision chain) instead of any internal id.
 - Posting addresses are cut to scheme, host and path, so tracking parameters and tokens are dropped.
+- Filters apply to every listed row, including the later events shown for context. A receipt
+  still counts for its submission when it is linked to a confirmation the filters leave out.
+- A selected action left out of a weekly log because it changed is reported as a number only.
+  Which one it was appears on the report's screen, never in a file.
 - Never included: private notes, authorization references, file names, internal ids, exclusion
   reasons and other domains.
 

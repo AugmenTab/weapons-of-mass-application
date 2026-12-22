@@ -3,7 +3,7 @@
  * these, never from the snapshot's private fields (internal ids, revisions, exclusion reasons,
  * filter ids, evidence associations).
  */
-import { CATEGORY_LABEL, type ReportData, type ReportRow } from '@wma/shared';
+import { CATEGORY_LABEL, type ReportData, type ReportRow, type ReportWarning } from '@wma/shared';
 
 export const KIND_TEXT: Record<string, string> = {
   application: 'Application',
@@ -129,6 +129,31 @@ export function publicRow(
     terms: type === 'commercial' && includeTerms ? r.terms : null,
     opportunity_type: type === 'commercial' ? r.opportunity_type : null,
   };
+}
+
+/**
+ * The notes an export may carry. The frozen warnings are written for the owner's own review and
+ * may name a record the report leaves out (a weekly selection that went stale). An export says
+ * how many were left out and why, never which: no employer, no row id. Only a note about a row
+ * the export itself lists keeps its text.
+ */
+export function publicWarnings(data: ReportData): ReportWarning[] {
+  const listed = new Set(
+    [...data.rows, ...(data.type === 'weekly' ? [] : data.undated), ...data.later].map(
+      (r) => r.row_id,
+    ),
+  );
+  const out = data.warnings.filter(
+    (w) => w.code !== 'stale_selection' && (!w.row_id || listed.has(w.row_id)),
+  );
+  const leftOut = data.warnings.length - out.length;
+  if (leftOut) {
+    out.push({
+      code: 'stale_selection',
+      message: `${leftOut} selected ${leftOut === 1 ? 'action is' : 'actions are'} left out: changed after being selected and not confirmed again.`,
+    });
+  }
+  return out;
 }
 
 /** Filters, with any internal id replaced by the fact that it was used. */
