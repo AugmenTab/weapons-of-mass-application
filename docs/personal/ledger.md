@@ -77,8 +77,18 @@ Source ids are scoped to the owner and a **namespace** (default: the layout name
 two sources are two records. Organizations are linked across sources only when you choose a
 link in the preview (`organization_map`). Re-importing an unchanged row reports *already
 imported*. A row that changed since it was imported is a *conflict*: correct the activity
-instead. A row whose posting matches one you recorded by hand is marked *check first* and is
-not ticked by default.
+instead.
+
+One posting is one application unless you say otherwise. A new candidacy whose posting (compared
+without tracking parameters such as `utm_source`) already has an application recorded, whether
+by hand, from another source or from an earlier import into the same namespace, is marked
+*check first*. So is a second candidacy for the same posting within one file, whatever the row
+order. Follow-ups on the same candidacy (a confirmation, an interview) are never marked. A
+*check first* row is not ticked and cannot be ticked until you confirm that it is a different
+application; the commit carries that confirmation (`confirm_duplicates`) bound to the exact match
+you reviewed. If a commit finds a possible duplicate the preview did not show (the same posting
+was recorded in another tab meanwhile), it imports nothing and answers 409 `needs_review` with
+the refreshed preview.
 
 Example (the synthetic fixtures in `packages/db/test/fixtures/ledger`):
 

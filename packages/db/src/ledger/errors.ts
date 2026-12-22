@@ -15,7 +15,8 @@ export type LedgerConflictCode =
   | 'possible_duplicate'
   | 'not_voided'
   | 'already_voided'
-  | 'already_recorded';
+  | 'already_recorded'
+  | 'needs_review';
 
 /** The write cannot apply to the current state; nothing was written. */
 export class LedgerConflictError extends Error {

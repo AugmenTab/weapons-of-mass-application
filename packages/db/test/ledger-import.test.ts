@@ -333,3 +333,131 @@ describe('mixed-v2 import (oracle)', () => {
     ).toEqual(['S01', 'A01', 'Q02']);
   });
 });
+
+describe('one posting, one candidacy (review P1)', () => {
+  const lines = LEGACY.split('\n');
+  const header = lines[0]!;
+  const row = (id: string) => lines.find((l) => l.startsWith(`${id},`))!;
+  // A01's posting under a new application key, with a different tracking query only.
+  const Z01 = row('A01')
+    .replace(/^A01,A,/, 'Z01,Z,')
+    .replace('?utm_source=demo', '?utm_source=board&ref=feed');
+  const csv = (...rs: string[]) => [header, ...rs].join('\n') + '\n';
+  const candidacies = (tenant: string) =>
+    env.owner
+      .query(`select count(*) from ledger_subjects where tenant_id = $1 and kind = 'candidacy'`, [
+        tenant,
+      ])
+      .then((r) => Number(r.rows[0].count));
+  const statuses = (p: { rows: Array<{ external_id: string; status: string }> }) =>
+    Object.fromEntries(p.rows.map((r) => [r.external_id, r.status]));
+
+  it('the same posting twice in one file: whichever comes second needs review, in either order', async () => {
+    for (const [file, flagged, match] of [
+      [csv(row('A01'), row('A02'), Z01), ['Z01'], 'row:A01'],
+      [csv(Z01, row('A01'), row('A02')), ['A01', 'A02'], 'row:Z01'],
+    ] as const) {
+      const T = await env.makeTenant();
+      const p = await ledger.previewImport(T.handle, T.userId, { csv: file });
+      const review = p.rows.filter((r) => r.status === 'review');
+      expect(review.map((r) => r.external_id)).toEqual(flagged);
+      for (const r of review) {
+        expect(r.duplicate_of?.match).toBe(match);
+        expect(r.warnings.map((w) => w.code)).toContain('possible_duplicate');
+      }
+      // The default commit takes only valid rows: one candidacy, one submission.
+      await ledger.commitImport(T.handle, T.userId, { csv: file, batch_key: batch() }, deps);
+      expect(await candidacies(T.id)).toBe(1);
+      expect(await ledger.listLedgerSubmittedJobKeys(T.handle, T.userId)).toHaveLength(1);
+    }
+  });
+
+  it('a split import into the same namespace needs review too, and an explicit, bound decision', async () => {
+    const T = await env.makeTenant();
+    await ledger.commitImport(
+      T.handle,
+      T.userId,
+      { csv: csv(row('A01'), row('A02')), batch_key: batch() },
+      deps,
+    );
+    const later = csv(Z01);
+    const p = await ledger.previewImport(T.handle, T.userId, { csv: later });
+    expect(statuses(p)).toEqual({ Z01: 'review' });
+    const match = p.rows[0]!.duplicate_of!.match;
+    expect(match).toMatch(/^opportunity:[0-9a-f-]{36}$/);
+    // Ticking the row is not a decision; a decision about another match is not either.
+    for (const confirm of [null, [{ external_id: 'Z01', match: 'opportunity:other' }]]) {
+      await expect(
+        ledger.commitImport(
+          T.handle,
+          T.userId,
+          { csv: later, batch_key: batch(), include: ['Z01'], confirm_duplicates: confirm },
+          deps,
+        ),
+      ).rejects.toMatchObject({ code: 'needs_review', detail: { rows: ['Z01'] } });
+    }
+    expect(await candidacies(T.id)).toBe(1);
+    const r = await ledger.commitImport(
+      T.handle,
+      T.userId,
+      {
+        csv: later,
+        batch_key: batch(),
+        include: ['Z01'],
+        confirm_duplicates: [{ external_id: 'Z01', match }],
+      },
+      deps,
+    );
+    expect(r.accepted.map((a) => a.external_id)).toEqual(['Z01']);
+    expect(await candidacies(T.id)).toBe(2);
+  });
+
+  it('A01/A02 and later follow-ups are one candidacy and never need review', async () => {
+    const T = await env.makeTenant();
+    const first = csv(row('A01'), row('A02'), row('A03'));
+    const p = await ledger.previewImport(T.handle, T.userId, { csv: first });
+    expect(Object.values(statuses(p))).toEqual(['valid', 'valid', 'valid']);
+    await ledger.commitImport(T.handle, T.userId, { csv: first, batch_key: batch() }, deps);
+    const followUp = csv(row('A04'));
+    expect(statuses(await ledger.previewImport(T.handle, T.userId, { csv: followUp }))).toEqual({
+      A04: 'valid',
+    });
+    await ledger.commitImport(T.handle, T.userId, { csv: followUp, batch_key: batch() }, deps);
+    expect(await candidacies(T.id)).toBe(1);
+  });
+
+  it('a stale preview cannot approve a duplicate that appeared after it (review P1-2)', async () => {
+    const T = await env.makeTenant();
+    const file = csv(row('C01'));
+    const p = await ledger.previewImport(T.handle, T.userId, { csv: file });
+    expect(statuses(p)).toEqual({ C01: 'valid' });
+    // Meanwhile, in another tab, the same posting is recorded by hand.
+    const manual = await ledger.recordActivity(
+      T.handle,
+      T.userId,
+      {
+        idempotency_key: `req-${randomUUID()}`,
+        classification: { type: 'employment', variant: 'primary' },
+        kind: 'application',
+        new_organization: { display_name: 'Cedar Example' },
+        new_opportunity: { role_title: 'API Engineer', url: 'https://cedar.example/c?ref=tab' },
+        facts: { occurred: { precision: 'date', date: '2026-12-14' }, result: 'submitted' },
+      },
+      deps,
+    );
+    const before = await count('ledger_activities', T.id);
+    // The old preview's selection is refused with a refreshed preview; nothing is written.
+    const err = await ledger
+      .commitImport(T.handle, T.userId, { csv: file, batch_key: batch(), include: ['C01'] }, deps)
+      .catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'needs_review', detail: { rows: ['C01'] } });
+    const refreshed = (err as { detail: { preview: ledger.ImportPreview } }).detail.preview;
+    expect(refreshed.rows[0]).toMatchObject({
+      external_id: 'C01',
+      status: 'review',
+      duplicate_of: { match: `opportunity:${manual.opportunity_id}` },
+    });
+    expect(await count('ledger_activities', T.id)).toBe(before);
+    expect(await ledger.listLedgerSubmittedJobKeys(T.handle, T.userId)).toHaveLength(1);
+  });
+});

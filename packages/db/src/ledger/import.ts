@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   type ActivityFactsInput,
   ActivityKind,
@@ -32,7 +32,7 @@ import {
   ledgerSubjects,
 } from '../schema';
 import { type LedgerDeps, recordInTx } from './commands';
-import { LedgerValidationError } from './errors';
+import { LedgerValidationError, LedgerConflictError } from './errors';
 import { canonicalJson, lockLedger, normalizeName, sha256Hex } from './util';
 
 // ---------------------------------------------------------------------------------------------
@@ -261,6 +261,18 @@ export interface PlannedRow {
   parentKey: string | null;
   facts: ActivityFactsInput | null;
   localDate: string | null;
+  /** For a row of a new candidacy that may duplicate one already known: what it may duplicate. */
+  duplicateOf: DuplicateMatch | null;
+}
+
+/**
+ * What a new candidacy may duplicate. `match` identifies it exactly ("opportunity:<id>" for a
+ * recorded opening, "row:<external id>" for an earlier candidacy in the same file): a confirmation
+ * applies only to the match the owner reviewed.
+ */
+export interface DuplicateMatch {
+  match: string;
+  description: string;
 }
 
 const blank = (v: string | undefined) => (v === undefined || v.trim() === '' ? null : v.trim());
@@ -370,6 +382,7 @@ function legacyRow(rec: CsvRecord, at: (c: string) => string): PlannedRow {
     url,
     subjectKey: k && KIND_SUBJECT[k] ? appKey : null,
     subjectKind: k ? KIND_SUBJECT[k] : null,
+    duplicateOf: null,
     parentKey: null,
     facts,
     localDate: occurred?.localDate ?? null,
@@ -452,6 +465,7 @@ function mixedRow(rec: CsvRecord, at: (c: string) => string): PlannedRow {
     url: null,
     subjectKey: k && KIND_SUBJECT[k] ? subjectKey : null,
     subjectKind: k ? KIND_SUBJECT[k] : null,
+    duplicateOf: null,
     parentKey: blank(at('parent_key')),
     facts,
     localDate: occurred?.localDate ?? null,
@@ -486,6 +500,8 @@ export interface ImportPreviewRow {
   /** The source's organization key (mixed-v2), for explicit links to existing organizations. */
   organization_key: string | null;
   label: string | null;
+  /** Set on review rows of a possible duplicate candidacy; confirm with this exact `match`. */
+  duplicate_of: DuplicateMatch | null;
 }
 
 export interface ImportPreview {
@@ -500,7 +516,15 @@ const NAMESPACE_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 interface Existing {
   orgs: Map<string, { id: string }>;
-  opps: Map<string, { id: string; type: OpportunityType; variant: OpportunityVariant | null }>;
+  opps: Map<
+    string,
+    {
+      id: string;
+      type: OpportunityType;
+      variant: OpportunityVariant | null;
+      matchKey: string | null;
+    }
+  >;
   subjects: Map<
     string,
     { id: string; kind: SubjectKind; opportunityId: string; parentId: string | null }
@@ -565,7 +589,10 @@ async function loadExisting(
     opps: new Map(
       opps
         .filter((o) => o.sourceKey)
-        .map((o) => [o.sourceKey!, { id: o.id, type: o.type, variant: o.variant }]),
+        .map((o) => [
+          o.sourceKey!,
+          { id: o.id, type: o.type, variant: o.variant, matchKey: o.matchKey },
+        ]),
     ),
     subjects: new Map(
       subjects
@@ -836,45 +863,69 @@ async function planRows(
     }
   }
 
-  // Possible duplicates of openings recorded elsewhere (manual entry or another source).
-  const newOpps = new Map<string, string>();
+  // Possible duplicate candidacies. One posting must not silently become two submitted
+  // applications: a new candidacy whose posting (its canonical key, tracking stripped) already
+  // has a candidacy recorded anywhere (manual entry, another source, or an earlier import in this
+  // namespace), or belongs to an earlier new candidacy in this file, needs an explicit decision.
+  // Rows of a candidacy that already exists are follow-ups and never flagged.
+  const postingKeyOf = (r: PlannedRow): string | null => {
+    if (r.type !== 'employment' || !r.opportunityKey) return null;
+    const known = existing.opps.get(r.opportunityKey);
+    if (known) return known.matchKey;
+    const url = rows.find((x) => x.opportunityKey === r.opportunityKey && x.url)?.url;
+    return url ? dedupeKey({ ats: null, atsJobId: null, url }) : null;
+  };
+  const candidacies = new Map<string, { first: PlannedRow; postingKey: string }>();
   for (const r of rows) {
-    if (
-      r.status !== 'valid' ||
-      r.type !== 'employment' ||
-      !r.url ||
-      !r.opportunityKey ||
-      existing.opps.has(r.opportunityKey)
-    )
-      continue;
-    newOpps.set(r.opportunityKey, dedupeKey({ ats: null, atsJobId: null, url: r.url }));
+    if (r.status !== 'valid' || r.subjectKind !== 'candidacy' || !r.subjectKey) continue;
+    if (existing.subjects.has(r.subjectKey) || candidacies.has(r.subjectKey)) continue;
+    const postingKey = postingKeyOf(r);
+    if (postingKey) candidacies.set(r.subjectKey, { first: r, postingKey });
   }
-  if (newOpps.size) {
-    const found = await tx
-      .select({
-        key: ledgerOpportunities.matchKey,
-        ns: ledgerOpportunities.sourceNamespace,
-        label: ledgerOpportunities.label,
-      })
-      .from(ledgerOpportunities)
-      .where(
-        and(
-          eq(ledgerOpportunities.tenantId, tenantId),
-          eq(ledgerOpportunities.userId, userId),
-          inArray(ledgerOpportunities.matchKey, [...new Set(newOpps.values())]),
-        ),
-      );
-    const elsewhere = new Map(found.filter((f) => f.ns !== namespace).map((f) => [f.key!, f]));
-    for (const r of rows) {
-      const mk = r.opportunityKey ? newOpps.get(r.opportunityKey) : undefined;
-      const hit = mk ? elsewhere.get(mk) : undefined;
-      if (r.status === 'valid' && hit) {
+  if (candidacies.size) {
+    const keys = [...new Set([...candidacies.values()].map((c) => c.postingKey))];
+    const found = await tx.execute<{ id: string; match_key: string; label: string }>(sql`
+      select o.id, o.match_key, o.label
+        from ledger_opportunities o
+       where o.tenant_id = ${tenantId} and o.user_id = ${userId} and o.domain = 'employment'
+         and o.match_key in (${sql.join(
+           keys.map((k) => sql`${k}`),
+           sql`, `,
+         )})
+         and exists (select 1 from ledger_subjects s
+                      where s.tenant_id = o.tenant_id and s.opportunity_id = o.id
+                        and s.kind = 'candidacy')
+       order by o.created_at, o.id`);
+    const recorded = new Map<string, { id: string; label: string }>();
+    for (const f of found.rows) if (!recorded.has(f.match_key)) recorded.set(f.match_key, f);
+    const firstInFile = new Map<string, PlannedRow>();
+    for (const [subjectKey, c] of candidacies) {
+      const hit = recorded.get(c.postingKey);
+      let dup: DuplicateMatch | null = null;
+      if (hit) {
+        dup = {
+          match: `opportunity:${hit.id}`,
+          description: `The same posting already has an application recorded (${hit.label}).`,
+        };
+      } else {
+        const earlier = firstInFile.get(c.postingKey);
+        if (earlier) {
+          dup = {
+            match: `row:${earlier.externalId}`,
+            description: `The same posting as ${earlier.externalId} on line ${earlier.line}, a separate application in this file.`,
+          };
+        } else firstInFile.set(c.postingKey, c.first);
+      }
+      if (!dup) continue;
+      for (const r of rows) {
+        if (r.subjectKey !== subjectKey || r.status !== 'valid') continue;
         r.status = 'review';
+        r.duplicateOf = dup;
         r.warnings.push(
           issue(
             'url',
             'possible_duplicate',
-            `The same posting is already recorded (${hit.label}); include this row only if it is a different application.`,
+            `${dup.description} Import it only if it is a different application, and confirm that.`,
           ),
         );
       }
@@ -919,6 +970,7 @@ async function planRows(
         organization: r.orgName,
         organization_key: layout.format === 'mixed-v2' ? r.orgKey : null,
         label: r.label ?? r.roleTitle,
+        duplicate_of: r.duplicateOf,
       })),
     },
   };
@@ -941,6 +993,11 @@ export interface ImportCommitRequest extends ImportRequest {
   batch_key: string;
   /** External ids to import; omitted means every valid row (never review rows). */
   include?: string[] | null;
+  /**
+   * Explicit decisions that a possible duplicate is a different application, each bound to the
+   * match the owner reviewed (`duplicate_of.match` of the preview). Separate from `include`.
+   */
+  confirm_duplicates?: Array<{ external_id: string; match: string }> | null;
 }
 
 export interface ImportResult {
@@ -994,6 +1051,24 @@ export async function commitImport(
         (r.status === 'valid' || r.status === 'review') &&
         (include ? include.has(r.externalId) : r.status === 'valid'),
     );
+    // A selected row that needs review is imported only with a confirmation for exactly the match
+    // found now. A row that became a possible duplicate since the preview, or whose match changed,
+    // is refused with the refreshed preview; nothing is written.
+    const confirmed = new Set(
+      (req.confirm_duplicates ?? []).map((d) => `${d.external_id}\u0000${d.match}`),
+    );
+    const undecided = selected.filter(
+      (r) =>
+        r.status === 'review' &&
+        !(r.duplicateOf && confirmed.has(`${r.externalId}\u0000${r.duplicateOf.match}`)),
+    );
+    if (undecided.length) {
+      throw new LedgerConflictError(
+        'needs_review',
+        'Some selected rows may duplicate an application already recorded. Check them again; nothing was imported.',
+        { rows: undecided.map((r) => r.externalId), preview },
+      );
+    }
     const batchId = crypto.randomUUID();
 
     // Organizations, opportunities and subjects first (parents before children).

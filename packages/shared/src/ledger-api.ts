@@ -221,5 +221,11 @@ export type ImportPreviewRequest = z.input<typeof ImportPreviewInput>;
 export const ImportCommitInput = ImportPreviewInput.extend({
   batch_key: key,
   include: z.array(z.string().max(200)).max(5000).nullable().default(null),
+  /** Explicit "different application" decisions, each bound to the reviewed match. */
+  confirm_duplicates: z
+    .array(z.object({ external_id: z.string().max(200), match: z.string().max(300) }).strict())
+    .max(5000)
+    .nullable()
+    .default(null),
 }).strict();
 export type ImportCommitRequest = z.input<typeof ImportCommitInput>;

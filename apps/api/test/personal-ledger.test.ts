@@ -281,14 +281,38 @@ describe('/api/ledger (01-A, 01-C, 01-E)', () => {
     const preview = await call('/api/ledger/import/preview', { method: 'POST', body: { csv } });
     expect(preview.status).toBe(200);
     // The Acorn posting was already recorded by hand above, so its rows ask for a check.
-    const counts = ((await preview.json()) as { counts: Record<string, number> }).counts;
+    const previewed = (await preview.json()) as {
+      counts: Record<string, number>;
+      rows: Array<{ external_id: string; status: string; duplicate_of: { match: string } | null }>;
+    };
+    const counts = previewed.counts;
     expect(counts).toMatchObject({ total: 14, invalid: 1 });
     expect(counts.valid! + counts.review!).toBe(13);
     expect(counts.review).toBeGreaterThan(0);
     expect(Number((await owner.query('select count(*) from ledger_events')).rows[0].count)).toBe(
       before,
     );
-    const body = { csv, batch_key: `batch-${randomUUID()}`, include: ['A01', 'B01'] };
+    // Ticking a row that needs a check is not a decision: 409, nothing written.
+    const a01 = previewed.rows.find((r) => r.external_id === 'A01')!;
+    expect(a01).toMatchObject({ status: 'review', duplicate_of: { match: expect.any(String) } });
+    const undecided = await call('/api/ledger/import/commit', {
+      method: 'POST',
+      body: { csv, batch_key: `batch-${randomUUID()}`, include: ['A01', 'B01'] },
+    });
+    expect(undecided.status).toBe(409);
+    expect(await undecided.json()).toMatchObject({
+      code: 'needs_review',
+      detail: { rows: ['A01'], preview: { counts: { review: counts.review } } },
+    });
+    expect(Number((await owner.query('select count(*) from ledger_events')).rows[0].count)).toBe(
+      before,
+    );
+    const body = {
+      csv,
+      batch_key: `batch-${randomUUID()}`,
+      include: ['A01', 'B01'],
+      confirm_duplicates: [{ external_id: 'A01', match: a01.duplicate_of!.match }],
+    };
     const first = await call('/api/ledger/import/commit', { method: 'POST', body });
     expect(first.status).toBe(201);
     expect(((await first.json()) as { counts: object }).counts).toMatchObject({ accepted: 2 });
