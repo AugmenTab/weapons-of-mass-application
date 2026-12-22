@@ -1,0 +1,1 @@
+ALTER TABLE "ledger_activities" ADD COLUMN "source_hash" text;

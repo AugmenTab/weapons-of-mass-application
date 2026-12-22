@@ -7,11 +7,14 @@
  *   backup         encrypted snapshot of database and files (--out DIR, --verify ARCHIVE)
  *   restore        ARCHIVE --target DIR: verify, then restore into a new isolated instance
  *   rotate-secret  new owner secret; ends every session
+ *   reconcile-files  check stored evidence against its hashes; lists unreferenced files (deletes nothing)
  *
  * WMA_HOME selects the storage root (default ~/.local/share/woma). Secrets are never printed;
  * paths under the home directory are shown as ~/…
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createDb } from '../client';
+import { reconcileEvidence } from '../ledger/evidence';
 import { runMigrations } from '../migrate';
 import {
   BackupError,
@@ -44,7 +47,7 @@ import {
   stopPostgres,
   writePrivateFile,
 } from './instance';
-import { defaultPersonalHome, displayPath, ownerUrl, personalPaths } from './paths';
+import { appUrl, defaultPersonalHome, displayPath, ownerUrl, personalPaths } from './paths';
 import {
   hashOwnerSecret,
   newOwnerSecret,
@@ -292,8 +295,34 @@ async function main(argv: string[]): Promise<number> {
         );
         return 0;
       }
+      case 'reconcile-files': {
+        const { paths, cfg } = loadInstance(home);
+        await startPostgres(paths, cfg);
+        const db = createDb(appUrl(cfg));
+        try {
+          const owner = await db.localOwner();
+          if (!owner) throw new OpsError('no owner is provisioned yet; run pnpm personal:up first');
+          const r = await reconcileEvidence(
+            db.forTenant(owner.tenantId),
+            owner.userId,
+            paths.filesDir,
+            {
+              now: () => new Date(),
+            },
+          );
+          out(`checked ${r.checked} stored files: ${r.available} available`);
+          out(`  missing ${r.missing.length}, damaged ${r.damaged.length}`);
+          out(
+            `  unreferenced files ${r.unreferenced_files.length}, unreferenced blobs ${r.unreferenced_blobs.length}, staging leftovers ${r.staging_leftovers}`,
+          );
+          out('nothing was deleted');
+          return r.missing.length || r.damaged.length ? 1 : 0;
+        } finally {
+          await db.close();
+        }
+      }
       default:
-        out('usage: pnpm personal:<up|status|down|backup|restore|rotate-secret>');
+        out('usage: pnpm personal:<up|status|down|backup|restore|rotate-secret|reconcile-files>');
         return 2;
     }
   } catch (e) {

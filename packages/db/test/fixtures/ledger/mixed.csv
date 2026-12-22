@@ -1,0 +1,16 @@
+external_id,opportunity_key,organization_key,organization,label,type,variant,kind,subject_key,parent_key,occurred,result,amount,currency,basis,private_note
+S01,S,ORG1,Acorn Example,Support role,employment,supplemental,application,AS,,2026-12-14,submitted,,,,EMP_PRIVATE
+A01,Q,ORG1,Acorn Example,COMMERCIAL_ONLY Advisory,consulting,,prospect,C1,,2026-12-13,identified,,,,PRIV_Q
+Q02,Q,ORG1,Acorn Example,COMMERCIAL_ONLY Advisory,consulting,,proposal,P1,,2026-12-14,submitted,950.00,USD,fixed,PRIV_Q
+P01,P,ORG2,Birch Example,Catalog cleanup,deliverable,piecework,proposal,P2,,2026-12-14,draft,0.80,USD,per_item,PRIV_P
+B01,B,ORG3,Maple Example,Reconciliation,deliverable,batch,proposal,P3,,2026-12-14,submitted,250.00,USD,per_batch,PRIV_B
+B02,B,ORG3,Maple Example,Reconciliation,deliverable,batch,engagement,E3,P3,2026-12-15,agreed,,,,PRIV_B
+B03,B,ORG3,Maple Example,Reconciliation,deliverable,batch,delivery,D1,E3,2026-12-16,delivered,,,,PRIV_B
+B04,B,ORG3,Maple Example,Reconciliation,deliverable,batch,delivery,D2,E3,2026-12-17,delivered,,,,PRIV_B
+B05,B,ORG3,Maple Example,Reconciliation,deliverable,batch,acceptance,AC1,D1,2026-12-18,accepted,,,,PRIV_B
+B06,B,ORG3,Maple Example,Reconciliation,deliverable,batch,payment,R1,E3,2026-12-19,received,100.00,USD,payment,PRIV_B
+M01,M,ORG4,Pine Example,Recurring reports,managed_service,,engagement,E4,,2026-12-16,agreed,300.00,EUR,monthly,PRIV_M
+I01,I,,,Dataset validator,business_idea,,experiment,X1,,2026-12-18,completed,,,,PRIV_I
+X01,X,ORG5,Bad Example,No application,consulting,,application,AX,,2026-12-15,submitted,,,,INVALID
+X02,Y,ORG6,Bad Example,No variant,employment,,application,AY,,2026-12-15,submitted,,,,INVALID
+X03,Z,ORG7,Bad Example,Bad link,deliverable,batch,delivery,D3,E4,2026-12-17,delivered,,,,INVALID

@@ -30,6 +30,7 @@
     "personal:backup": "pnpm --silent -F @wma/db personal backup",
     "personal:restore": "pnpm --silent -F @wma/db personal restore",
     "personal:rotate-secret": "pnpm --silent -F @wma/db personal rotate-secret",
+    "personal:reconcile-files": "pnpm --silent -F @wma/db personal reconcile-files",
     "test:personal": "pnpm --silent -F @wma/db exec tsx src/ops/test-personal.ts"
   },
   "devDependencies": {

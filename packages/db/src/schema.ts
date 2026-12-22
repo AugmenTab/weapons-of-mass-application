@@ -12,6 +12,7 @@ import {
   jsonb,
   numeric,
   pgEnum,
+  pgSequence,
   pgTable,
   primaryKey,
   text,
@@ -969,4 +970,503 @@ export const localInstallation = pgTable(
     secretRotatedAt: timestamp('secret_rotated_at', { withTimezone: true }),
   },
   (t) => [check('local_installation_singleton_check', sql`${t.singleton}`), userRef(t)],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Manual activity ledger (Record mode). Side by side with the worker's jobs and applications:
+// no foreign key into them, so run cleanup can never cascade into this history. Events are
+// append-only; activity rows hold a reproducible projection of their latest event.
+// ---------------------------------------------------------------------------------------------
+
+/** The ledger's record cursor (events, evidence and link changes). */
+export const ledgerSeq = pgSequence('ledger_seq');
+
+export const ledgerDomain = pgEnum('ledger_domain', ['employment', 'commercial', 'unclassified']);
+export const ledgerOpportunityType = pgEnum('ledger_opportunity_type', [
+  'employment',
+  'deliverable',
+  'consulting',
+  'managed_service',
+  'business_idea',
+]);
+export const ledgerOpportunityVariant = pgEnum('ledger_opportunity_variant', [
+  'primary',
+  'supplemental',
+  'piecework',
+  'batch',
+]);
+export const ledgerKind = pgEnum('ledger_kind', [
+  'application',
+  'attempt',
+  'confirmation',
+  'interview_invitation',
+  'interview',
+  'outcome',
+  'employer_contact',
+  'job_fair',
+  'other',
+  'prospect',
+  'proposal',
+  'engagement',
+  'delivery',
+  'acceptance',
+  'payment',
+  'investigation',
+  'experiment',
+  'decision',
+]);
+export const ledgerSubjectKind = pgEnum('ledger_subject_kind', [
+  'candidacy',
+  'prospect',
+  'proposal',
+  'engagement',
+  'delivery',
+  'acceptance',
+  'payment',
+  'investigation',
+  'experiment',
+  'decision',
+]);
+export const ledgerExecutionMode = pgEnum('ledger_execution_mode', [
+  'personal',
+  'assisted',
+  'autonomous',
+  'unknown',
+]);
+export const ledgerTimePrecision = pgEnum('ledger_time_precision', ['instant', 'date', 'unknown']);
+export const ledgerEventOp = pgEnum('ledger_event_op', ['record', 'correct', 'void', 'restore']);
+export const ledgerEventStatus = pgEnum('ledger_event_status', ['draft', 'recorded']);
+
+/** Variant validity per type (the shared contract's table), as SQL. */
+const variantCheck = (type: string, variant: string) =>
+  sql.raw(
+    `(${type} = 'employment' and ${variant} in ('primary','supplemental')) or (${type} = 'deliverable' and ${variant} in ('piecework','batch')) or (${type} in ('consulting','managed_service','business_idea') and ${variant} is null)`,
+  );
+
+export const ledgerOrganizations = pgTable(
+  'ledger_organizations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    displayName: text('display_name').notNull(),
+    /** A matching suggestion only, never authority for a merge. */
+    normalizedName: text('normalized_name').notNull(),
+    canonicalDomain: text('canonical_domain'),
+    street: text('street'),
+    city: text('city'),
+    state: text('state'),
+    postalCode: text('postal_code'),
+    phone: text('phone'),
+    webAddress: text('web_address'),
+    sourceNamespace: text('source_namespace').notNull().default('manual'),
+    sourceKey: text('source_key'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('ledger_organizations_tenant_id_key').on(t.tenantId, t.id),
+    uniqueIndex('ledger_organizations_source_idx')
+      .on(t.tenantId, t.userId, t.sourceNamespace, t.sourceKey)
+      .where(sql`${t.sourceKey} is not null`),
+    index('ledger_organizations_name_idx').on(t.tenantId, t.userId, t.normalizedName),
+  ],
+);
+
+export const ledgerOpportunities = pgTable(
+  'ledger_opportunities',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    type: ledgerOpportunityType('type').notNull(),
+    variant: ledgerOpportunityVariant('variant'),
+    domain: ledgerDomain('domain').notNull(),
+    organizationId: uuid('organization_id'),
+    label: text('label').notNull(),
+    roleTitle: text('role_title'),
+    /** The URL as the user or source gave it. */
+    sourceUrl: text('source_url'),
+    /** Employment only: `ats:id` or the normalized URL (tracking parameters stripped). */
+    matchKey: text('match_key'),
+    ats: text('ats'),
+    atsJobId: text('ats_job_id'),
+    location: text('location'),
+    description: text('description'),
+    sourceNamespace: text('source_namespace').notNull().default('manual'),
+    sourceKey: text('source_key'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('ledger_opportunities_tenant_id_key').on(t.tenantId, t.id),
+    unique('ledger_opportunities_tenant_id_type_key').on(t.tenantId, t.id, t.type),
+    foreignKey({
+      columns: [t.tenantId, t.organizationId],
+      foreignColumns: [ledgerOrganizations.tenantId, ledgerOrganizations.id],
+    }),
+    check('ledger_opportunities_variant_check', variantCheck('type', 'variant')),
+    check(
+      'ledger_opportunities_domain_check',
+      sql`${t.domain} = (case when ${t.type} = 'employment' then 'employment' else 'commercial' end)::ledger_domain`,
+    ),
+    check(
+      'ledger_opportunities_match_key_check',
+      sql`${t.matchKey} is null or ${t.type} = 'employment'`,
+    ),
+    uniqueIndex('ledger_opportunities_source_idx')
+      .on(t.tenantId, t.userId, t.sourceNamespace, t.type, t.sourceKey)
+      .where(sql`${t.sourceKey} is not null`),
+    index('ledger_opportunities_match_idx').on(t.tenantId, t.userId, t.matchKey),
+    index('ledger_opportunities_org_idx').on(t.tenantId, t.organizationId),
+  ],
+);
+
+export const ledgerSubjects = pgTable(
+  'ledger_subjects',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    opportunityId: uuid('opportunity_id').notNull(),
+    kind: ledgerSubjectKind('kind').notNull(),
+    /** Same opportunity, enforced by the composite foreign key. */
+    parentId: uuid('parent_id'),
+    label: text('label'),
+    /**
+     * An explicit link to a worker-era application (no foreign key on purpose: the worker's
+     * cleanup must never cascade into ledger history).
+     */
+    legacyApplicationId: uuid('legacy_application_id'),
+    sourceNamespace: text('source_namespace').notNull().default('manual'),
+    sourceKey: text('source_key'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('ledger_subjects_tenant_id_key').on(t.tenantId, t.id),
+    unique('ledger_subjects_tenant_opportunity_id_key').on(t.tenantId, t.opportunityId, t.id),
+    foreignKey({
+      columns: [t.tenantId, t.opportunityId],
+      foreignColumns: [ledgerOpportunities.tenantId, ledgerOpportunities.id],
+    }),
+    foreignKey({
+      name: 'ledger_subjects_parent_fk',
+      columns: [t.tenantId, t.opportunityId, t.parentId],
+      foreignColumns: [t.tenantId, t.opportunityId, t.id],
+    }),
+    check('ledger_subjects_not_own_parent', sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
+    uniqueIndex('ledger_subjects_source_idx')
+      .on(t.tenantId, t.userId, t.sourceNamespace, t.sourceKey)
+      .where(sql`${t.sourceKey} is not null`),
+    index('ledger_subjects_opportunity_idx').on(t.tenantId, t.opportunityId),
+  ],
+);
+
+export const ledgerActivities = pgTable(
+  'ledger_activities',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    /** Immutable context: correcting across domains means void and recreate. */
+    domain: ledgerDomain('domain').notNull(),
+    opportunityType: ledgerOpportunityType('opportunity_type'),
+    opportunityVariant: ledgerOpportunityVariant('opportunity_variant'),
+    opportunityId: uuid('opportunity_id'),
+    subjectId: uuid('subject_id'),
+    organizationId: uuid('organization_id'),
+    kind: ledgerKind('kind').notNull(),
+    sourceNamespace: text('source_namespace').notNull().default('manual'),
+    sourceKey: text('source_key'),
+    /** Set when this activity replaces a voided one under a different classification. */
+    reclassifiedFrom: uuid('reclassified_from'),
+    /** SHA-256 of the normalized source row an import created this from (replay detection). */
+    sourceHash: text('source_hash'),
+    createdAt: createdAt(),
+    // Projection of the latest event (reproducible from ledger_events).
+    currentRevision: integer('current_revision').notNull(),
+    currentEventId: uuid('current_event_id').notNull(),
+    status: ledgerEventStatus('status').notNull(),
+    voided: boolean('voided').notNull().default(false),
+    timePrecision: ledgerTimePrecision('time_precision').notNull(),
+    localDate: date('local_date'),
+    result: text('result'),
+    updatedSeq: bigint('updated_seq', { mode: 'bigint' }).notNull(),
+  },
+  (t) => [
+    userRef(t),
+    unique('ledger_activities_tenant_id_key').on(t.tenantId, t.id),
+    unique('ledger_activities_tenant_id_domain_key').on(t.tenantId, t.id, t.domain),
+    foreignKey({
+      name: 'ledger_activities_opportunity_fk',
+      columns: [t.tenantId, t.opportunityId, t.opportunityType],
+      foreignColumns: [
+        ledgerOpportunities.tenantId,
+        ledgerOpportunities.id,
+        ledgerOpportunities.type,
+      ],
+    }),
+    foreignKey({
+      name: 'ledger_activities_subject_fk',
+      columns: [t.tenantId, t.opportunityId, t.subjectId],
+      foreignColumns: [ledgerSubjects.tenantId, ledgerSubjects.opportunityId, ledgerSubjects.id],
+    }),
+    foreignKey({
+      name: 'ledger_activities_organization_fk',
+      columns: [t.tenantId, t.organizationId],
+      foreignColumns: [ledgerOrganizations.tenantId, ledgerOrganizations.id],
+    }),
+    foreignKey({
+      name: 'ledger_activities_reclassified_fk',
+      columns: [t.tenantId, t.reclassifiedFrom],
+      foreignColumns: [t.tenantId, t.id],
+    }),
+    check(
+      'ledger_activities_context_check',
+      sql`(${t.domain} = 'unclassified' and ${t.opportunityType} is null and ${t.opportunityVariant} is null and ${t.opportunityId} is null and ${t.subjectId} is null) or (${t.domain} <> 'unclassified' and ${t.opportunityType} is not null and ${t.domain} = (case when ${t.opportunityType} = 'employment' then 'employment' else 'commercial' end)::ledger_domain and (${variantCheck('opportunity_type', 'opportunity_variant')}))`,
+    ),
+    check(
+      'ledger_activities_subject_needs_opportunity',
+      sql`${t.subjectId} is null or ${t.opportunityId} is not null`,
+    ),
+    uniqueIndex('ledger_activities_source_idx')
+      .on(t.tenantId, t.userId, t.sourceNamespace, t.sourceKey)
+      .where(sql`${t.sourceKey} is not null`),
+    index('ledger_activities_date_idx').on(t.tenantId, t.userId, t.domain, t.localDate),
+    index('ledger_activities_subject_idx').on(t.tenantId, t.subjectId),
+    index('ledger_activities_opportunity_idx').on(t.tenantId, t.opportunityId),
+    index('ledger_activities_organization_idx').on(t.tenantId, t.organizationId),
+  ],
+);
+
+export const ledgerEvents = pgTable(
+  'ledger_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    activityId: uuid('activity_id').notNull(),
+    revision: integer('revision').notNull(),
+    /** Global record cursor; per-owner writes are serialized, so it follows commit order. */
+    seq: bigint('seq', { mode: 'bigint' })
+      .notNull()
+      .default(sql`nextval('ledger_seq')`),
+    op: ledgerEventOp('op').notNull(),
+    status: ledgerEventStatus('status').notNull(),
+    supersedesEventId: uuid('supersedes_event_id'),
+    reason: text('reason'),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull(),
+    actor: text('actor').notNull(),
+    importBatchId: uuid('import_batch_id'),
+    timePrecision: ledgerTimePrecision('time_precision').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }),
+    localDate: date('local_date'),
+    zone: text('zone').notNull(),
+    /** The time exactly as entered or imported. */
+    occurredRaw: text('occurred_raw'),
+    result: text('result'),
+    mode: ledgerExecutionMode('mode').notNull(),
+    method: text('method').notNull(),
+    authorizationRef: text('authorization_ref'),
+    evidenceClaim: text('evidence_claim'),
+    roleTitle: text('role_title'),
+    postingUrl: text('posting_url'),
+    /** Frozen contact facts as of this revision (employer, address, person, method values). */
+    contact: jsonb('contact').notNull().default({}),
+    /** Exportable factual description of the result. */
+    description: text('description'),
+    amount: numeric('amount'),
+    currency: text('currency'),
+    basis: text('basis'),
+    volume: numeric('volume'),
+    unit: text('unit'),
+    acceptanceDescription: text('acceptance_description'),
+    /** Never exported. */
+    privateNote: text('private_note'),
+  },
+  (t) => [
+    userRef(t),
+    foreignKey({
+      columns: [t.tenantId, t.activityId],
+      foreignColumns: [ledgerActivities.tenantId, ledgerActivities.id],
+    }),
+    unique('ledger_events_activity_revision_key').on(t.tenantId, t.activityId, t.revision),
+    unique('ledger_events_seq_key').on(t.seq),
+    check(
+      'ledger_events_time_check',
+      sql`(${t.timePrecision} = 'instant' and ${t.occurredAt} is not null and ${t.localDate} is not null) or (${t.timePrecision} = 'date' and ${t.occurredAt} is null and ${t.localDate} is not null) or (${t.timePrecision} = 'unknown' and ${t.occurredAt} is null and ${t.localDate} is null)`,
+    ),
+    check(
+      'ledger_events_amount_check',
+      sql`(${t.amount} is null) = (${t.currency} is null) and (${t.amount} is null) = (${t.basis} is null) and (${t.currency} is null or ${t.currency} ~ '^[A-Z]{3}$') and (${t.amount} is null or ${t.amount} >= 0)`,
+    ),
+    check(
+      'ledger_events_revision_check',
+      sql`${t.revision} >= 1 and (${t.op} = 'record') = (${t.revision} = 1) and (${t.revision} = 1 or (${t.supersedesEventId} is not null and ${t.reason} is not null and length(btrim(${t.reason})) > 0))`,
+    ),
+    index('ledger_events_owner_date_idx').on(t.tenantId, t.userId, t.localDate),
+    index('ledger_events_seq_idx').on(t.tenantId, t.seq),
+  ],
+);
+
+/** Request idempotency: the same key replays the stored response instead of writing again. */
+export const ledgerRequests = pgTable(
+  'ledger_requests',
+  {
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    key: text('key').notNull(),
+    requestHash: text('request_hash').notNull(),
+    response: jsonb('response').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [userRef(t), primaryKey({ columns: [t.tenantId, t.userId, t.key] })],
+);
+
+/** Physical file content, deduplicated per owner by SHA-256. Never grants access by itself. */
+export const ledgerBlobs = pgTable(
+  'ledger_blobs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    sha256: text('sha256').notNull(),
+    byteCount: bigint('byte_count', { mode: 'number' }).notNull(),
+    blobKey: text('blob_key').notNull(),
+    /** available, missing, damaged (set by reconciliation and export checks). */
+    state: text('state').notNull().default('available'),
+    checkedAt: timestamp('checked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('ledger_blobs_tenant_id_key').on(t.tenantId, t.id),
+    unique('ledger_blobs_owner_sha_key').on(t.tenantId, t.userId, t.sha256),
+    check('ledger_blobs_state_check', sql`${t.state} in ('available','missing','damaged')`),
+    check('ledger_blobs_sha_check', sql`${t.sha256} ~ '^[0-9a-f]{64}$'`),
+  ],
+);
+
+/** A logical artifact in one domain; the same bytes in another domain are another artifact. */
+export const ledgerEvidence = pgTable(
+  'ledger_evidence',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    blobId: uuid('blob_id').notNull(),
+    domain: ledgerDomain('domain').notNull(),
+    label: text('label').notNull(),
+    mediaType: text('media_type').notNull(),
+    displayName: text('display_name').notNull(),
+    acquiredAt: timestamp('acquired_at', { withTimezone: true }),
+    sourceRef: text('source_ref'),
+    /** The original this redacted copy was made from (same owner and domain). */
+    redactionOf: uuid('redaction_of'),
+    seq: bigint('seq', { mode: 'bigint' })
+      .notNull()
+      .default(sql`nextval('ledger_seq')`),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('ledger_evidence_tenant_id_key').on(t.tenantId, t.id),
+    unique('ledger_evidence_tenant_id_domain_key').on(t.tenantId, t.id, t.domain),
+    foreignKey({
+      columns: [t.tenantId, t.blobId],
+      foreignColumns: [ledgerBlobs.tenantId, ledgerBlobs.id],
+    }),
+    foreignKey({
+      name: 'ledger_evidence_redaction_fk',
+      columns: [t.tenantId, t.redactionOf, t.domain],
+      foreignColumns: [t.tenantId, t.id, t.domain],
+    }),
+    index('ledger_evidence_blob_idx').on(t.tenantId, t.blobId),
+  ],
+);
+
+/** A dated, deliberate association of an artifact with an activity in the same domain. */
+export const ledgerEvidenceLinks = pgTable(
+  'ledger_evidence_links',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    evidenceId: uuid('evidence_id').notNull(),
+    activityId: uuid('activity_id').notNull(),
+    domain: ledgerDomain('domain').notNull(),
+    /** confirmation (the artifact shows the action happened) or supporting material. */
+    purpose: text('purpose').notNull(),
+    /** What the owner attests the artifact shows. */
+    attestation: text('attestation'),
+    linkedAt: timestamp('linked_at', { withTimezone: true }).notNull(),
+    addedSeq: bigint('added_seq', { mode: 'bigint' })
+      .notNull()
+      .default(sql`nextval('ledger_seq')`),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
+    removedSeq: bigint('removed_seq', { mode: 'bigint' }),
+    removedReason: text('removed_reason'),
+  },
+  (t) => [
+    userRef(t),
+    foreignKey({
+      name: 'ledger_evidence_links_evidence_fk',
+      columns: [t.tenantId, t.evidenceId, t.domain],
+      foreignColumns: [ledgerEvidence.tenantId, ledgerEvidence.id, ledgerEvidence.domain],
+    }),
+    foreignKey({
+      name: 'ledger_evidence_links_activity_fk',
+      columns: [t.tenantId, t.activityId, t.domain],
+      foreignColumns: [ledgerActivities.tenantId, ledgerActivities.id, ledgerActivities.domain],
+    }),
+    check(
+      'ledger_evidence_links_purpose_check',
+      sql`${t.purpose} in ('confirmation','supporting')`,
+    ),
+    check(
+      'ledger_evidence_links_removed_check',
+      sql`(${t.removedSeq} is null) = (${t.removedAt} is null)`,
+    ),
+    uniqueIndex('ledger_evidence_links_live_idx')
+      .on(t.tenantId, t.evidenceId, t.activityId)
+      .where(sql`${t.removedSeq} is null`),
+    index('ledger_evidence_links_activity_idx').on(t.tenantId, t.activityId),
+  ],
+);
+
+export const ledgerImportBatches = pgTable(
+  'ledger_import_batches',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    batchKey: text('batch_key').notNull(),
+    namespace: text('namespace').notNull(),
+    format: text('format').notNull(),
+    fileSha256: text('file_sha256').notNull(),
+    result: jsonb('result').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [userRef(t), unique('ledger_import_batches_key').on(t.tenantId, t.userId, t.batchKey)],
 );
