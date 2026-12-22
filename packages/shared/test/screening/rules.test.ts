@@ -60,7 +60,8 @@ describe('no clearance without a valid policy and valid input', () => {
     expect(screenVacancy(input).ok).toBe(false);
   });
   it('refuses a listing that would pass when the policy is missing', () => {
-    const { policy: _policy, ...rest } = request([source('self_hiring_employer', [listing()])]);
+    const rest: Partial<ScreeningRequest> = request([source('self_hiring_employer', [listing()])]);
+    delete rest.policy;
     const r = screenVacancy(rest);
     expect(r).toEqual({ ok: false, issues: [{ path: 'policy', code: 'invalid_type' }] });
   });
@@ -393,6 +394,13 @@ describe('several sources', () => {
     ]);
     expect(both(board({ duties: [OFFICE] }), original())).toEqual([
       ['reject', 'remote'],
+      ['review', 'conflicting_update'],
+    ]);
+  });
+  it('a duty the original quietly dropped stays open on every linked listing', () => {
+    const revised = original({ duties: [SHIFT] }, listing({ source_id: 'src-2', sequence: 2 }));
+    expect(both(board(), revised)).toEqual([
+      ['review', 'conflicting_update'],
       ['review', 'conflicting_update'],
     ]);
   });

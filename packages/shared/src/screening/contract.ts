@@ -426,6 +426,8 @@ export function validateScreening(
     const history: Observation[] = [];
     source.observations.forEach((o, j) => {
       const at = `sources.${i}.observations.${j}`;
+      // Checked before repeats are dropped: a copy filed under another source is not a repeat.
+      if (o.source_id !== source.source_id) add(`${at}.source_id`, 'source_mismatch');
       const id = observationId(o);
       const earlier = seen.get(id);
       if (earlier) {
@@ -433,7 +435,6 @@ export function validateScreening(
         return;
       }
       seen.set(id, o);
-      if (o.source_id !== source.source_id) add(`${at}.source_id`, 'source_mismatch');
       if (o.kind !== 'failure') {
         // A lone surrogate has no UTF-8 form, so its digest would not identify the text.
         if (/\p{Surrogate}/u.test(o.text)) add(`${at}.text`, 'invalid_text');

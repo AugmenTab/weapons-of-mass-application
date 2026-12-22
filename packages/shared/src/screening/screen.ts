@@ -237,14 +237,15 @@ function sameOpening(standings: readonly Standing[], from: Standing): Standing[]
 }
 
 /**
- * Exclusions about the opening hold wherever it is listed; a listing's own disclosure failure does
+ * Exclusions about the opening hold wherever it is listed, and so do closures and unresolved
+ * conflicts about it; a listing's own disclosure failure does
  * not travel. A listing that says the opposite makes it a conflict to resolve, never a clearance.
  */
 function carried(policy: ScreeningPolicy, to: Standing, linked: readonly Standing[]): Finding[] {
   const { remote } = policy;
   return linked.flatMap((from) =>
     from.findings.flatMap((f): Finding[] => {
-      if (f.code === 'closed') return [f];
+      if (f.code === 'closed' || f.code === 'conflicting_update') return [f];
       if (f.effect !== 'reject' || (f.code !== 'unrelated' && f.code !== 'remote')) return [];
       const { code } = f;
       const denied = to.basis.some(

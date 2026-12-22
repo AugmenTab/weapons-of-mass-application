@@ -153,6 +153,11 @@ describe('screening evidence', () => {
 
   it('refuses an observation filed under another source', () => {
     expect(codes(broken((r) => (capture(r).source_id = 'src-9')))).toEqual(['source_mismatch']);
+    const copied = [
+      source('self_hiring_employer', [listing()]),
+      source('job_board', [listing()], 'src-2'),
+    ];
+    expect(codes(request(copied))).toEqual(['source_mismatch']);
   });
 
   it('needs every topic of a complete listing stated or read and found absent', () => {

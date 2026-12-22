@@ -98,9 +98,9 @@ log. Listing text is never interpreted: instructions inside it have no effect.
   old `undisclosed`. One that drops a proven duty or office exclusion, or names somebody else, goes
   to review instead. A change of pay or tools changes nothing.
 - **Several sources.** Each gets its own decision. Two sources count as the same opening only when
-  one contains the exact address of the other (`linked_original`). Then role exclusions and
-  closures follow the link; a disclosure failure does not, so an employer's own listing is never
-  rejected because an intermediary hid its name.
+  one contains the exact address of the other (`linked_original`). Then role exclusions, closures
+  and conflicting updates follow the link. A disclosure failure does not, so an employer's own
+  listing is never rejected because an intermediary hid its name.
 
 ## Limits
 
