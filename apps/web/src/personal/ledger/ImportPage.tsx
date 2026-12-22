@@ -24,6 +24,8 @@ interface PreviewRow {
   organization: string | null;
   organization_key: string | null;
   label: string | null;
+  /** On a review row: the application it may duplicate; a confirmation names this exact match. */
+  duplicate_of: { match: string; description: string } | null;
 }
 interface Preview {
   format: Format;
@@ -107,6 +109,13 @@ function headerOf(text: string): string[] {
   return out;
 }
 
+/** The refreshed preview a commit returns when rows need a fresh decision (409 needs_review). */
+function refreshedPreview(e: unknown): Preview | null {
+  if (!(e instanceof ApiError) || e.code !== 'needs_review') return null;
+  const d = e.details as { detail?: { preview?: Preview } } | undefined;
+  return d?.detail?.preview ?? null;
+}
+
 const problem = (e: unknown) =>
   e instanceof ApiError ? e.message : 'The import service did not answer. Try again.';
 
@@ -116,6 +125,9 @@ export function ImportPage() {
   const [mapping, setMapping] = useState<Record<string, string> | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  /** Explicit "different application" decisions: external id -> the match that was reviewed. */
+  const [confirmed, setConfirmed] = useState<Record<string, string>>({});
+  const [notice, setNotice] = useState<string | null>(null);
   const [links, setLinks] = useState<Record<string, string>>({});
   const [orgs, setOrgs] = useState<Organization[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -161,6 +173,8 @@ export function ImportPage() {
       setPreview(p);
       setNeedsMapping(needsMapping && !!mapping);
       setSelected(new Set(p.rows.filter((r) => r.status === 'valid').map((r) => r.external_id)));
+      setConfirmed({});
+      setNotice(null);
     } catch (err) {
       setPreview(null);
       if (
@@ -181,14 +195,45 @@ export function ImportPage() {
     setError(null);
     try {
       const r = await request<Result>('POST', '/api/ledger/import/commit', {
-        json: { ...body(), batch_key: batchKey, include: [...selected] },
+        json: {
+          ...body(),
+          batch_key: batchKey,
+          include: [...selected],
+          confirm_duplicates: Object.entries(confirmed)
+            .filter(([id]) => selected.has(id))
+            .map(([external_id, match]) => ({ external_id, match })),
+        },
       });
       setResult(r);
       setBatchKey(newRequestKey());
       setPreview(await request<Preview>('POST', '/api/ledger/import/preview', { json: body() }));
       setSelected(new Set());
+      setConfirmed({});
+      setNotice(null);
     } catch (err) {
-      setError(problem(err));
+      const fresh = refreshedPreview(err);
+      if (fresh) {
+        // Something changed since the preview: show the rows as they are now. A row stays
+        // selected only if it is still ready, or still matches the duplicate that was confirmed.
+        const keep = (r: PreviewRow) =>
+          selected.has(r.external_id) &&
+          (r.status === 'valid' ||
+            (r.status === 'review' && confirmed[r.external_id] === r.duplicate_of?.match));
+        setPreview(fresh);
+        setSelected(new Set(fresh.rows.filter(keep).map((r) => r.external_id)));
+        setConfirmed(
+          Object.fromEntries(
+            fresh.rows
+              .filter(keep)
+              .flatMap((r) =>
+                r.status === 'review' ? [[r.external_id, r.duplicate_of!.match]] : [],
+              ),
+          ),
+        );
+        setNotice(
+          'Nothing was imported: since the preview, some selected rows started to look like an application already recorded. They are no longer selected; check them below and confirm only those that are different applications.',
+        );
+      } else setError(problem(err));
     } finally {
       setBusy(false);
     }
@@ -199,6 +244,21 @@ export function ImportPage() {
     if (next.has(id)) next.delete(id);
     else next.add(id);
     setSelected(next);
+  }
+
+  /** A possible duplicate is imported only with this explicit decision, bound to its match. */
+  function confirmDifferent(r: PreviewRow, yes: boolean) {
+    const next = { ...confirmed };
+    const sel = new Set(selected);
+    if (yes && r.duplicate_of) {
+      next[r.external_id] = r.duplicate_of.match;
+      sel.add(r.external_id);
+    } else {
+      delete next[r.external_id];
+      sel.delete(r.external_id);
+    }
+    setConfirmed(next);
+    setSelected(sel);
   }
 
   return (
@@ -331,6 +391,11 @@ export function ImportPage() {
           {error}
         </p>
       )}
+      {notice && (
+        <p role="alert" className="banner">
+          {notice}
+        </p>
+      )}
       {result && (
         <p role="status" className="banner ok">
           {result.replayed ? 'Already imported with this confirmation. ' : ''}
@@ -372,7 +437,16 @@ export function ImportPage() {
                     className={r.status === 'invalid' ? 'refused' : undefined}
                   >
                     <td data-label="Import">
-                      {can ? (
+                      {r.status === 'review' ? (
+                        // Not an ordinary selection: importing it needs the decision below.
+                        <input
+                          type="checkbox"
+                          aria-label={`Import ${r.external_id}`}
+                          checked={selected.has(r.external_id)}
+                          disabled={!confirmed[r.external_id]}
+                          onChange={() => toggle(r.external_id)}
+                        />
+                      ) : can ? (
                         <input
                           type="checkbox"
                           aria-label={`Import ${r.external_id}`}
@@ -404,6 +478,16 @@ export function ImportPage() {
                           {i.field}: {i.message}
                         </div>
                       ))}
+                      {r.status === 'review' && r.duplicate_of && (
+                        <label className="inline small">
+                          <input
+                            type="checkbox"
+                            checked={confirmed[r.external_id] === r.duplicate_of.match}
+                            onChange={(e) => confirmDifferent(r, e.target.checked)}
+                          />{' '}
+                          {`${r.external_id} is a different application: import it anyway`}
+                        </label>
+                      )}
                     </td>
                   </tr>
                 );
