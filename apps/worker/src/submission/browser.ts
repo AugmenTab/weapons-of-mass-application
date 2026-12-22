@@ -1,3 +1,4 @@
+import { assertExternalCapability } from '@wma/shared';
 import { chromium, type Browser } from 'playwright';
 import { DEFAULT_TIMEZONE } from './constants';
 import type { BrowserLike } from './deps';
@@ -20,6 +21,7 @@ export function launchArgs(uid: number | undefined): string[] {
 
 /** Real Chrome (new headless) when installed; Playwright's bundled Chromium otherwise. */
 async function launch(): Promise<Browser> {
+  assertExternalCapability('browser_action');
   const args = launchArgs(process.getuid?.());
   try {
     return await chromium.launch({ channel: 'chrome', headless: true, args });

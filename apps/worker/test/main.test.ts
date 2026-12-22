@@ -11,6 +11,8 @@ function runWorker(vaultKey: string) {
     cwd: root,
     env: {
       PATH: process.env.PATH,
+      // The legacy worker now starts only on an explicit opt-in (phase 00 mode contract).
+      WMA_MODE: 'legacy',
       // Valid LLM configuration, unreachable database: only the vault check can explain an early exit.
       ANTHROPIC_API_KEY: 'sk-test-not-real',
       DATABASE_URL: 'postgres://wma:wma@127.0.0.1:1/none',

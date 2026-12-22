@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { assertExternalCapability } from '@wma/shared';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,6 +50,7 @@ export type CliRunner = (input: CliRunInput) => Promise<CliRunResult>;
 
 export const spawnRunner: CliRunner = (input) =>
   new Promise((resolve, reject) => {
+    assertExternalCapability('cli_exec');
     const child = spawn(input.command, input.args, {
       cwd: input.cwd,
       env: input.env,

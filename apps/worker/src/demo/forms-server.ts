@@ -1,3 +1,4 @@
+import { assertExternalCapability } from '@wma/shared';
 import { createServer, type Server } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
@@ -113,6 +114,7 @@ export async function startFormsServerFromEnv(
 ): Promise<FormsServer | null> {
   const raw = env.DEMO_FORMS_PORT;
   if (!raw) return null;
+  assertExternalCapability('demo_entry');
   const port = Number(raw);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`DEMO_FORMS_PORT must be a port number, got "${raw}"`);

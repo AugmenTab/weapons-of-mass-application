@@ -72,6 +72,14 @@ export interface Db {
   demoTenantCount(): Promise<number>;
   /** The single demo tenant's user, or null unless exactly one tenant is flagged (demo sign-in). */
   demoUser(): Promise<{ tenantId: string; userId: string } | null>;
+  /** Record mode: the installation owner when the secret hash matches, else null. */
+  verifyLocalOwner(secretHash: string): Promise<{ tenantId: string; userId: string } | null>;
+  /** Record mode: the installation owner's identifiers, or null before provisioning. */
+  localOwner(): Promise<{ tenantId: string; userId: string } | null>;
+  /** Record mode: audit one denied capability probe (category and time only). */
+  recordDenial(surface: 'api' | 'worker' | 'startup', category: string): Promise<void>;
+  /** Record mode: denied probes per category since `since` (sanitized aggregate for status). */
+  denialSummary(since?: Date): Promise<Array<{ category: string; count: number }>>;
   close(): Promise<void>;
 }
 
@@ -206,6 +214,34 @@ export function createDb(url: string): Db {
       );
       const row = r.rows[0];
       return row ? { tenantId: row.tenant_id, userId: row.user_id } : null;
+    },
+    async verifyLocalOwner(secretHash) {
+      const r = await pool.query<{ tenant_id: string; user_id: string }>(
+        'select * from wma_local_owner_verify($1)',
+        [secretHash],
+      );
+      const row = r.rows[0];
+      return row ? { tenantId: row.tenant_id, userId: row.user_id } : null;
+    },
+    async localOwner() {
+      const r = await pool.query<{ tenant_id: string; user_id: string }>(
+        'select * from wma_local_owner()',
+      );
+      const row = r.rows[0];
+      return row ? { tenantId: row.tenant_id, userId: row.user_id } : null;
+    },
+    async recordDenial(surface, category) {
+      await pool.query('insert into capability_denials (surface, category) values ($1, $2)', [
+        surface,
+        category,
+      ]);
+    },
+    async denialSummary(since) {
+      const r = await pool.query<{ category: string; n: string }>(
+        'select category, count(*) as n from capability_denials where at >= $1 group by category order by category',
+        [since ?? new Date(0)],
+      );
+      return r.rows.map((x) => ({ category: x.category, count: Number(x.n) }));
     },
     close: () => pool.end(),
   };

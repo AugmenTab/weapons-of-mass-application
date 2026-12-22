@@ -14,6 +14,8 @@
     "db:generate": "pnpm --filter @wma/db db:generate",
     "db:migrate": "pnpm --filter @wma/db db:migrate",
     "db:check": "pnpm --filter @wma/db db:check",
+    "db:test-up": "docker compose -f deploy/test/compose.yaml -p woma-test up -d --wait",
+    "db:test-down": "docker compose -f deploy/test/compose.yaml -p woma-test down",
     "db:test-reset": "scripts/db-test-reset.sh",
     "dev": "concurrently -k -n api,worker,web -c blue,green,magenta \"pnpm -F @wma/api dev\" \"pnpm -F @wma/worker dev\" \"pnpm -F @wma/web dev\"",
     "test:e2e": "pnpm -F @wma/web test:e2e",
@@ -21,7 +23,14 @@
     "gauntlet:mail": "pnpm --filter @wma/db gauntlet:mail",
     "gauntlet:autopilot": "pnpm --filter @wma/db gauntlet:autopilot",
     "gauntlet:score": "pnpm --filter @wma/db gauntlet:score",
-    "score": "pnpm --filter @wma/db score"
+    "score": "pnpm --filter @wma/db score",
+    "personal:up": "pnpm --silent -F @wma/db personal up",
+    "personal:status": "pnpm --silent -F @wma/db personal status",
+    "personal:down": "pnpm --silent -F @wma/db personal down",
+    "personal:backup": "pnpm --silent -F @wma/db personal backup",
+    "personal:restore": "pnpm --silent -F @wma/db personal restore",
+    "personal:rotate-secret": "pnpm --silent -F @wma/db personal rotate-secret",
+    "test:personal": "pnpm --silent -F @wma/db exec tsx src/ops/test-personal.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

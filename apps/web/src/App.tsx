@@ -12,8 +12,11 @@ import { RunViewPage } from './pages/RunViewPage';
 import { SignInPage } from './pages/SignInPage';
 import { SurveyPage } from './pages/SurveyPage';
 import { UsagePage } from './pages/UsagePage';
+import { PersonalApp } from './personal/PersonalApp';
+import { isRecordMode } from './personal/mode';
 
 export function App() {
+  if (isRecordMode()) return <PersonalApp />;
   return (
     <Routes>
       <Route path="/signin" element={<SignInPage />} />

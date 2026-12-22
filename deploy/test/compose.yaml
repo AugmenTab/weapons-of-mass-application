@@ -1,0 +1,23 @@
+# Disposable integration-test Postgres. Project name: woma-test (pnpm db:test-up).
+# Loopback only, data in tmpfs (gone when the container stops), static test-only credentials.
+# The labels are the marker the guarded reset requires before any destructive statement.
+name: woma-test
+services:
+  postgres:
+    image: postgres:16
+    labels:
+      woma.disposable: '1'
+      woma.role: test
+    environment:
+      POSTGRES_USER: wma
+      POSTGRES_PASSWORD: wma
+      POSTGRES_DB: postgres
+    ports:
+      - '127.0.0.1:${WMA_TEST_PG_PORT:-55432}:5432'
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U wma -d postgres']
+      interval: 2s
+      timeout: 3s
+      retries: 30

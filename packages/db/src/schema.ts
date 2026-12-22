@@ -3,6 +3,7 @@ import {
   type AnyPgColumn,
   bigint,
   boolean,
+  check,
   customType,
   date,
   foreignKey,
@@ -48,6 +49,9 @@ export const tenants = pgTable('tenants', {
   createdAt: createdAt(),
 });
 
+/** Identity namespace: Google sign-in, or the one local owner of a personal instance. */
+export const identityKind = pgEnum('identity_kind', ['google', 'local']);
+
 export const users = pgTable(
   'users',
   {
@@ -64,9 +68,18 @@ export const users = pgTable(
     /** IANA zone the digest hour and slot display are interpreted in. */
     timezone: text('timezone').notNull().default('America/Los_Angeles'),
     dailyTarget: integer('daily_target').notNull().default(12),
+    /**
+     * A local owner has an opaque, non-routable identity (`local:<uuid>`, `<uuid>@owner.local.invalid`)
+     * that can never match a Google subject or a real address, and is never shown as contact data.
+     */
+    identityKind: identityKind('identity_kind').notNull().default('google'),
     createdAt: createdAt(),
   },
   (t) => [
+    check(
+      'users_identity_namespace_check',
+      sql`(${t.identityKind} = 'google' and ${t.googleSub} not like 'local:%') or (${t.identityKind} = 'local' and ${t.googleSub} like 'local:%' and ${t.email} like '%@owner.local.invalid')`,
+    ),
     index('users_tenant_idx').on(t.tenantId),
     // Target for composite FKs so a child row cannot reference a user of another tenant.
     unique('users_tenant_id_id_key').on(t.tenantId, t.id),
@@ -917,4 +930,43 @@ export const llmUsage = pgTable(
       foreignColumns: [applications.tenantId, applications.id],
     }).onDelete('set null'),
   ],
+);
+
+/**
+ * Record mode: instance-level audit of denied capability probes. Category and time only, never a
+ * request body, URL, token or user record. Not tenant data, so no tenant column and no RLS; the
+ * application role may insert and read, never change or delete.
+ */
+export const capabilityDenials = pgTable(
+  'capability_denials',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    /** api, worker or startup. */
+    surface: text('surface').notNull(),
+    /** A capability name from @wma/shared runtime.ts. */
+    category: text('category').notNull(),
+  },
+  (t) => [index('capability_denials_at_idx').on(t.at)],
+);
+
+/**
+ * The single owner of a personal instance (singleton row). Written only by the installer with the
+ * owner role; the application role reaches it only through wma_local_owner_verify and
+ * wma_local_owner, which return identifiers, never the secret hash.
+ */
+export const localInstallation = pgTable(
+  'local_installation',
+  {
+    singleton: boolean('singleton').primaryKey().default(true),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    /** sha256 (hex) of the high-entropy owner secret kept in an owner-only file. */
+    secretHash: text('secret_hash').notNull(),
+    createdAt: createdAt(),
+    secretRotatedAt: timestamp('secret_rotated_at', { withTimezone: true }),
+  },
+  (t) => [check('local_installation_singleton_check', sql`${t.singleton}`), userRef(t)],
 );

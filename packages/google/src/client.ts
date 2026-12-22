@@ -1,6 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { google } from 'googleapis';
 import { activity, schema, vault, type TenantHandle } from '@wma/db';
+import { assertExternalCapability } from '@wma/shared';
 import { GOOGLE_SOURCE_KINDS, googleConfig } from './config';
 
 export const REFRESH_TOKEN_REF = 'google';
@@ -25,6 +26,7 @@ export type GoogleAuth = InstanceType<typeof google.auth.OAuth2>;
 
 /** An OAuth2 client authorized from the vaulted refresh token. Access tokens live in memory only. */
 export async function getGoogleAuth(handle: TenantHandle, userId: string): Promise<GoogleAuth> {
+  assertExternalCapability('external_read');
   const r = await vault.get(handle, userId, 'google_refresh_token', REFRESH_TOKEN_REF);
   if (!r.ok) throw new GoogleNotConnectedError();
   const cfg = googleConfig();

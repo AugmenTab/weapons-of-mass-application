@@ -1,3 +1,4 @@
+import { assertExternalCapability } from '@wma/shared';
 import { GOOGLE_SCOPES, googleConfig } from './config';
 
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -46,6 +47,7 @@ export interface TokenResult {
 }
 
 export async function exchangeCode(code: string, codeVerifier: string): Promise<TokenResult> {
+  assertExternalCapability('account_change');
   const cfg = googleConfig();
   const res = await fetch(TOKEN_URL, {
     method: 'POST',
@@ -81,6 +83,7 @@ export interface UserInfo {
 }
 
 export async function fetchUserInfo(accessToken: string): Promise<UserInfo> {
+  assertExternalCapability('account_change');
   const res = await fetch(USERINFO_URL, { headers: { authorization: `Bearer ${accessToken}` } });
   if (!res.ok) throw new OAuthError('userinfo_failed', `userinfo failed with status ${res.status}`);
   const b = (await res.json()) as Record<string, unknown>;

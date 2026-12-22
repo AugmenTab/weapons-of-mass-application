@@ -1,0 +1,124 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { App } from '../src/App';
+import { server } from './server';
+
+const SESSION = {
+  user: { display_name: 'Owner' },
+  mode: 'record',
+  timezone: 'America/Chicago',
+  capabilities: {
+    mode: 'record',
+    stopped: false,
+    allowed: ['local_records'],
+    denied: ['model_call'],
+  },
+};
+const STATUS = {
+  mode: 'record',
+  database: 'ok',
+  storage: 'ok',
+  inactive_services: ['Email (sending and mailbox polling)'],
+  denied_probes_24h: 0,
+};
+
+let meta: HTMLMetaElement;
+beforeEach(() => {
+  meta = document.createElement('meta');
+  meta.name = 'wma-mode';
+  meta.content = 'record';
+  document.head.appendChild(meta);
+});
+afterEach(() => meta.remove());
+
+function renderAt(path: string) {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <App />
+    </MemoryRouter>,
+  );
+}
+
+describe('Record-mode shell (00.3)', () => {
+  it('redirects to the local sign-in, which never offers Google or demo entry', async () => {
+    server.use(
+      http.get('/api/session', () =>
+        HttpResponse.json(
+          { code: 'unauthenticated', message: 'Sign in required' },
+          { status: 401 },
+        ),
+      ),
+    );
+    renderAt('/reports/weekly');
+    expect(await screen.findByLabelText('Owner secret')).toBeInTheDocument();
+    expect(screen.queryByText(/google/i)).toBeNull();
+    expect(screen.queryByText(/demo/i)).toBeNull();
+  });
+
+  it('keeps input and explains a wrong secret, then lands on a usable home', async () => {
+    let signedIn = false;
+    server.use(
+      http.post('/auth/local/signin', async ({ request }) => {
+        const { secret } = (await request.json()) as { secret: string };
+        if (secret !== 'right-secret') {
+          return HttpResponse.json(
+            { code: 'invalid_credentials', message: 'That secret did not match this instance.' },
+            { status: 401 },
+          );
+        }
+        signedIn = true;
+        return HttpResponse.json({ ok: true });
+      }),
+      http.get('/api/session', () =>
+        signedIn
+          ? HttpResponse.json(SESSION)
+          : HttpResponse.json({ code: 'unauthenticated' }, { status: 401 }),
+      ),
+      http.get('/api/local-status', () => HttpResponse.json(STATUS)),
+    );
+    const user = userEvent.setup();
+    renderAt('/signin');
+    const field = await screen.findByLabelText('Owner secret');
+    expect(field).toHaveFocus();
+    await user.type(field, 'wrong{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent('did not match');
+    expect(field).toHaveValue('wrong');
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    await user.clear(field);
+    await user.type(field, 'right-secret');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('heading', { name: 'Record mode' })).toBeInTheDocument();
+    expect(screen.getByText('America/Chicago')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText('OK')).toHaveLength(2));
+    expect(screen.getByText('Email (sending and mailbox polling)')).toBeInTheDocument();
+    // Only screens that exist are linked; no onboarding, profile, run or demo links.
+    const nav = screen.getByRole('navigation', { name: 'Main' });
+    expect(nav.querySelectorAll('a')).toHaveLength(1);
+    for (const link of screen.getAllByRole('link')) {
+      expect(link.textContent).not.toMatch(/profile|survey|connections|runs|inbox|demo|google/i);
+    }
+  });
+
+  it('signs out and returns to sign-in', async () => {
+    let signedIn = true;
+    server.use(
+      http.get('/api/session', () =>
+        signedIn
+          ? HttpResponse.json(SESSION)
+          : HttpResponse.json({ code: 'unauthenticated' }, { status: 401 }),
+      ),
+      http.get('/api/local-status', () => HttpResponse.json(STATUS)),
+      http.post('/auth/signout', () => {
+        signedIn = false;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderAt('/');
+    await user.click(await screen.findByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByLabelText('Owner secret')).toBeInTheDocument();
+  });
+});

@@ -59,7 +59,10 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         where n.nspname = 'public' and c.relkind = 'r'`,
     );
     // companies is the global ATS board cache: no tenant_id, deliberately without RLS.
-    const tenantTables = r.rows.filter((x) => x.relname !== 'companies');
+    // capability_denials is the instance-level Record-mode audit (category and time only, no
+    // tenant data); the application role may only insert and read it (personal-guards test).
+    const nonTenant = new Set(['companies', 'capability_denials']);
+    const tenantTables = r.rows.filter((x) => !nonTenant.has(x.relname));
     const names = tenantTables.map((x) => x.relname).sort();
     expect(names).toEqual(
       [
@@ -75,6 +78,7 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         'interviews',
         'jobs',
         'llm_usage',
+        'local_installation',
         'mail_sync_state',
         'outgoing_messages',
         'pending_jobs',
