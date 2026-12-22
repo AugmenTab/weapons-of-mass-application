@@ -196,7 +196,10 @@ async function failAttempt(
     }
   }
   // unsupported-ats is never retried, so it is never closed by the retry count either.
-  const closing = reason !== 'unsupported-ats' && attempt >= MAX_FAILED_ATTEMPTS;
+  // A required disclosure is a decision, not a failure: the application is rejected at once.
+  const rejected = reason === 'self-identification-required';
+  const closedReason = rejected ? reason : 'submission-failed';
+  const closing = rejected || (reason !== 'unsupported-ats' && attempt >= MAX_FAILED_ATTEMPTS);
   await ctx.handle.transaction(async (h) => {
     const row = await updateApplication(
       h,
@@ -204,7 +207,7 @@ async function failAttempt(
       closing
         ? {
             status: 'closed',
-            closedReason: 'submission-failed',
+            closedReason,
             pendingReason: reason,
             attemptCount: attempt,
           }
@@ -224,13 +227,11 @@ async function failAttempt(
         applicationId: ctx.application.id,
         actor: 'agent',
         action: 'closed',
-        detail: { reason: 'submission-failed', last_reason: reason, attempt },
+        detail: { reason: closedReason, last_reason: reason, attempt },
       });
     }
   });
-  return closing
-    ? { outcome: 'closed', reason: 'submission-failed' }
-    : { outcome: 'pending', reason };
+  return closing ? { outcome: 'closed', reason: closedReason } : { outcome: 'pending', reason };
 }
 
 async function markApplied(

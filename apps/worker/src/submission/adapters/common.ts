@@ -132,8 +132,8 @@ function hasValue(v: FieldValues[string] | undefined, f: FieldDescriptor): boole
 
 /**
  * Required fields the form cannot be completed without but that have no value: the input to the
- * `unmapped-field` outcome. Resume fields are covered by attachResume and self-identification
- * fields are never required of us; a required upload other than the resume can never be mapped.
+ * `unmapped-field` outcome. Resume fields are covered by attachResume and
+ * self-identification fields by their own policy, which stops the application itself; a required upload other than the resume can never be mapped.
  */
 export function findUnmappedRequired(
   fields: FieldDescriptor[],
@@ -561,7 +561,8 @@ export class VendorAdapter implements FormAdapter {
 
   /**
    * Fills what has values, then rescans and compares (design rule 9). A required question whose
-   * value did not stick is an `unmapped-field`, raised before submit.
+   * value did not stick is an `unmapped-field`, raised before submit. A self-identification
+   * question that would disclose something, or requires it, is `self-identification-required`.
    */
   async fill(page: Page, values: FieldValues): Promise<void> {
     const failed = await fillPage(page, values);

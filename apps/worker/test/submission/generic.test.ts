@@ -902,6 +902,41 @@ describe('option collection (review)', () => {
     });
   }, 60_000);
 
+  // The rows stay mounted but ignore the pointer, for a while or for good.
+  const blockRows = (page: Page, ms: number | null) =>
+    page.evaluate(`(() => {
+      const style = document.createElement('style');
+      style.textContent = '[role=option] { pointer-events: none }';
+      document.head.appendChild(style);
+      const ms = ${ms};
+      if (ms !== null) document.getElementById('skill').addEventListener(
+        'click', () => setTimeout(() => style.remove(), ms), { once: true });
+    })()`);
+
+  it('a mounted row that takes 2.3 s to become clickable is still chosen', async () => {
+    await withPage(async (page) => {
+      await open(page, 'async-filter.html');
+      const skill = byLabel(await bare.fields(page), 'Main skill');
+      await blockRows(page, 2_300);
+      await bare.fill(page, { [skill.id]: 'Alpha' });
+      expect(await page.locator('#skill').inputValue()).toBe('Alpha');
+    });
+  }, 60_000);
+
+  it('a row that never becomes clickable times out and is not chosen', async () => {
+    await withPage(async (page) => {
+      await open(page, 'async-filter.html');
+      const skill = byLabel(await bare.fields(page), 'Main skill');
+      await blockRows(page, null);
+      const started = Date.now();
+      await fillPage(page, { [skill.id]: 'Alpha' });
+      // Two attempts (the fill retries once), each with one full click window.
+      expect(Date.now() - started).toBeGreaterThan(9_000);
+      expect(Date.now() - started).toBeLessThan(25_000);
+      expect(await page.locator('#skill').inputValue()).toBe('');
+    });
+  }, 60_000);
+
   it('offers only the options of the active combobox, not a late menu of another', async () => {
     await withPage(async (page) => {
       await open(page, 'scoped-menu.html');

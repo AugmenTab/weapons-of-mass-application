@@ -53,7 +53,7 @@ const GUARDRAILS: string[] = [
   'No application goes out before you approve the master profile.',
   'Tailoring never invents experience. Every resume and every form answer is visible on the card.',
   'The agent sends nothing involving compensation or offer terms.',
-  'Voluntary self-identification is never filled in.',
+  'Self-identification questions are only ever declined or left blank, never answered.',
   'Any connected source can be disconnected, which stops further reads.',
   'The activity log records every action taken on your behalf.',
 ];

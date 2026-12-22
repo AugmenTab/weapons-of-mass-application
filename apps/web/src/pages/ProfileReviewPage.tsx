@@ -11,7 +11,7 @@ import { ApiError, api, errorMessage, formatTime } from '../api';
 import { Loading } from '../components/Loading';
 import { getAt, sameValue, setAt } from '../profilePaths';
 
-type Kind = 'text' | 'area' | 'month' | 'lines' | 'tri' | 'date' | 'list' | 'decline';
+type Kind = 'text' | 'area' | 'month' | 'lines' | 'tri' | 'date' | 'list';
 interface Spec {
   key: string;
   label: string;
@@ -70,11 +70,6 @@ const STANDARD: Spec[] = [
     key: 'previous_interviews',
     label: 'Companies interviewed at before (comma-separated)',
     kind: 'list',
-  },
-  {
-    key: 'self_identification_default',
-    label: 'Voluntary self-identification questions (gender, race, veteran, disability)',
-    kind: 'decline',
   },
 ];
 
@@ -222,17 +217,6 @@ function Field({ doc, base, spec, onChange }: FieldProps) {
         value={(value as string | null) ?? ''}
         onChange={(e) => onChange(path, e.target.value === '' ? null : e.target.value)}
       />
-    );
-  } else if (kind === 'decline') {
-    control = (
-      <select
-        id={id}
-        value={(value as string | null) ?? ''}
-        onChange={(e) => onChange(path, e.target.value === '' ? null : e.target.value)}
-      >
-        <option value="">Leave them blank</option>
-        <option value="decline">Choose the decline option when the form has one</option>
-      </select>
     );
   } else if (kind === 'tri') {
     const v = value === true ? 'yes' : value === false ? 'no' : '';

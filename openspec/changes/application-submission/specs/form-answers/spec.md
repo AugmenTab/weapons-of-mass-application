@@ -36,11 +36,15 @@ Each generated answer SHALL fit within the field's declared maximum length when 
 - **THEN** the generated answer is 500 characters or fewer
 
 ### Requirement: Voluntary self-identification is never filled
-The system SHALL leave every voluntary self-identification field (race, ethnicity, gender, veteran status, disability status) blank or at its "decline to answer" option, regardless of whether a value could be inferred.
+The system SHALL leave every voluntary self-identification field (race, ethnicity, gender, veteran status, disability status) blank or at its "decline to answer" option, regardless of whether a value could be inferred, and SHALL NOT submit an application that requires a disclosure.
 
 #### Scenario: EEO section present
 - **WHEN** the form contains a voluntary self-identification section
-- **THEN** no option in that section is selected except an explicit "I don't wish to answer" choice when the section is required to have a selection
+- **THEN** no option in that section is selected except an explicit "I don't wish to answer" choice when the form offers one
+
+#### Scenario: Required question with no refusal
+- **WHEN** a required self-identification question offers no way to refuse
+- **THEN** the application is closed before submission with reason "self-identification-required"
 
 ### Requirement: Every answer is stored with the application
 The system SHALL store every field value and generated answer submitted on the form, keyed by the question text, on the application record.

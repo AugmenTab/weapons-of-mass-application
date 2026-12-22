@@ -16,7 +16,6 @@ import {
 import { planFill } from '../../src/submission/fill';
 import type { FieldClassification, FieldDescriptor } from '../../src/submission/types';
 import { callsTo, makeCtx, PROFILE, scripted } from '../fixtures/submission';
-import { declineOption } from '../../src/submission/answers';
 
 const field = (over: Partial<FieldDescriptor> & { label: string }): FieldDescriptor => ({
   id: over.id ?? over.label,
@@ -532,7 +531,7 @@ describe('resolveAnswers (rule 7)', () => {
     field({ id: 'vet', label: 'Veteran Status', type: 'select', options: ['Yes', 'No'] }),
   ];
 
-  it('resolves every field, skips self-identification, and makes no model call for it', async () => {
+  it('resolves every field, refuses or skips self-identification, and makes no model call for it', async () => {
     const llm = scripted({
       'answer-form-question/v1': [
         grounded('I want to build payments infrastructure.'),
@@ -545,14 +544,15 @@ describe('resolveAnswers (rule 7)', () => {
       'filled',
       'filled',
       'blank',
-      'skipped',
+      'filled',
       'skipped',
     ]);
     expect(out[4]).toEqual({
       fieldId: 'gender',
       question: 'Gender',
-      status: 'skipped',
-      skipped: 'self-identification',
+      status: 'filled',
+      value: 'Decline to self identify',
+      source: 'profile',
     });
     expect(
       callsTo(llm, 'answer-form-question/v1')
@@ -566,12 +566,13 @@ describe('resolveAnswers (rule 7)', () => {
       'Resume/CV': 'resume.pdf',
       'Why do you want to work here?': 'I want to build payments infrastructure.',
       'Describe your certification number': null,
-      Gender: { skipped: 'self-identification' },
+      Gender: 'Decline to self identify',
       'Veteran Status': { skipped: 'self-identification' },
     });
     expect(toFieldValues(out, form)).toEqual({
       name: 'Mara Quill',
       why: 'I want to build payments infrastructure.',
+      gender: 'Decline to self identify',
     });
   });
 
@@ -1565,60 +1566,98 @@ describe('rule 39: country from location', () => {
   });
 });
 
-describe('self-identification default: decline', () => {
-  const declining = () =>
-    makeCtx(scripted({}), {
-      profile: {
-        ...PROFILE,
-        standard_answers: { ...PROFILE.standard_answers, self_identification_default: 'decline' },
-      },
-    });
-  const gender = field({
-    id: 'gender',
-    label: 'Gender',
-    type: 'select',
-    options: ['Male', 'Female', 'Decline to self identify'],
-    classification: 'self-identification',
-  });
-
-  it('finds the decline option, and nothing when the form offers none', () => {
-    expect(declineOption(['Male', 'Female', 'Decline to self identify'])).toBe(
-      'Decline to self identify',
-    );
-    expect(declineOption(['Yes', 'No', "I don't wish to answer"])).toBe("I don't wish to answer");
-    expect(declineOption(['I prefer not to say'])).toBe('I prefer not to say');
-    expect(declineOption(['Yes', 'No'])).toBeNull();
-    expect(declineOption(['I am a protected veteran', 'I am not a protected veteran'])).toBeNull();
-    expect(declineOption(undefined)).toBeNull();
-  });
-
-  it('chooses the decline option the form itself offers', async () => {
-    const out = await resolveAnswers(declining(), [gender]);
-    expect(out[0]).toMatchObject({
-      status: 'filled',
-      value: 'Decline to self identify',
-      source: 'profile',
-    });
-    expect(toFieldValues(out, [gender])).toEqual({ gender: 'Decline to self identify' });
-    expect(toFormAnswers(out)).toEqual({ Gender: 'Decline to self identify' });
-  });
-
-  it('still skips a question that has no decline option, and never guesses', async () => {
-    const vet = field({
-      id: 'vet',
-      label: 'Veteran Status',
+describe('self-identification is refused or left alone, never answered', () => {
+  const ask = (over: Partial<FieldDescriptor>) => {
+    const f = field({
+      id: 'q',
+      label: 'Gender',
       type: 'select',
-      options: ['Yes', 'No'],
+      required: false,
+      classification: 'self-identification',
+      ...over,
+    });
+    return resolveAnswers(makeCtx(scripted({})), [f]).then((out) => ({ f, out, r: out[0]! }));
+  };
+  const CHOICES = ['Male', 'Female', 'Decline to self identify'];
+
+  it.each([false, true])(
+    "chooses the form's own refusal option (required: %s)",
+    async (required) => {
+      const { f, out, r } = await ask({ options: CHOICES, required });
+      expect(r).toMatchObject({ status: 'filled', value: 'Decline to self identify' });
+      expect(toFieldValues(out, [f])).toEqual({ q: 'Decline to self identify' });
+      expect(planFill([f], out)).toMatchObject({
+        values: { q: 'Decline to self identify' },
+        answers: { Gender: 'Decline to self identify' },
+      });
+    },
+  );
+
+  it('an optional choice without a refusal option stays blank', async () => {
+    const { f, out, r } = await ask({ options: ['Male', 'Female'] });
+    expect(r).toMatchObject({ status: 'skipped', skipped: 'self-identification' });
+    expect(planFill([f], out)).toMatchObject({
+      values: {},
+      answers: { Gender: { skipped: 'self-identification' } },
+    });
+  });
+
+  it.each([
+    ['a choice with no refusal', { options: ['Male', 'Female'] }, 'no-refusal-option'],
+    [
+      'a refusal mixed with a disclosure',
+      { label: 'Pronouns', options: ['he/him', 'she/her, prefer not to share publicly'] },
+      'no-refusal-option',
+    ],
+    ['free text about race', { label: 'Race', type: 'text' as const }, 'disclosure-required'],
+    [
+      'a diversity statement',
+      {
+        label: 'Please share your diversity statement',
+        type: 'textarea' as const,
+        classification: 'free-text' as const,
+      },
+      'disclosure-required',
+    ],
+    [
+      'a neutral label in a section the page knows',
+      { label: 'Please select one', options: ['Group A', 'Group B'] },
+      'no-refusal-option',
+    ],
+  ])('required: %s stops the application', async (_name, over, why) => {
+    const { f, out, r } = await ask({ ...over, required: true });
+    expect(r).toMatchObject({ status: 'disclosure-required', why });
+    expect(firstBlocker(out)).toMatchObject({ reason: 'self-identification-required' });
+    expect(() => planFill([f], out)).toThrow(
+      expect.objectContaining({
+        reason: 'self-identification-required',
+        detail: { field: f.label, why },
+      }),
+    );
+  });
+
+  it('free-text pronouns: blank when optional, exactly the refusal when required', async () => {
+    const pronouns = { label: 'Preferred pronouns', type: 'text' as const };
+    expect((await ask(pronouns)).r.status).toBe('skipped');
+    expect((await ask({ ...pronouns, required: true })).r).toMatchObject({
+      status: 'filled',
+      value: 'Prefer not to say',
+    });
+  });
+
+  it('the plan decides again: a resolver that answers is overruled', () => {
+    const f = field({
+      id: 'q',
+      label: 'Preferred pronouns',
+      type: 'text',
+      required: false,
       classification: 'self-identification',
     });
-    const out = await resolveAnswers(declining(), [vet]);
-    expect(out[0]).toMatchObject({ status: 'skipped', skipped: 'self-identification' });
-    expect(toFieldValues(out, [vet])).toEqual({});
-  });
-
-  it('without the setting the question is skipped even when a decline option exists', async () => {
-    const out = await resolveAnswers(makeCtx(scripted({})), [gender]);
-    expect(out[0]).toMatchObject({ status: 'skipped', skipped: 'self-identification' });
+    const plan = planFill(
+      [f],
+      [{ fieldId: 'q', question: f.label, status: 'filled', value: 'she/her', source: 'profile' }],
+    );
+    expect(plan.values).toEqual({});
   });
 
   it('does not touch an attestation that merely offers "Prefer not to answer"', async () => {
@@ -1639,20 +1678,6 @@ describe('self-identification default: decline', () => {
     ]);
     expect(out[0]!.status).not.toBe('filled');
     expect(out[0]).not.toMatchObject({ value: 'Prefer not to answer' });
-  });
-
-  it('the fill plan enters the decline option and records it', async () => {
-    const out = await resolveAnswers(declining(), [gender]);
-    const plan = planFill([gender], out);
-    expect(plan.values).toEqual({ gender: 'Decline to self identify' });
-    expect(plan.answers).toEqual({ Gender: 'Decline to self identify' });
-  });
-
-  it('the fill plan still skips a self-identification field the resolver skipped', async () => {
-    const out = await resolveAnswers(makeCtx(scripted({})), [gender]);
-    const plan = planFill([gender], out);
-    expect(plan.values).toEqual({});
-    expect(plan.answers).toEqual({ Gender: { skipped: 'self-identification' } });
   });
 });
 

@@ -178,5 +178,5 @@ Selecting a result opens the card and highlights it on the board.
 
 - **Read-only sources:** LinkedIn public profile and job search, GitHub, HN, the three ATS board APIs, levels.fyi.
 - **Writes on the user's behalf:** ATS application forms and ATS account creation, Gmail sends (scheduling and follow-ups only), Calendar events.
-- **Never automated:** booking an interview without the user's confirmed slot, any message involving compensation, voluntary self-identification fields, LinkedIn or Indeed logged-in applying.
+- **Never automated:** booking an interview without the user's confirmed slot, any message involving compensation, any self-identification answer other than a refusal, LinkedIn or Indeed logged-in applying.
 - **Tenant isolation:** every table carries `tenant_id`; vault keys are per tenant; the simulated recruiter is enabled by a tenant flag and never for real tenants.

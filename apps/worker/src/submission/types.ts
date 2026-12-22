@@ -1,6 +1,12 @@
 import type { ApplicationRow, JobRow, TenantHandle, vault } from '@wma/db';
 import type { StructuredLlm } from '@wma/llm';
-import type { AtsId, Judgment, MailDeps, ProfileDocument } from '@wma/shared';
+import type {
+  AtsId,
+  Judgment,
+  MailDeps,
+  ProfileDocument,
+  SelfIdentificationBlock,
+} from '@wma/shared';
 
 /**
  * The page a form adapter drives. A Playwright `Page` satisfies it; adapters declare their own
@@ -144,6 +150,13 @@ export type AnswerResolution =
       reason: 'optional-unanswerable' | 'no-resume-field';
     }
   | { fieldId: string; question: string; status: 'unanswerable' }
+  /** A required question that can only be answered by disclosing: the application stops. */
+  | {
+      fieldId: string;
+      question: string;
+      status: 'disclosure-required';
+      why: SelfIdentificationBlock;
+    }
   | {
       fieldId: string;
       question: string;
