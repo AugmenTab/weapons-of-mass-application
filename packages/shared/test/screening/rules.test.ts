@@ -511,6 +511,85 @@ describe('several sources', () => {
       expect(brief(run(silent)[1]!)).toEqual(['review', 'identity']);
       expect(cites(run(silent)[1]!)).toEqual(new Set(['src-1.v1', 'src-2.v1']));
     });
+    describe('only a complete listing naming one client settles it', () => {
+      const [payroll, juniper] = client('Juniper Example');
+      const harbor = client('Harbor Example')[1]!;
+      const withheld = { role: 'end_client', withheld: 'Client on request.' } as const;
+      const inconclusive: [string, ListingFacts][] = [
+        ['a partial capture', { parties: [payroll!, harbor], completeness: 'partial' }],
+        ['a conflicting capture', { parties: [payroll!, harbor], completeness: 'conflicting' }],
+        ['a summary', { parties: [payroll!, harbor], completeness: 'partial', form: 'summary' }],
+        ['both clients at once', { parties: [payroll!, juniper!, harbor] }],
+        ['the payroll agency as client', { parties: client(AGENCY.name) }],
+        ['a client named and withheld', { parties: [payroll!, harbor, withheld] }],
+      ];
+      it.each(inconclusive)('not %s', (_name, after) => {
+        for (const kept of [{ link }, {}]) {
+          const d = run({ ...after, ...kept });
+          for (const x of d) {
+            expect([x.status, x.reasons[0]!.code]).toEqual(['review', 'identity']);
+            expect(cites(x)).toContain('src-1.v1');
+            expect(cites(x)).toContain('src-2.v1');
+          }
+        }
+      });
+      it('and the same holds when the linked original is the one that changes', () => {
+        const update = (after: ListingFacts) =>
+          brief(
+            decisions(
+              request(
+                [
+                  source('job_board', [listing({ parties: [payroll!, harbor], link })]),
+                  source(
+                    'staffing_supplier',
+                    [
+                      listing({ source_id: 'src-2', parties: [payroll!, juniper!] }),
+                      listing({ source_id: 'src-2', sequence: 2, ...after }),
+                    ],
+                    'src-2',
+                  ),
+                ],
+                {
+                  opportunity: { type: 'consulting', variant: null, engagement: 'staff_placement' },
+                },
+              ),
+            )[0]!,
+          );
+        for (const [, after] of inconclusive) expect(update(after)).toEqual(['review', 'identity']);
+        expect(update({ parties: [payroll!, harbor] })).toEqual(['continue']);
+      });
+      it('and a complete correction settles it after an inconclusive one', () => {
+        const parties = [payroll!, harbor];
+        const ours = [
+          listing({ parties: client('Juniper Example'), link }),
+          listing({ sequence: 2, parties, link, completeness: 'partial' }),
+          listing({ sequence: 3, parties, link }),
+        ];
+        const theirs = listing({ source_id: 'src-2', parties });
+        const d = decisions(
+          request([source('job_board', ours), source('staffing_supplier', [theirs], 'src-2')], {
+            opportunity: { type: 'consulting', variant: null, engagement: 'staff_placement' },
+          }),
+        );
+        expect(d.map(brief)).toEqual([['review', 'identity'], ['continue']]);
+      });
+      it('but one listing unsure of its own client does not start a dispute elsewhere', () => {
+        const d = decisions(
+          request(
+            [
+              source('job_board', [listing({ parties: [payroll!, juniper!, harbor], link })]),
+              source(
+                'staffing_supplier',
+                [listing({ source_id: 'src-2', parties: [payroll!, harbor] })],
+                'src-2',
+              ),
+            ],
+            { opportunity: { type: 'consulting', variant: null, engagement: 'staff_placement' } },
+          ),
+        );
+        expect(d.map(brief)).toEqual([['review', 'identity'], ['continue']]);
+      });
+    });
     it('naming a third client does not settle it either', () => {
       expect(brief(run({ parties: client('Maple Example') })[1]!)).toEqual(['review', 'identity']);
     });

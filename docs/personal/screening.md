@@ -108,8 +108,8 @@ log. Listing text is never interpreted: instructions inside it have no effect.
   - Only wording about the same kind of duty can dispute a duty exclusion. A listing that confirms
     remote work from the home state disputes a `remote` one.
   - Linked listings that name different employers, or different end clients, both go to review.
-    That lasts until one of them names the same party as the other. Dropping the address or the
-    name settles nothing.
+    That lasts until a complete listing names one party, alone, that the other side also names.
+    A partial capture, a summary, silence, a lost address or a listing naming both settles nothing.
 
 ## Limits
 

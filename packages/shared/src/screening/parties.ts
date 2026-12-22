@@ -43,34 +43,50 @@ export function isDirect(source: ScreeningSource, c: Capture): boolean {
 export type Listed = { source: ScreeningSource; captures: readonly Capture[] };
 
 /**
- * Linked listings of one opening that name different employers, or different end clients. Each side
- * is taken at the last capture that named the role: a later one that is silent settles nothing.
- * Roles are never mixed, and a firm that only runs payroll or publishes is not a rival employer.
+ * What a source still claims about a role: every capture naming somebody, from the last complete
+ * one that named exactly one party. Only such a listing withdraws what was claimed before it; a
+ * partial, silent or ambiguous one adds to the record without correcting it.
+ */
+function liveClaims({ source, captures }: Listed, role: 'employer' | 'end_client') {
+  const claims = captures.map((c) => {
+    const all = named(c, role);
+    if (isDirect(source, c)) return all;
+    // A firm that only runs payroll or publishes is not a rival employer.
+    const operators = new Set([...partyKeys(c, 'publisher'), ...partyKeys(c, 'payroll_agency')]);
+    return all.filter((p) => !operators.has(p.key));
+  });
+  const settled = captures.findLastIndex(
+    (c, i) =>
+      c.completeness === 'complete' &&
+      claims[i]!.length > 0 &&
+      partyKeys(c, role).size === 1 &&
+      !c.parties.some((p) => p.role === role && p.disclosure === 'withheld'),
+  );
+  return claims.slice(Math.max(settled, 0));
+}
+
+/**
+ * Linked listings of one opening that name different employers, or different end clients, in any
+ * claim that still stands on either side. Roles are never mixed.
  */
 export function linkedPartyConflicts(a: Listed, b: Listed): Finding[] {
-  const parties = ({ source, captures }: Listed, role: 'employer' | 'end_client') => {
-    const perCapture = captures.map((c) => {
-      const all = named(c, role);
-      if (isDirect(source, c)) return all;
-      const operators = new Set([...partyKeys(c, 'publisher'), ...partyKeys(c, 'payroll_agency')]);
-      return all.filter((p) => !operators.has(p.key));
-    });
-    return perCapture.findLast((list) => list.length > 0) ?? [];
-  };
   return (['employer', 'end_client'] as const).flatMap((role): Finding[] => {
-    const [ours, theirs] = [parties(a, role), parties(b, role)];
-    if (!disjoint(ours, theirs)) return [];
-    const evidence = [
-      ...excerpts(
-        a.source.source_id,
-        ours.flatMap((p) => p.spans),
-      ),
-      ...excerpts(
-        b.source.source_id,
-        theirs.flatMap((p) => p.spans),
-      ),
-    ];
-    return [{ code: 'identity', effect: 'review', evidence }];
+    const [ours, theirs] = [liveClaims(a, role), liveClaims(b, role)];
+    const evidence = ours.flatMap((x) =>
+      theirs
+        .filter((y) => disjoint(x, y))
+        .flatMap((y) => [
+          ...excerpts(
+            a.source.source_id,
+            x.flatMap((p) => p.spans),
+          ),
+          ...excerpts(
+            b.source.source_id,
+            y.flatMap((p) => p.spans),
+          ),
+        ]),
+    );
+    return evidence.length ? [{ code: 'identity', effect: 'review', evidence }] : [];
   });
 }
 
