@@ -14,7 +14,7 @@ import {
   cpSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { spawn } from 'node:child_process';
 import { runMigrations } from '../migrate';
@@ -23,6 +23,7 @@ import { execSync } from './exec';
 import {
   ensureLayout,
   ensurePrivateDir,
+  ensureWritableDir,
   initConfig,
   OpsError,
   psqlOwner,
@@ -37,6 +38,14 @@ import {
   type PersonalConfig,
   type PersonalPaths,
 } from './paths';
+import {
+  acquireBackupLock,
+  drainWriters,
+  lowerMaintenance,
+  publishExclusive,
+  raiseMaintenance,
+  removeQuietly,
+} from './quiesce';
 import { endAllSessions, hashOwnerSecret, newOwnerSecret, rotateOwnerSecret } from './provision';
 
 export const BACKUP_FORMAT = 'woma-backup';
@@ -70,9 +79,18 @@ export function loadKey(
     return { key, created: false };
   }
   if (!opts.create) throw new BackupError('wrong_key', 'the backup key file does not exist');
+  // Created exclusively: when two first runs race (even of different instances sharing the key
+  // file), one key is published and both use it. An existing key is never replaced.
+  ensureWritableDir(dirname(file));
   const key = randomBytes(32);
-  writePrivateFile(file, key.toString('base64') + '\n');
-  return { key, created: true };
+  const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
+  writeFileSync(tmp, key.toString('base64') + '\n', { mode: 0o600, flag: 'wx' });
+  try {
+    if (publishExclusive(tmp, file)) return { key, created: true };
+  } finally {
+    removeQuietly(tmp);
+  }
+  return loadKey(file, { create: false });
 }
 
 export const sha256File = async (file: string): Promise<string> => {
@@ -150,31 +168,12 @@ function composeArgs(paths: PersonalPaths, cfg: PersonalConfig, rest: string[]):
   ];
 }
 
-/**
- * One consistent, encrypted snapshot of everything the instance holds: the database (pg_dump,
- * custom format) and the file store, with per-component checksums and the schema revision. Writes
- * are quiesced with the maintenance flag while the snapshot is taken.
- */
-export async function createBackup(
-  paths: PersonalPaths,
-  cfg: PersonalConfig,
-  opts: { keyFile: string; outDir?: string; now?: Date },
-): Promise<{
-  archive: string;
-  sha256: string;
-  bytes: number;
-  manifest: BackupManifest;
-  keyCreated: boolean;
-}> {
-  const { key, created } = loadKey(opts.keyFile, { create: true });
-  const outDir = opts.outDir ? resolveAbsolute(opts.outDir) : paths.backupsDir;
-  ensurePrivateDir(outDir);
-  const staging = mkdtempSync(join(outDir, '.staging-'));
-  const now = opts.now ?? new Date();
-  writePrivateFile(paths.maintenanceFile, now.toISOString());
-  try {
-    await new Promise((r) => setTimeout(r, 300)); // let in-flight writes finish
-    const dump = join(staging, 'db.dump');
+/** The database part of a snapshot, written into `dir`; returns the applied migrations. */
+export type SnapshotDatabase = (dir: string) => Promise<{ migrations: number }>;
+
+function pgDumpSnapshot(paths: PersonalPaths, cfg: PersonalConfig): SnapshotDatabase {
+  return async (dir) => {
+    const dump = join(dir, 'db.dump');
     const r = await runToFile(
       composeArgs(paths, cfg, [
         'exec',
@@ -193,41 +192,102 @@ export async function createBackup(
       throw new OpsError(`pg_dump failed: ${r.stderr.trim()}`);
     }
     const [count] = psqlOwner(paths, cfg, 'select count(*) from drizzle.__drizzle_migrations');
-    const migrations = Number(count);
-    const tags = journalTags();
-    if (existsSync(paths.filesDir))
-      cpSync(paths.filesDir, join(staging, 'files'), { recursive: true, verbatimSymlinks: true });
-    const components: ManifestEntry[] = [];
-    for (const f of walkFiles(staging)) {
-      components.push({
-        path: relative(staging, f).split(sep).join('/'),
-        sha256: await sha256File(f),
-        bytes: statSync(f).size,
-      });
+    return { migrations: Number(count) };
+  };
+}
+
+export interface BackupOptions {
+  keyFile: string;
+  /** Destination folder. An existing one keeps its own mode; a missing one is created 0700. */
+  outDir?: string;
+  now?: Date;
+  /** How long to wait for another backup of the same instance (default 30 min). */
+  lockWaitMs?: number;
+  /** How long to wait for changes in progress to be saved (default 60 s). */
+  drainTimeoutMs?: number;
+  /** Replaces pg_dump (tests). */
+  snapshotDatabase?: SnapshotDatabase;
+}
+
+/**
+ * One consistent, encrypted snapshot of everything the instance holds: the database (pg_dump,
+ * custom format) and the file store, with per-component checksums and the schema revision.
+ *
+ * One backup of an instance runs at a time (an exclusive lock, taken before the key is read or
+ * created). Holding it, the run raises the maintenance flag, waits for the API's changes in
+ * progress to finish, takes the snapshot, and lowers only its own flag. Everything in plain text
+ * stays in a private staging folder; the archive is published under a name no other file has.
+ */
+export async function createBackup(
+  paths: PersonalPaths,
+  cfg: PersonalConfig,
+  opts: BackupOptions,
+): Promise<{
+  archive: string;
+  sha256: string;
+  bytes: number;
+  manifest: BackupManifest;
+  keyCreated: boolean;
+}> {
+  const outDir = opts.outDir ? resolveAbsolute(opts.outDir) : paths.backupsDir;
+  if (opts.outDir) ensureWritableDir(outDir);
+  else ensurePrivateDir(outDir); // the instance's own backups folder
+  ensurePrivateDir(paths.runDir);
+  const lock = await acquireBackupLock(paths.backupLockFile, { waitMs: opts.lockWaitMs });
+  let staging: string | null = null;
+  try {
+    const { key, created } = loadKey(opts.keyFile, { create: true });
+    staging = mkdtempSync(join(outDir, '.staging-')); // 0700, whatever the folder's mode
+    const content = join(staging, 'content');
+    mkdirSync(content, { mode: 0o700 });
+    const now = opts.now ?? new Date();
+    raiseMaintenance(paths.maintenanceFile, lock.token);
+    let manifest: BackupManifest;
+    try {
+      await drainWriters(paths.inflightFile, { timeoutMs: opts.drainTimeoutMs });
+      const { migrations } = await (opts.snapshotDatabase ?? pgDumpSnapshot(paths, cfg))(content);
+      if (existsSync(paths.filesDir))
+        cpSync(paths.filesDir, join(content, 'files'), { recursive: true, verbatimSymlinks: true });
+      const tags = journalTags();
+      const components: ManifestEntry[] = [];
+      for (const f of walkFiles(content)) {
+        components.push({
+          path: relative(content, f).split(sep).join('/'),
+          sha256: await sha256File(f),
+          bytes: statSync(f).size,
+        });
+      }
+      manifest = {
+        format: BACKUP_FORMAT,
+        version: BACKUP_VERSION,
+        created_at: now.toISOString(),
+        schema: { migrations, latest_tag: tags[migrations - 1] ?? null },
+        components,
+      };
+    } finally {
+      // The snapshot is complete (or abandoned): writes may resume while it is packed.
+      lowerMaintenance(paths.maintenanceFile, lock.token);
     }
-    const manifest: BackupManifest = {
-      format: BACKUP_FORMAT,
-      version: BACKUP_VERSION,
-      created_at: now.toISOString(),
-      schema: { migrations, latest_tag: tags[migrations - 1] ?? null },
-      components,
-    };
-    writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2), {
+    writeFileSync(join(content, 'manifest.json'), JSON.stringify(manifest, null, 2), {
       mode: 0o600,
     });
-    const tar = join(outDir, `.${randomBytes(6).toString('hex')}.tar`);
-    const t = execSync('tar', ['-C', staging, '-cf', tar, '.']);
+    // The plain-text tar and the archive are made inside the private staging folder.
+    const tar = join(staging, 'archive.tar');
+    const t = execSync('tar', ['-C', content, '-cf', tar, '.']);
     if (t.code !== 0) throw new OpsError(`tar failed: ${t.stderr.trim()}`);
+    const sealed = join(staging, 'archive.wbk');
+    await encryptArchive(tar, sealed, key);
+    rmSync(tar, { force: true });
     const stamp = now
       .toISOString()
       .replace(/[-:]/g, '')
       .replace(/\.\d+Z$/, 'Z');
-    const archive = join(outDir, `woma-backup-${stamp}.wbk`);
-    try {
-      await encryptArchive(tar, archive, key);
-    } finally {
-      rmSync(tar, { force: true });
+    let archive: string | null = null;
+    for (let n = 1; n <= 1000 && !archive; n++) {
+      const name = join(outDir, `woma-backup-${stamp}${n === 1 ? '' : `-${n}`}.wbk`);
+      if (publishExclusive(sealed, name)) archive = name;
     }
+    if (!archive) throw new OpsError('could not find an unused archive name');
     return {
       archive,
       sha256: await sha256File(archive),
@@ -236,8 +296,8 @@ export async function createBackup(
       keyCreated: created,
     };
   } finally {
-    rmSync(paths.maintenanceFile, { force: true });
-    rmSync(staging, { recursive: true, force: true });
+    if (staging) rmSync(staging, { recursive: true, force: true });
+    lock.release();
   }
 }
 

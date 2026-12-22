@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
+  accessSync,
   chmodSync,
+  constants,
   closeSync,
   existsSync,
   mkdirSync,
@@ -39,17 +41,40 @@ export class OpsError extends Error {
   }
 }
 
-/** Owner-only directory (0700), created if missing; an existing one is tightened. */
+/**
+ * Owner-only directory (0700), created if missing; an existing one is tightened. Only for the
+ * instance's own directories, never for a directory the user names (see ensureWritableDir).
+ */
 export function ensurePrivateDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
 }
 
-/** Atomic owner-only (0600) write. */
+/**
+ * A directory the user names (a backup destination, the key file's folder): created owner-only
+ * if missing; an existing one is used as it is and never has its mode changed. One that is not a
+ * writable directory is refused, with nothing changed. What is written inside is owner-only.
+ */
+export function ensureWritableDir(dir: string): void {
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return;
+  }
+  if (!statSync(dir).isDirectory()) {
+    throw new OpsError(`${displayPath(dir)} is not a directory; nothing was changed`);
+  }
+  try {
+    accessSync(dir, constants.W_OK | constants.X_OK);
+  } catch {
+    throw new OpsError(`${displayPath(dir)} is not writable by you; nothing was changed`);
+  }
+}
+
+/** Atomic owner-only (0600) write. The folder's own mode is left as it is. */
 export function writePrivateFile(file: string, content: string | Buffer): void {
-  ensurePrivateDir(dirname(file));
+  ensureWritableDir(dirname(file));
   const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
-  writeFileSync(tmp, content, { mode: 0o600 });
+  writeFileSync(tmp, content, { mode: 0o600, flag: 'wx' });
   renameSync(tmp, file);
   chmodSync(file, 0o600);
 }
