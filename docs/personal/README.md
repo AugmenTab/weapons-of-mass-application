@@ -35,7 +35,7 @@ Repeated `personal:up` runs reuse the settings, data and secret. Nothing is rese
 | `pnpm personal:up` | Start, or confirm running: preflight, settings, Postgres, migrations, owner, API. |
 | `pnpm personal:status` | Mode, API readiness, database readiness and binding, storage permissions, stop and backup flags, and effective listeners (warns on any non-loopback address). Exits 0 only when healthy. |
 | `pnpm personal:down` | Stops this instance's API (only the process recorded for this storage root), then its Postgres. Data is kept, and the volume is never removed. |
-| `pnpm personal:backup [--out DIR]` | Pauses new writes and waits for changes in progress to be saved, then takes a consistent snapshot of the database and the file store. Encrypts it with your backup key and writes `woma-backup-<UTC>.wbk` (with `-2`, `-3`… if that name exists; nothing is ever overwritten), with per-file SHA-256 and the schema revision inside. One backup of an instance runs at a time; a second one waits for the first. An existing `--out` folder keeps its own permissions (the archive itself is 0600); a missing one is created 0700. |
+| `pnpm personal:backup [--out DIR]` | Pauses new writes and waits for changes in progress to be saved, then takes a consistent snapshot of the database and the file store. Encrypts it with your backup key and writes `woma-backup-<UTC>.wbk` (with `-2`, `-3`… if that name exists; nothing is ever overwritten), with per-file SHA-256 and the schema revision inside. One backup of an instance runs at a time; a second one waits for the first. The lock is held in the instance's database, so an interrupted backup leaves nothing to clean up. An existing `--out` folder keeps its own permissions (the archive itself is 0600); a missing one is created 0700. |
 | `pnpm personal:backup --verify ARCHIVE` | Decrypts and checks an archive without restoring it. |
 | `pnpm personal:restore ARCHIVE --target NEW_DIR` | Verifies the archive, then restores it into a new, separate instance: new storage root, compose project, volume, ports, credentials and owner secret. Refuses the current instance or any non-empty directory. Live sessions are not carried over. |
 | `pnpm personal:rotate-secret` | Issues a new owner secret and ends every session. Use it after losing the secret file, or as routine rotation. |
@@ -50,7 +50,7 @@ Paths are relative to your home directory. `WMA_HOME` overrides the storage root
 | `~/.local/share/woma/config/personal.env` | Generated settings and database passwords | 0600 |
 | `~/.local/share/woma/config/owner-secret` | Owner sign-in secret | 0600 |
 | `~/.local/share/woma/files/` | Evidence and report files | 0700 |
-| `~/.local/share/woma/run/` | API pid and log, backup flag and lock, count of changes in progress | 0700 |
+| `~/.local/share/woma/run/` | API pid and log, backup flag, count of changes in progress | 0700 |
 | `~/.local/share/woma/backups/` | Encrypted backups | 0700 |
 | `~/.config/woma/backup.key` | Backup key (`WMA_BACKUP_KEY_FILE` overrides); its folder keeps its own permissions | 0600 |
 | Docker volume `<project>_pgdata` | The database | – |

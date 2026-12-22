@@ -205,6 +205,8 @@ export interface BackupOptions {
   lockWaitMs?: number;
   /** How long to wait for changes in progress to be saved (default 60 s). */
   drainTimeoutMs?: number;
+  /** Where the backup lock is held (default: the instance's database, as its owner). */
+  lockDatabaseUrl?: string;
   /** Replaces pg_dump (tests). */
   snapshotDatabase?: SnapshotDatabase;
 }
@@ -213,8 +215,8 @@ export interface BackupOptions {
  * One consistent, encrypted snapshot of everything the instance holds: the database (pg_dump,
  * custom format) and the file store, with per-component checksums and the schema revision.
  *
- * One backup of an instance runs at a time (an exclusive lock, taken before the key is read or
- * created). Holding it, the run raises the maintenance flag, waits for the API's changes in
+ * One backup of an instance runs at a time (a database session lock, taken before the key is
+ * read or created and released by the database if this process dies). Holding it, the run raises the maintenance flag, waits for the API's changes in
  * progress to finish, takes the snapshot, and lowers only its own flag. Everything in plain text
  * stays in a private staging folder; the archive is published under a name no other file has.
  */
@@ -233,7 +235,9 @@ export async function createBackup(
   if (opts.outDir) ensureWritableDir(outDir);
   else ensurePrivateDir(outDir); // the instance's own backups folder
   ensurePrivateDir(paths.runDir);
-  const lock = await acquireBackupLock(paths.backupLockFile, { waitMs: opts.lockWaitMs });
+  const lock = await acquireBackupLock(opts.lockDatabaseUrl ?? ownerUrl(cfg), {
+    waitMs: opts.lockWaitMs,
+  });
   let staging: string | null = null;
   try {
     const { key, created } = loadKey(opts.keyFile, { create: true });
@@ -275,6 +279,11 @@ export async function createBackup(
     const tar = join(staging, 'archive.tar');
     const t = execSync('tar', ['-C', content, '-cf', tar, '.']);
     if (t.code !== 0) throw new OpsError(`tar failed: ${t.stderr.trim()}`);
+    if (!lock.held()) {
+      throw new OpsError(
+        'the connection holding the backup lock was lost; the backup was abandoned',
+      );
+    }
     const sealed = join(staging, 'archive.wbk');
     await encryptArchive(tar, sealed, key);
     rmSync(tar, { force: true });
@@ -297,7 +306,7 @@ export async function createBackup(
     };
   } finally {
     if (staging) rmSync(staging, { recursive: true, force: true });
-    lock.release();
+    await lock.release();
   }
 }
 

@@ -1,12 +1,13 @@
 /**
- * Coordination between a backup and the running API, through files in the instance's run
- * directory (no network, no extra service):
+ * Coordination between a backup and the running API:
  *
- * - backup.lock: one backup of an instance at a time. Created exclusively; a lock whose process
- *   is gone is taken over. Only the run holding it raises and lowers the maintenance flag.
- * - maintenance: while present the API admits no new state-changing request. It holds the owning
- *   run's token, so a run only ever removes its own flag.
- * - inflight: the API's count of state-changing requests in progress, with its pid. A backup
+ * - The backup lock: one backup of an instance at a time. It is a Postgres session advisory lock
+ *   in the instance's own database, held on one connection for the backup's whole lifetime. The
+ *   database releases it when that connection ends, however the backup ends (finished, failed,
+ *   killed), so there is never a stale lock to recover and no takeover to race.
+ * - run/maintenance: while present the API admits no new state-changing request. It holds the
+ *   owning run's token, so a run only ever removes its own flag.
+ * - run/inflight: the API's count of state-changing requests in progress, with its pid. A backup
  *   raises the flag, then waits for this count to reach zero before taking its snapshot.
  *
  * Admission and the drain cannot miss each other: the API publishes its count before it checks
@@ -14,6 +15,7 @@
  * runs second sees the other.
  */
 import { randomBytes } from 'node:crypto';
+import pg from 'pg';
 import {
   copyFileSync,
   constants,
@@ -22,7 +24,6 @@ import {
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -85,84 +86,69 @@ export function publishExclusive(src: string, dst: string): boolean {
   }
 }
 
-interface LockBody {
-  pid: number;
-  token: string;
-  at: string;
-}
-
 export interface BackupLock {
+  /** Identifies this run's maintenance flag. */
   token: string;
-  release(): void;
+  /** False once the lock's connection was lost (the database may then admit another backup). */
+  held(): boolean;
+  release(): Promise<void>;
 }
 
-/** A lock file nobody finished writing is stale once it is this old. */
-const UNREADABLE_LOCK_MS = 10_000;
+/** The advisory lock key for "a backup of this instance" ('WOMABKUP'); one per database. */
+export const BACKUP_LOCK_KEY = '6291332147140318544';
 
 /**
- * Takes the instance's backup lock, waiting up to `waitMs` for another run to finish. A lock
- * left by a process that no longer exists is taken over.
+ * Takes the instance's backup lock, waiting up to `waitMs` for another run to finish. The lock
+ * lives in the database session: if this process dies, the database releases it.
  */
 export async function acquireBackupLock(
-  file: string,
+  databaseUrl: string,
   opts: { waitMs?: number; pollMs?: number } = {},
 ): Promise<BackupLock> {
   const waitMs = opts.waitMs ?? 30 * 60_000;
   const pollMs = opts.pollMs ?? 200;
-  const token = randomBytes(16).toString('hex');
-  const body = JSON.stringify({ pid: process.pid, token, at: new Date().toISOString() });
+  const client = new pg.Client({ connectionString: databaseUrl, application_name: 'woma-backup' });
+  let lost = false;
+  client.on('error', () => {
+    lost = true;
+  });
+  client.on('end', () => {
+    lost = true;
+  });
+  await client.connect();
   const started = Date.now();
-  for (;;) {
-    try {
-      writeFileSync(file, body, { mode: 0o600, flag: 'wx' });
-      return {
-        token,
-        release: () => {
-          if (readJson<LockBody>(file)?.token === token) rmSync(file, { force: true });
-        },
-      };
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-    }
-    let raw: string | null = null;
-    try {
-      raw = readFileSync(file, 'utf8');
-    } catch {
-      continue; // released between our attempt and the read: try again at once
-    }
-    const holder = readJson<LockBody>(file);
-    const stale = holder
-      ? !processAlive(holder.pid)
-      : Date.now() - safeMtime(file) > UNREADABLE_LOCK_MS;
-    // Remove a stale lock only if it is still the one we judged (another waiter may have
-    // replaced it meanwhile).
-    if (stale && safeRead(file) === raw) {
-      rmSync(file, { force: true });
-      continue;
-    }
-    if (Date.now() - started >= waitMs) {
-      throw new QuiesceError(
-        `another backup of this instance is running${holder ? ` (process ${holder.pid})` : ''}; try again when it has finished`,
+  try {
+    for (;;) {
+      const r = await client.query<{ ok: boolean }>(
+        'select pg_try_advisory_lock($1::bigint) as ok',
+        [BACKUP_LOCK_KEY],
       );
+      if (r.rows[0]?.ok) break;
+      if (Date.now() - started >= waitMs) {
+        throw new QuiesceError(
+          'another backup of this instance is running; try again when it has finished',
+        );
+      }
+      await sleep(pollMs);
     }
-    await sleep(pollMs);
+  } catch (e) {
+    await client.end().catch(() => undefined);
+    throw e;
   }
-}
-
-function safeMtime(file: string): number {
-  try {
-    return statSync(file).mtimeMs;
-  } catch {
-    return Date.now();
-  }
-}
-
-function safeRead(file: string): string | null {
-  try {
-    return readFileSync(file, 'utf8');
-  } catch {
-    return null;
-  }
+  let released = false;
+  return {
+    token: randomBytes(16).toString('hex'),
+    held: () => !lost && !released,
+    release: async () => {
+      if (released) return;
+      released = true;
+      // Ending the session releases the lock even if the unlock itself fails.
+      await client
+        .query('select pg_advisory_unlock($1::bigint)', [BACKUP_LOCK_KEY])
+        .catch(() => undefined);
+      await client.end().catch(() => undefined);
+    },
+  };
 }
 
 /** Raises the maintenance flag for the run holding `token`. */
