@@ -22,6 +22,7 @@ describe('isRefusal: the whole text is an explicit refusal', () => {
     'Prefer not to disclose my gender identity',
     "I'd rather not say",
     'Decline to state',
+    'Prefer not to disclose my sex assigned at birth',
   ])('%s', (t) => expect(isRefusal(t)).toBe(true));
 
   it.each([
@@ -50,6 +51,11 @@ describe('isRefusal: the whole text is an explicit refusal', () => {
 describe('isSelfIdentificationLabel', () => {
   it.each([
     'Preferred pronouns',
+    'Sex',
+    'Sex assigned at birth',
+    'Are you male or female?',
+    'National origin',
+    'Protected veterans',
     'Race/Ethnicity',
     'Are you a member of the military?',
     'What is your religion?',
@@ -59,6 +65,8 @@ describe('isSelfIdentificationLabel', () => {
     'How has your identity shaped your work?',
   ])('%s', (l) => expect(isSelfIdentificationLabel(l)).toBe(true));
   it.each([
+    'Are you a registered sex offender?',
+    'Experience with sex trafficking prevention',
     'How do you debug race conditions?',
     'Experience with military systems',
     'Do you need a religious accommodation?',

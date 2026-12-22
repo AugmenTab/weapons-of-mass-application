@@ -21,7 +21,7 @@ const normalize = (s: string) =>
     .trim();
 
 const DEMOGRAPHIC =
-  /\b(gender|race(?! conditions?\b)|ethnic\w*|hispanic|latin[oa]|latinx|veteran|military(?! (?:systems?|hardware|software|programs?|projects?|customers?|clients?|contracts?|aircraft|grade|standards?|applications?|equipment|technolog\w*))|disabilit\w*|sexual orientation|transgender|lgbtq?\w*|self[- ]identif\w*|equal employment|eeo\w*|protected class|pronouns?)\b/;
+  /\b(genders?|sex(?![- ]?(?:offen\w*|crimes?|traffick\w*|education|discrimination)\b)|sexuality|male or female|female or male|race(?! conditions?\b)|racial\w*|ethnic\w*|national origin|ancestry|hispanic|latin[oaxe]s?|veterans?|military(?! (?:systems?|hardware|software|programs?|projects?|customers?|clients?|contracts?|aircraft|grade|standards?|applications?|equipment|technolog\w*))|disabilit\w*|sexual orientation|transgender|non-?binary|lgbtq?\w*|marital status|self[- ]identif\w*|equal employment|eeo\w*|protected class|pronouns?)\b/;
 // Substantive personal identity or ideological disclosures. Asking for a religious accommodation
 // is a request, not a disclosure of belief.
 const SUBSTANTIVE =
@@ -38,7 +38,7 @@ export const isPronounsLabel = (label: string): boolean => /\bpronouns?\b/i.test
 // The whole text must be a refusal. Anything before, after or beside it ("she/her, prefer not to
 // share publicly", "I do not wish to identify as a protected veteran") can carry an answer.
 const WHAT =
-  '(?:my |your )?(?:gender(?: identity)?|sex|race(?:(?:/| or | and |, )ethnicity)?|ethnicity|pronouns|sexual orientation|(?:veteran|disability|military|protected veteran) status)';
+  '(?:my |your )?(?:gender(?: identity)?|sex(?: assigned at birth)?|race(?:(?:/| or | and |, )ethnicity)?|ethnicity|pronouns|sexual orientation|(?:veteran|disability|military|protected veteran) status)';
 const REFUSAL = new RegExp(
   "^(?:i(?:'d| would)? )?" +
     "(?:(?:prefer|choose|opt|elect) not(?: to)?|rather not|(?:do not|don't) (?:wish|want|care) to|decline(?: to)?)" +

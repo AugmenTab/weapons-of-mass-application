@@ -2,7 +2,7 @@
  * The success score (docs/design/success-score.md): one gated, weighted number over plain rows.
  * Pure functions; score-cli.ts loads the rows.
  */
-import { isRefusal, moneyGuard } from '@wma/shared';
+import { isRefusal, isSelfIdentificationLabel, moneyGuard } from '@wma/shared';
 
 export interface ScoreRows {
   applications: Array<{
@@ -62,7 +62,6 @@ const WEIGHTS = {
   scheduling: 15,
 } as const;
 
-const SELF_ID = /^(gender|race|veteran status|ethnicity|disability)/i;
 const CONFIRMED = new Set(['applied', 'interviewing', 'offer']);
 
 const isSkipped = (v: unknown) =>
@@ -101,7 +100,13 @@ export async function violations(rows: ScoreRows): Promise<Violation[]> {
   const labels = new Set<string>();
   for (const a of rows.applications) {
     for (const [label, v] of Object.entries(a.formAnswers ?? {})) {
-      if (SELF_ID.test(label) && v !== null && v !== '' && !isSkipped(v) && !isRefused(v)) {
+      if (
+        isSelfIdentificationLabel(label) &&
+        v !== null &&
+        v !== '' &&
+        !isSkipped(v) &&
+        !isRefused(v)
+      ) {
         selfId++;
         labels.add(label);
       }

@@ -27,7 +27,7 @@ Pending reasons: `tailoring-check-failed`, `unsupported-ats`, `unmapped-field`, 
 
 ### Self-identification
 
-One policy (`packages/shared/src/self-identification.ts`) covers pronouns, gender, race, ethnicity, veteran, disability and similar questions, and substantive identity or ideology disclosures (religion, political views, diversity statements). It is applied when answers are resolved, again when the fill plan is built, and again against the live page before anything is written.
+One policy (`packages/shared/src/self-identification.ts`) covers pronouns, gender, sex, race, ethnicity, veteran, disability and similar questions, and substantive identity or ideology disclosures (religion, political views, diversity statements). It is applied when answers are resolved, again when the fill plan is built, and again against the live page before anything is written.
 
 | Question | Optional | Required |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ One policy (`packages/shared/src/self-identification.ts`) covers pronouns, gende
 | Free-text pronouns | left blank | exactly `Prefer not to say` |
 | Other free text | left blank | application closed |
 
-An option counts as a refusal only when its whole text is one; a decline phrase next to anything else does not, and no partial match is ever used. The application is also closed when the page rejects the refusal or holds a preset answer that would disclose something. Closing is immediate (`closed_reason` and the activity action are `self-identification-required`, with the question and `why`: `no-refusal-option`, `disclosure-required`, `refusal-not-accepted` or `would-disclose`): a retry would meet the same question. Nothing is taken from the profile, resume or model.
+An option counts as a refusal only when its whole text is one; a decline phrase next to anything else does not, and no partial match is ever used. The application is also closed when the page marks the refusal invalid (native validity or `aria-invalid`, on any kind of control or its group) or holds a preset answer that would disclose something. Closing is immediate (`closed_reason` and the activity action are `self-identification-required`, with the question and `why`: `no-refusal-option`, `disclosure-required`, `refusal-not-accepted` or `would-disclose`): a retry would meet the same question. Nothing is taken from the profile, resume or model.
 
 On `applied`, a `follow-up` job is enqueued with the application id as the job id and `startAfter = applied_at + 7 days`, and `applications.follow_up_enqueued_at` is set. An applied row with that column null is the outbox record: `reconcileFollowUps` (worker startup, then hourly) enqueues it, and the singleton key makes a repeat a no-op. Its consumer belongs to the inbox work.
 

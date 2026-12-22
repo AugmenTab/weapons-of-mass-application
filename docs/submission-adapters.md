@@ -58,7 +58,7 @@ options are left out) and `unknown-control` for a control kind the layer does no
 Evaluated in this order:
 
 1. `self-identification` when the context matches EEO, EEOC, self-identif\*, voluntary,
-   demographic or diversity, or the label names gender, race, ethnicity, Hispanic/Latino, veteran,
+   demographic or diversity, or the label names gender, sex, race, ethnicity, Hispanic/Latino, veteran,
    disability, pronouns, sexual orientation, transgender, LGBTQ, religion, political views or a
    diversity statement. Only a refusal is ever written to these, whatever value is supplied (see
    "Self-identification" in submission.md).

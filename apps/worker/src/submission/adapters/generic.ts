@@ -1007,45 +1007,67 @@ function selfIdState(q: Question, intent?: Intent): 'blank' | 'refused' | 'discl
   return 'discloses';
 }
 
-/** True when the page itself marks the written refusal invalid (a pattern, a length, aria-invalid). */
+/**
+ * True when the page marks a given refusal invalid, natively or with `aria-invalid`: on the control,
+ * on another member of its group, on a wrapper that holds only this question, or on a backing input
+ * in that wrapper. A checkbox left unticked beside the refusal may be natively "required"; that is
+ * not a rejection.
+ */
 async function refusalRejected(page: Page, q: Question): Promise<boolean> {
-  if (q.maxLength !== null && q.maxLength < REFUSAL_TEXT.length) return true;
-  await onControl(page, q.members[0]!.ref, '(e) => { e.blur(); return true; }', true);
-  await sleep(REFUSAL_CHECK_MS);
-  return onControl<boolean>(
-    page,
-    q.members[0]!.ref,
-    "(e) => (e.validity ? !e.validity.valid : false) || e.getAttribute('aria-invalid') === 'true'",
-    true,
-  );
+  const text = q.kind === 'text' || q.kind === 'textarea';
+  if (text && q.maxLength !== null && q.maxLength < REFUSAL_TEXT.length) return true;
+  return (await page.evaluate(`((refs) => {
+    const own = refs.map((n) => document.querySelector('[data-wma-c="' + n + '"]'));
+    if (own.some((e) => !e)) return true;
+    const aria = (e) => e.getAttribute('aria-invalid') === 'true';
+    const native = (e) => {
+      if (!e.validity || e.validity.valid) return false;
+      return e.validity.customError || e.type !== 'checkbox' || e.checked;
+    };
+    if (own.some((e) => aria(e) || native(e))) return true;
+    let box = null;
+    for (let a = own[0].parentElement; a && a !== document.body && a.tagName !== 'FORM'; a = a.parentElement) {
+      if (a.hasAttribute('data-wma-root')) break;
+      const inside = [...a.querySelectorAll('[data-wma-c]')];
+      if (inside.some((e) => !own.includes(e)) || a.querySelector('[data-wma-nav]')) break;
+      if (aria(a)) return true;
+      if (own.every((e) => a.contains(e))) box = a;
+    }
+    return !!box && [...box.querySelectorAll('input,select,textarea')].some((e) => aria(e) || native(e));
+  })(${JSON.stringify(refsOf(q))})`)) as boolean;
 }
 
 /**
  * Stops the application, before submit, when a self-identification question would disclose
- * something or is required and holds no accepted refusal.
+ * something or is required and holds no accepted refusal. Returns the scan it judged: validators
+ * run on blur or a moment after a change, so given refusals are read again once the page settles.
  */
 async function assertNothingDisclosed(
   page: Page,
   scan: PageScan,
   intents: Map<string, Intent>,
-): Promise<void> {
-  for (const q of scan.questions) {
-    if (q.kind === 'file' || !isSelfId(q)) continue;
-    const intent = intents.get(q.id);
+): Promise<PageScan> {
+  const selfId = (s: PageScan) => s.questions.filter((q) => q.kind !== 'file' && isSelfId(q));
+  const intentFor = (q: Question): Intent | undefined => intents.get(q.id);
+  let judged = scan;
+  if (selfId(scan).some((q) => selfIdState(q, intentFor(q)) === 'refused')) {
+    await page.evaluate('document.activeElement && document.activeElement.blur()');
+    await sleep(REFUSAL_CHECK_MS);
+    judged = await scanPage(page);
+  }
+  for (const q of selfId(judged)) {
+    const intent = intentFor(q);
     const state = selfIdState(q, intent);
     let why: SelfIdentificationBlock | null = null;
     if (state === 'discloses') why = 'would-disclose';
     else if (state === 'blank' && q.required) {
       why = intent ? 'refusal-not-accepted' : 'disclosure-required';
-    } else if (
-      state === 'refused' &&
-      (q.kind === 'text' || q.kind === 'textarea') &&
-      (await refusalRejected(page, q))
-    ) {
+    } else if (state === 'refused' && (await refusalRejected(page, q))) {
       why = 'refusal-not-accepted';
     }
     if (why) throw new SubmissionFailure('self-identification-required', { field: q.label, why });
   }
+  return judged;
 }
 
 /**
@@ -1140,7 +1162,7 @@ export async function fillPage(page: Page, values: FieldValues): Promise<FillFai
     after = await scanPage(page);
     failed = check(after, failed);
   }
-  await assertNothingDisclosed(page, after, intents);
+  after = await assertNothingDisclosed(page, after, intents);
   const out = new Map<string, FillFailure>();
   for (const q of failed) if (q.required) out.set(q.id, { id: q.id, label: q.label });
   // Audit the final scan: a required question that is empty, whatever the plan said. Self-

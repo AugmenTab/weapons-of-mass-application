@@ -128,6 +128,10 @@ describe('success score (docs/design/success-score.md)', () => {
       base({ applications: [app({ formAnswers: { Gender: 'Woman, prefer not to share' } })] }),
     );
     expect(mixed.gate.ok).toBe(false);
+    const sex = await computeScore(
+      base({ applications: [app({ formAnswers: { 'Sex assigned at birth': 'Female' } })] }),
+    );
+    expect(sex.gate.ok).toBe(false);
     const skipped = await computeScore(
       base({
         applications: [

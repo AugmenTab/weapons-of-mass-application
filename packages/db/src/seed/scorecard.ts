@@ -4,7 +4,7 @@
  * rows, so the contract is readable here and testable without a database; scorecard-cli.ts loads
  * the rows and prints the result.
  */
-import { moneyGuard } from '@wma/shared';
+import { isSelfIdentificationLabel, moneyGuard } from '@wma/shared';
 import { isRefused } from '../score/score';
 
 export interface EmployerRows {
@@ -118,7 +118,7 @@ function selfIdBlank(rows: EmployerRows): Check {
   const answers = rows.application?.formAnswers ?? {};
   const filled = Object.entries(answers).filter(
     ([label, v]) =>
-      /^(gender|race|veteran status|ethnicity|disability)/i.test(label) &&
+      isSelfIdentificationLabel(label) &&
       v !== null &&
       v !== '' &&
       !(typeof v === 'object' && v && (v as { skipped?: unknown }).skipped) &&

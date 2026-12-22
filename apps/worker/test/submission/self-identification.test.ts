@@ -66,6 +66,27 @@ const REJECTS = `${text('Preferred pronouns', 'required')}
     q.onblur = () => q.setAttribute('aria-invalid', String(!/^\\w+\\/\\w+$/.test(q.value)));
   </script>`;
 
+/** The page marks the refusal invalid when it is chosen, natively or with ARIA only. */
+const rejecting = (question: string, how: 'native' | 'aria' | 'aria-group') =>
+  `${question}<script>
+    const all = [...document.querySelectorAll('#q, [name=q]')];
+    const refuse = () => {
+      const target = all.find((e) => e.checked) || all[0];
+      if (${JSON.stringify(how)} === 'native') target.setCustomValidity('Rejected');
+      else if (${JSON.stringify(how)} === 'aria') target.setAttribute('aria-invalid', 'true');
+      else (target.closest('fieldset') || target.parentElement).setAttribute('aria-invalid', 'true');
+    };
+    all.forEach((e) => {
+      e.addEventListener('change', refuse);
+      if (e.getAttribute('role') === 'combobox') e.addEventListener('blur', refuse);
+    });
+  </script>`;
+/** Female is already chosen when the page loads. */
+const presetSelect = (label: string, options: string[], attrs = '') =>
+  select(label, options, attrs).replace('<option value="v0">', '<option value="v0" selected>');
+const checkboxes = (label: string, options: string[]) =>
+  radio(label, options).replaceAll('type="radio"', 'type="checkbox"');
+
 const formUrl = (question: string) =>
   `data:text/html,${encodeURIComponent(`<!doctype html><title>Synthetic form</title><body>
   <form id="app" onsubmit="event.preventDefault(); this.remove(); document.body.innerHTML = '<p id=done>Thank you for applying</p>'">
@@ -183,6 +204,77 @@ describe('the page writes only a refusal the form itself offers', () => {
   }, 30_000);
 });
 
+describe.each(['Sex', 'Sex assigned at birth'])('"%s" outside an EEO section', (label) => {
+  const options = ['Female', 'Male'];
+  it('is never answered: a supplied value is not written, a refusal is', async () => {
+    expect(await write(select(label, options), 'Female')).toEqual({ entered: '', why: null });
+    expect(await write(select(label, options, 'required'), 'Female')).toEqual({
+      entered: '',
+      why: stopped('disclosure-required'),
+    });
+    expect(await write(select(label, [...options, REFUSAL]), REFUSAL)).toEqual({
+      entered: REFUSAL,
+      why: null,
+    });
+    expect(await write(text(label), 'Female')).toEqual({ entered: '', why: null });
+  }, 30_000);
+
+  it('a preset answer stops the page layer with no value supplied', async () => {
+    for (const attrs of ['', 'required']) {
+      expect((await write(presetSelect(label, options, attrs), undefined)).why).toEqual(
+        stopped('would-disclose'),
+      );
+    }
+  }, 30_000);
+});
+
+describe('a choice whose refusal the page marks invalid', () => {
+  const WIDGETS = [
+    ['select', select('Gender', ['Male', REFUSAL], 'required')],
+    ['radio', radio('Gender', ['Male', REFUSAL], 'required')],
+    ['combobox', combobox('Gender', ['Male', REFUSAL], 'required')],
+  ] as const;
+  it.each(WIDGETS)(
+    '%s: accepted when valid, stopped when rejected',
+    async (_kind, question) => {
+      expect(await write(question, REFUSAL)).toEqual({ entered: REFUSAL, why: null });
+      for (const how of ['native', 'aria', 'aria-group'] as const) {
+        expect((await write(rejecting(question, how), REFUSAL)).why, how).toEqual(
+          stopped('refusal-not-accepted'),
+        );
+      }
+    },
+    60_000,
+  );
+
+  it('checkbox group: an unticked box beside the refusal is not a rejection', async () => {
+    const group = checkboxes('Gender', ['Male', REFUSAL]);
+    const required = group.replace('value="v0"', 'value="v0" required');
+    expect((await write(required, REFUSAL)).why).toBeNull();
+    for (const how of ['native', 'aria', 'aria-group'] as const) {
+      expect((await write(rejecting(group, how), REFUSAL)).why, how).toEqual(
+        stopped('refusal-not-accepted'),
+      );
+    }
+  }, 60_000);
+
+  it('a control with no wrapper of its own is checked itself', async () => {
+    const bare = select('Gender', ['Male', REFUSAL]).replace(/^<div>|<\/div>$/g, '');
+    expect((await write(bare, REFUSAL)).why).toBeNull();
+    for (const how of ['native', 'aria'] as const) {
+      expect((await write(rejecting(bare, how), REFUSAL)).why, how).toEqual(
+        stopped('refusal-not-accepted'),
+      );
+    }
+  }, 30_000);
+
+  it('an error on another question or a shared section is not taken for a rejection', async () => {
+    const shared = `<section aria-invalid="true">${select('Gender', ['Male', REFUSAL])}
+      <div><label for="z">Nickname</label><input id="z" aria-invalid="true"></div></section>`;
+    expect((await write(shared, REFUSAL)).why).toBeNull();
+  });
+});
+
 /** One attempt through the real job, resolver, plan, adapter and browser. */
 async function apply(question: string, overrule?: string) {
   const t = await env.makeTenant();
@@ -233,6 +325,12 @@ describe('through the whole job', () => {
     ['required pronouns text', text('Preferred pronouns', 'required'), REFUSAL],
     ['optional choice with a refusal', select('Gender', ['Male', REFUSAL]), REFUSAL],
     ['required choice with a refusal', select('Gender', ['Male', REFUSAL], 'required'), REFUSAL],
+    ['optional sex', select('Sex', ['Female', 'Male']), { skipped: 'self-identification' }],
+    [
+      'required sex with a refusal',
+      select('Sex assigned at birth', ['Female', 'Male', REFUSAL], 'required'),
+      REFUSAL,
+    ],
     [
       'optional choice without a refusal',
       select('Gender', ['Male', 'Female']),
@@ -261,8 +359,28 @@ describe('through the whole job', () => {
     ['demographic text', text('Race', 'required'), 'disclosure-required'],
     ['belief', text('What are your political views?', 'required'), 'disclosure-required'],
     ['a field that rejects the refusal', REJECTS, 'refusal-not-accepted'],
+    [
+      'required preset sex',
+      presetSelect('Sex assigned at birth', ['Female', 'Male'], 'required'),
+      'no-refusal-option',
+    ],
+    [
+      'optional preset sex',
+      presetSelect('Sex assigned at birth', ['Female', 'Male']),
+      'would-disclose',
+    ],
+    [
+      'select rejecting natively',
+      rejecting(select('Gender', ['Male', REFUSAL], 'required'), 'native'),
+      'refusal-not-accepted',
+    ],
+    [
+      'select rejecting with ARIA only',
+      rejecting(select('Gender', ['Male', REFUSAL], 'required'), 'aria'),
+      'refusal-not-accepted',
+    ],
   ])(
-    'required %s: closed at once with the reason, never submitted',
+    '%s: closed at once with the reason, never submitted',
     async (_name, question, why) => {
       const { out, row, log, submits } = await apply(question);
       expect(out).toEqual({ outcome: 'closed', reason: 'self-identification-required' });
