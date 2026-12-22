@@ -253,4 +253,67 @@ describe('dropAlreadyApplied', () => {
     // Another tenant's suppression is unchanged.
     expect((await dropAlreadyApplied(other.handle, other.userId, [tracked])).dropped).toEqual([]);
   });
+
+  it('follows the effective posting address through correction, void and restore', async () => {
+    const t = await env.makeTenant();
+    const k = () => `test-${Math.random().toString(36).slice(2)}`;
+    const record = (url: string | null) =>
+      ledger.recordActivity(t.handle, t.userId, {
+        idempotency_key: k(),
+        classification: { type: 'employment', variant: 'primary' },
+        kind: 'application',
+        new_organization: { display_name: 'Birch Example' },
+        new_opportunity: { role_title: 'Data Engineer' },
+        duplicate_decision: { confirm_new: true },
+        facts: {
+          occurred: { precision: 'date', date: '2026-12-14' },
+          result: 'submitted',
+          ...(url ? { posting_url: url } : {}),
+        },
+      });
+    const revise = (
+      id: string,
+      revision: number,
+      op: 'correct' | 'void' | 'restore',
+      url?: string,
+    ) =>
+      op === 'correct'
+        ? ledger.correctActivity(t.handle, t.userId, id, {
+            idempotency_key: k(),
+            expected_revision: revision,
+            reason: 'Fix the posting address',
+            changes: { posting_url: url },
+          })
+        : (op === 'void' ? ledger.voidActivity : ledger.restoreActivity)(t.handle, t.userId, id, {
+            idempotency_key: k(),
+            expected_revision: revision,
+            reason: op === 'void' ? 'Entered by mistake' : 'It was real',
+          });
+    const job = (n: number) =>
+      candidate({
+        title: 'Data Engineer',
+        url: `https://boards.greenhouse.io/birch/jobs/${n}?gh_src=x`,
+      });
+    const dropped = async (...ns: number[]) =>
+      (await dropAlreadyApplied(t.handle, t.userId, ns.map(job))).dropped.map((c) =>
+        Number(/jobs\/(\d+)/.exec(c.url)![1]),
+      );
+
+    // Recorded for job A (8001), then corrected to job B (8002): only B is suppressed.
+    const a = await record('https://boards.greenhouse.io/birch/jobs/8001');
+    expect(await dropped(8001, 8002)).toEqual([8001]);
+    await revise(a.activity_id, 1, 'correct', 'https://boards.greenhouse.io/birch/jobs/8002');
+    expect(await dropped(8001, 8002)).toEqual([8002]);
+    // Void releases B; restore brings it back.
+    await revise(a.activity_id, 2, 'void');
+    expect(await dropped(8001, 8002)).toEqual([]);
+    await revise(a.activity_id, 3, 'restore');
+    expect(await dropped(8001, 8002)).toEqual([8002]);
+
+    // Recorded without an address, then the missing address added by correction.
+    const c = await record(null);
+    expect(await dropped(8003)).toEqual([]);
+    await revise(c.activity_id, 1, 'correct', 'https://boards.greenhouse.io/birch/jobs/8003');
+    expect(await dropped(8003)).toEqual([8003]);
+  });
 });

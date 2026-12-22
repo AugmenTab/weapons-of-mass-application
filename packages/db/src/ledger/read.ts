@@ -1,4 +1,5 @@
 import { and, asc, eq, sql, type SQL } from 'drizzle-orm';
+import { dedupeKey, type DedupeInput } from '@wma/shared';
 import type { LedgerListQuery } from '@wma/shared';
 import type { TenantHandle, Tx } from '../client';
 import { ledgerActivities, ledgerEvents } from '../schema';
@@ -598,21 +599,47 @@ export function listOrganizations(
 }
 
 /**
- * Match keys of employment openings the owner has a recorded, effective submitted application
+ * Dedupe keys of employment openings the owner has a recorded, effective submitted application
  * for (dated or not). Drafts, attempts and voided applications never count.
+ *
+ * The key comes from the application's effective identity, not from the opportunity as first
+ * recorded: an ATS job id when the opening has one (the strongest identity), otherwise the
+ * posting address of the application's latest revision, so a correction that changes or adds the
+ * address moves the suppression with it. Only an application whose revisions never carried an
+ * address falls back to the address the opening was created with.
  */
 export function listLedgerSubmittedJobKeys(
   handle: TenantHandle,
   userId: string,
 ): Promise<string[]> {
   return handle.run(async (tx) => {
-    const r = await tx.execute<{ match_key: string }>(sql`
-      select distinct o.match_key
+    const r = await tx.execute<{
+      ats: string | null;
+      ats_job_id: string | null;
+      posting_url: string | null;
+      match_key: string | null;
+    }>(sql`
+      with eff as (
+        select distinct on (e.activity_id) e.activity_id, e.posting_url
+          from ledger_events e
+         where e.tenant_id = ${handle.tenantId} and e.user_id = ${userId}
+         order by e.activity_id, e.revision desc
+      )
+      select o.ats, o.ats_job_id, eff.posting_url, o.match_key
         from ledger_activities a
         join ledger_opportunities o on o.tenant_id = a.tenant_id and o.id = a.opportunity_id
+        left join eff on eff.activity_id = a.id
        where a.tenant_id = ${handle.tenantId} and a.user_id = ${userId}
          and a.domain = 'employment' and a.kind = 'application' and a.status = 'recorded'
-         and not a.voided and a.result = 'submitted' and o.match_key is not null`);
-    return r.rows.map((x) => x.match_key);
+         and not a.voided and a.result = 'submitted'`);
+    const keys = new Set<string>();
+    for (const x of r.rows) {
+      if (x.ats && x.ats_job_id)
+        keys.add(dedupeKey({ ats: x.ats as DedupeInput['ats'], atsJobId: x.ats_job_id, url: '' }));
+      else if (x.posting_url)
+        keys.add(dedupeKey({ ats: null, atsJobId: null, url: x.posting_url }));
+      else if (x.match_key) keys.add(x.match_key);
+    }
+    return [...keys];
   });
 }
