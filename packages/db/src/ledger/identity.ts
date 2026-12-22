@@ -105,22 +105,25 @@ export async function employmentPostings(
 }
 
 /**
- * The openings with a candidacy that are, now, for the given posting keys: the first such opening
- * per key, oldest first. An opening is for a posting through any application or attempt that is
- * not void; one with no application or attempt at all keeps the key it was created with.
+ * The openings with a candidacy that are, now, for the given posting keys, oldest first. An
+ * opening is for a posting through any application or attempt that is not void; one with no
+ * application or attempt at all keeps the key it was created with.
  */
 export async function candidaciesByPosting(
   tx: Tx,
   tenantId: string,
   userId: string,
   keys: Iterable<string>,
-): Promise<Map<string, { id: string; label: string }>> {
+): Promise<Map<string, Array<{ id: string; label: string }>>> {
   const wanted = new Set(keys);
-  const out = new Map<string, { id: string; label: string }>();
+  const out = new Map<string, Array<{ id: string; label: string }>>();
   if (!wanted.size) return out;
   for (const r of await employmentPostings(tx, tenantId, userId)) {
-    if (!r.has_candidacy || !r.key || r.voided || !wanted.has(r.key) || out.has(r.key)) continue;
-    out.set(r.key, { id: r.opportunity_id, label: r.label });
+    if (!r.has_candidacy || !r.key || r.voided || !wanted.has(r.key)) continue;
+    const list = out.get(r.key) ?? [];
+    if (!list.some((x) => x.id === r.opportunity_id))
+      list.push({ id: r.opportunity_id, label: r.label });
+    out.set(r.key, list);
   }
   return out;
 }

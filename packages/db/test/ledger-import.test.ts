@@ -628,3 +628,126 @@ describe('effective posting identity (review round 2)', () => {
     expect(by.B01!.status).toBe('valid');
   });
 });
+
+describe('a known candidacy getting its posting later (review round 3)', () => {
+  const lines = LEGACY.split('\n');
+  const header = lines[0]!;
+  const row = (id: string) => lines.find((l) => l.startsWith(`${id},`))!;
+  const csv = (...rs: string[]) => [header, ...rs].join('\n') + '\n';
+  // A02 without an address: candidacy A exists with no posting until A01 arrives.
+  const bareA02 = row('A02').replace(',https://acorn.example/jobs/101,', ',,');
+  const Z01 = row('A01').replace(/^A01,A,/, 'Z01,Z,');
+  const submitted101 = async (tenant: string) =>
+    Number(
+      (
+        await env.owner.query(
+          `select count(distinct a.subject_id) from ledger_activities a
+             join ledger_events e on e.tenant_id = a.tenant_id and e.activity_id = a.id
+            where a.tenant_id = $1 and a.kind = 'application' and a.result = 'submitted'
+              and not a.voided and e.posting_url like 'https://acorn.example/jobs/101%'`,
+          [tenant],
+        )
+      ).rows[0].count,
+    );
+  const oppOf = async (tenant: string, key: string) =>
+    (
+      await env.owner.query(
+        `select id from ledger_opportunities where tenant_id = $1 and source_key = $2`,
+        [tenant, key],
+      )
+    ).rows[0].id as string;
+
+  it('an application naming a posting another candidacy holds needs a bound decision', async () => {
+    const T = await env.makeTenant();
+    const first = csv(bareA02, Z01);
+    const p1 = await ledger.previewImport(T.handle, T.userId, { csv: first });
+    expect(p1.rows.map((r) => r.status)).toEqual(['valid', 'valid']);
+    await ledger.commitImport(T.handle, T.userId, { csv: first, batch_key: batch() }, deps);
+
+    const second = csv(row('A01'));
+    const p2 = await ledger.previewImport(T.handle, T.userId, { csv: second });
+    expect(p2.rows[0]).toMatchObject({
+      external_id: 'A01',
+      status: 'review',
+      duplicate_of: { match: `opportunity:${await oppOf(T.id, 'Z')}` },
+    });
+    const before = await count('ledger_events', T.id);
+    // The default commit leaves it out; an explicit selection without a decision is refused.
+    expect(
+      (await ledger.commitImport(T.handle, T.userId, { csv: second, batch_key: batch() }, deps))
+        .accepted,
+    ).toEqual([]);
+    await expect(
+      ledger.commitImport(
+        T.handle,
+        T.userId,
+        { csv: second, batch_key: batch(), include: ['A01'] },
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: 'needs_review', detail: { rows: ['A01'] } });
+    expect(await count('ledger_events', T.id)).toBe(before);
+    expect(await submitted101(T.id)).toBe(1);
+    // A follow-up of A naming that posting (an interview) stays frictionless.
+    const interview = await ledger.previewImport(T.handle, T.userId, { csv: csv(row('A03')) });
+    expect(interview.rows[0]!.status).toBe('valid');
+  });
+
+  it('a known candidacy naming its own posting again is never its own duplicate', async () => {
+    const T = await env.makeTenant();
+    await ledger.commitImport(
+      T.handle,
+      T.userId,
+      { csv: csv(row('A01'), row('A02')), batch_key: batch() },
+      deps,
+    );
+    // A second application row for A (a resubmission) on the same posting.
+    const again = csv(row('A01').replace(/^A01,/, 'A05,'));
+    const p = await ledger.previewImport(T.handle, T.userId, { csv: again });
+    expect(p.rows[0]).toMatchObject({ external_id: 'A05', status: 'valid', duplicate_of: null });
+  });
+
+  it('the same in one later file: whichever of A01 and Z01 comes second needs review', async () => {
+    for (const [order, flagged] of [
+      [[row('A01'), Z01], 'Z01'],
+      [[Z01, row('A01')], 'A01'],
+    ] as const) {
+      const T = await env.makeTenant();
+      await ledger.commitImport(
+        T.handle,
+        T.userId,
+        { csv: csv(bareA02), batch_key: batch() },
+        deps,
+      );
+      const p = await ledger.previewImport(T.handle, T.userId, { csv: csv(...order) });
+      expect(p.rows.filter((r) => r.status === 'review').map((r) => r.external_id)).toEqual([
+        flagged,
+      ]);
+    }
+  });
+
+  it('control: A02 then A01 with no competing candidacy imports freely as one candidacy', async () => {
+    const T = await env.makeTenant();
+    await ledger.commitImport(T.handle, T.userId, { csv: csv(bareA02), batch_key: batch() }, deps);
+    const later = csv(row('A01'), row('A03'));
+    const p = await ledger.previewImport(T.handle, T.userId, { csv: later });
+    expect(p.rows.map((r) => r.status)).toEqual(['valid', 'valid']);
+    const r = await ledger.commitImport(
+      T.handle,
+      T.userId,
+      { csv: later, batch_key: batch() },
+      deps,
+    );
+    expect(r.accepted.map((a) => a.external_id)).toEqual(['A01', 'A03']);
+    expect(
+      Number(
+        (
+          await env.owner.query(
+            `select count(*) from ledger_subjects where tenant_id = $1 and kind = 'candidacy'`,
+            [T.id],
+          )
+        ).rows[0].count,
+      ),
+    ).toBe(1);
+    expect(await submitted101(T.id)).toBe(1);
+  });
+});

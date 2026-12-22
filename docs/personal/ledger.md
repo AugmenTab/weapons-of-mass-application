@@ -92,7 +92,9 @@ application and attempt rows first, its other rows only when those name no addre
 row never decides it. Rows of one application that name different postings are refused together
 (`conflicting_posting`). A new candidacy whose posting already has an application recorded,
 whether by hand, from another source or from an earlier import into the same namespace, is
-marked *check first*. So is a second candidacy for the same posting within one file, whatever the row
+marked *check first*. So is an application or attempt row for a candidacy already imported into this
+namespace when it names a posting another candidacy holds: it may be the first row to say which
+posting that candidacy is for. A candidacy never duplicates itself. So is a second candidacy for the same posting within one file, whatever the row
 order. Follow-ups on the same candidacy (a confirmation, an interview) are never marked. A
 *check first* row is not ticked and cannot be ticked until you confirm that it is a different
 application; the commit carries that confirmation (`confirm_duplicates`) bound to the exact match

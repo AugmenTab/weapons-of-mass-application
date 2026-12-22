@@ -914,24 +914,62 @@ async function planRows(
     const url = r.opportunityKey ? postingUrls.get(r.opportunityKey) : null;
     return url ? dedupeKey({ ats: null, atsJobId: null, url }) : null;
   };
-  const candidacies = new Map<string, { first: PlannedRow; postingKey: string }>();
+  // Every candidacy this file gives a posting is checked against the other candidacies, recorded
+  // or earlier in the file: a new candidacy through its derived posting, and a candidacy already
+  // imported into this namespace through an application or attempt row naming a posting (it may
+  // be the first to say which posting that candidacy is for). Its own opening never counts, and
+  // follow-ups (confirmations, interviews) of a known candidacy never ask for a check. Openings
+  // created by import carry no ATS id, so the address a row names is its identity.
+  interface Claim {
+    subjectKey: string;
+    postingKey: string;
+    first: PlannedRow;
+    /** The opening the candidacy already has, never a duplicate of itself. */
+    ownOpportunity: string | null;
+    /** The rows a confirmation is asked for. */
+    flag: PlannedRow[];
+  }
+  const claims = new Map<string, Claim>();
   for (const r of rows) {
     if (r.status !== 'valid' || r.subjectKind !== 'candidacy' || !r.subjectKey) continue;
-    if (existing.subjects.has(r.subjectKey) || candidacies.has(r.subjectKey)) continue;
-    const postingKey = postingKeyOf(r);
-    if (postingKey) candidacies.set(r.subjectKey, { first: r, postingKey });
+    const known = existing.subjects.get(r.subjectKey);
+    if (!known) {
+      const postingKey = postingKeyOf(r);
+      if (!postingKey || claims.has(r.subjectKey)) continue;
+      claims.set(r.subjectKey, {
+        subjectKey: r.subjectKey,
+        postingKey,
+        first: r,
+        ownOpportunity: null,
+        flag: rows.filter((x) => x.subjectKey === r.subjectKey && x.status === 'valid'),
+      });
+      continue;
+    }
+    if (!r.url || (r.kind !== 'application' && r.kind !== 'attempt')) continue;
+    const postingKey = dedupeKey({ ats: null, atsJobId: null, url: r.url });
+    const id = `${r.subjectKey}\u0000${postingKey}`;
+    const claim = claims.get(id);
+    if (claim) claim.flag.push(r);
+    else
+      claims.set(id, {
+        subjectKey: r.subjectKey,
+        postingKey,
+        first: r,
+        ownOpportunity: known.opportunityId,
+        flag: [r],
+      });
   }
-  if (candidacies.size) {
+  if (claims.size) {
     // Recorded openings are matched by their effective identity now (corrections included).
     const recorded = await candidaciesByPosting(
       tx,
       tenantId,
       userId,
-      [...candidacies.values()].map((c) => c.postingKey),
+      [...claims.values()].map((c) => c.postingKey),
     );
-    const firstInFile = new Map<string, PlannedRow>();
-    for (const [subjectKey, c] of candidacies) {
-      const hit = recorded.get(c.postingKey);
+    const firstInFile = new Map<string, Claim>();
+    for (const c of [...claims.values()].sort((a, b) => a.first.line - b.first.line)) {
+      const hit = recorded.get(c.postingKey)?.find((o) => o.id !== c.ownOpportunity);
       let dup: DuplicateMatch | null = null;
       if (hit) {
         dup = {
@@ -940,16 +978,16 @@ async function planRows(
         };
       } else {
         const earlier = firstInFile.get(c.postingKey);
-        if (earlier) {
+        if (earlier && earlier.subjectKey !== c.subjectKey) {
           dup = {
-            match: `row:${earlier.externalId}`,
-            description: `The same posting as ${earlier.externalId} on line ${earlier.line}, a separate application in this file.`,
+            match: `row:${earlier.first.externalId}`,
+            description: `The same posting as ${earlier.first.externalId} on line ${earlier.first.line}, a separate application in this file.`,
           };
-        } else firstInFile.set(c.postingKey, c.first);
+        } else if (!earlier) firstInFile.set(c.postingKey, c);
       }
       if (!dup) continue;
-      for (const r of rows) {
-        if (r.subjectKey !== subjectKey || r.status !== 'valid') continue;
+      for (const r of c.flag) {
+        if (r.status !== 'valid') continue;
         r.status = 'review';
         r.duplicateOf = dup;
         r.warnings.push(
