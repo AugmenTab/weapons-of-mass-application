@@ -26,7 +26,14 @@ import {
   type ReasonCode,
   type ScreeningStatus,
 } from './findings';
-import { isDirect, renamedParties, screenParties, type LinkedOriginal } from './parties';
+import {
+  isDirect,
+  linkedPartyConflicts,
+  renamedParties,
+  samePartiesAs,
+  screenParties,
+  type LinkedOriginal,
+} from './parties';
 
 /** The one thing a caller may do next. None of them applies, contacts anyone or ranks. */
 export type NextStep =
@@ -61,7 +68,7 @@ export interface SourceDecision {
   latest_retrieval: { outcome: RetrievalOutcome; sequence: number } | null;
   /** `closed` only when the source says so. A page that is gone proves nothing. */
   vacancy: 'listed' | 'closed' | 'unknown';
-  /** Every distinct capture and what it establishes by itself, oldest first. */
+  /** Every distinct capture and what it established when it was observed, oldest first. */
   history: CaptureRecord[];
 }
 
@@ -101,22 +108,37 @@ function applicability(o: ScreeningOpportunity): 'employment' | 'commercial' | '
 const captures = (s: ScreeningSource) =>
   s.observations.flatMap((o): Capture[] => (o.kind === 'capture' ? [o] : []));
 
-function findOriginal(request: ScreeningRequest, c: Capture): LinkedOriginal | null {
+/** The linked original's newest complete capture, or the newest one that existed by `asOf`. */
+function findOriginal(
+  request: ScreeningRequest,
+  c: Capture,
+  asOf: string | null,
+): LinkedOriginal | null {
   const link = c.linked_original;
   const source = link && request.sources.find((s) => s.source_id === link.source_id);
   if (!source) return null;
-  return {
-    source,
-    capture: captures(source).findLast((x) => x.completeness === 'complete') ?? null,
-  };
+  const seen = captures(source).filter(
+    (x) =>
+      x.completeness === 'complete' &&
+      (asOf === null || Date.parse(x.observed_at) <= Date.parse(asOf)),
+  );
+  return { source, capture: seen.at(-1) ?? null };
 }
 
-/** Everything one capture establishes under the policy, whichever rule fails first. */
-function screenCapture(request: ScreeningRequest, source: ScreeningSource, c: Capture): Finding[] {
+/**
+ * Everything one capture establishes under the policy, whichever rule fails first. With `asOf`, a
+ * linked original counts only as it was known by then.
+ */
+function screenCapture(
+  request: ScreeningRequest,
+  source: ScreeningSource,
+  c: Capture,
+  asOf: string | null,
+): Finding[] {
   const { policy } = request;
   const placement = request.opportunity.engagement === 'staff_placement';
   const findings = [
-    ...screenParties(source, c, placement, findOriginal(request, c)),
+    ...screenParties(source, c, placement, findOriginal(request, c, asOf)),
     ...screenDuties(c.source_id, c, policy),
     ...screenLocation(c.source_id, c, policy),
     ...screenTitles(c.source_id, c),
@@ -153,6 +175,8 @@ function nextStep(status: ScreeningStatus, reasons: readonly Reason[]): NextStep
 
 interface Standing {
   source: ScreeningSource;
+  /** Every capture of listing text, oldest first. */
+  listings: Capture[];
   /** The current description: the last complete listing and anything captured after it. */
   basis: Capture[];
   current: Capture | undefined;
@@ -169,8 +193,9 @@ function assess(request: ScreeningRequest, source: ScreeningSource): Standing {
   const complete = listings.findLast((c) => c.completeness === 'complete');
   const isCurrent = (o: { sequence: number }) => !complete || o.sequence >= complete.sequence;
   const basis = (listings.length ? listings : all).filter(isCurrent);
-  const own = new Map(all.map((c) => [c, screenCapture(request, source, c)]));
-  const findings = basis.flatMap((c) => own.get(c)!);
+  // The past is judged by what was known then; the current description by everything known now.
+  const own = new Map(all.map((c) => [c, screenCapture(request, source, c, c.observed_at)]));
+  const findings = basis.flatMap((c) => screenCapture(request, source, c, null));
   const observed = (o: Observation) =>
     ({ kind: 'observation', source_id: id, observation_id: observationId(o) }) as const;
 
@@ -215,48 +240,85 @@ function assess(request: ScreeningRequest, source: ScreeningSource): Standing {
     };
   });
   const current = complete ?? basis.at(-1);
-  return { source, basis, current, findings, history, closed: closures.length > 0 };
+  return { source, listings, basis, current, findings, history, closed: closures.length > 0 };
 }
 
 /** The newest attempt to read the listing itself. A summary is not one. */
 const latestRetrieval = (s: ScreeningSource) =>
   s.observations.findLast((o) => o.kind !== 'capture' || o.form === 'listing');
 
-/** Sources proven to list the same opening: only an exact link in current listing text counts. */
-function sameOpening(standings: readonly Standing[], from: Standing): Standing[] {
-  const links = (a: Standing, b: Standing) =>
-    a.basis.some(
-      (c) => c.form === 'listing' && c.linked_original?.source_id === b.source.source_id,
-    );
-  const group = new Set([from]);
-  for (const a of group) {
-    for (const b of standings) if (links(a, b) || links(b, a)) group.add(b);
-  }
-  group.delete(from);
-  return [...group];
+/**
+ * How firmly one listing's exact links tie it to another source. A link proven once still holds
+ * when a revision loses the address, unless the revision names somebody else, stops naming them or
+ * links elsewhere: then it may be another opening, and the tie is only `uncertain`.
+ */
+function linkTo(a: Standing, b: Standing): 'proven' | 'uncertain' | null {
+  const target = b.source.source_id;
+  const proof = a.listings.findLast((c) => c.linked_original?.source_id === target);
+  if (!proof) return null;
+  if (a.basis.includes(proof)) return 'proven';
+  const now = a.current;
+  const moved = a.basis.some((c) => c.linked_original);
+  const apart =
+    now &&
+    b.current &&
+    linkedPartyConflicts(
+      { source: a.source, capture: now },
+      { source: b.source, capture: b.current },
+    ).length > 0;
+  return now && !moved && !apart && samePartiesAs(proof, now) ? 'proven' : 'uncertain';
+}
+
+/** Every source tied to this one, directly or through others, and whether the tie is proven. */
+function sameOpening(standings: readonly Standing[], from: Standing): Map<Standing, boolean> {
+  const reach = (start: Iterable<Standing>, strong: boolean) => {
+    const group = new Set(start);
+    for (const a of group) {
+      for (const b of standings) {
+        const ties = [linkTo(a, b), linkTo(b, a)];
+        if (ties.includes('proven') || (!strong && ties.includes('uncertain'))) group.add(b);
+      }
+    }
+    return group;
+  };
+  const proven = reach([from], true);
+  const all = [...reach(proven, false)].filter((s) => s !== from);
+  return new Map(all.map((s) => [s, proven.has(s)]));
 }
 
 /**
  * Exclusions about the opening hold wherever it is listed, and so do closures and unresolved
- * conflicts about it; a listing's own disclosure failure does
- * not travel. A listing that says the opposite makes it a conflict to resolve, never a clearance.
+ * conflicts about it; a listing's own disclosure failure does not travel. An uncertain tie, or a
+ * listing that says the opposite about the same thing, makes it a conflict to resolve, never a
+ * clearance.
  */
-function carried(policy: ScreeningPolicy, to: Standing, linked: readonly Standing[]): Finding[] {
+function carried(
+  policy: ScreeningPolicy,
+  to: Standing,
+  linked: ReadonlyMap<Standing, boolean>,
+): Finding[] {
   const { remote } = policy;
-  return linked.flatMap((from) =>
-    from.findings.flatMap((f): Finding[] => {
+  return [...linked].flatMap(([from, proven]) => {
+    const parties =
+      proven && to.current?.form === 'listing' && from.current?.form === 'listing'
+        ? linkedPartyConflicts(
+            { source: to.source, capture: to.current },
+            { source: from.source, capture: from.current },
+          )
+        : [];
+    const facts = from.findings.flatMap((f): Finding[] => {
       if (f.code === 'closed' || f.code === 'conflicting_update') return [f];
-      if (f.effect !== 'reject' || (f.code !== 'unrelated' && f.code !== 'remote')) return [];
-      const { code } = f;
+      if (f.effect !== 'reject' || REASONS[f.code] !== 'role') return [];
       const denied = to.basis.some(
         (c) =>
           c.form === 'listing' &&
-          (statesOptional(c, code) ||
-            (code === 'remote' && remote.required && confirmsRemote(c, remote.home))),
+          (statesOptional(c, f.duty) ||
+            (f.code === 'remote' && remote.required && confirmsRemote(c, remote.home))),
       );
-      return [denied ? { ...f, code: 'conflicting_update', effect: 'review' } : f];
-    }),
-  );
+      return [denied || !proven ? { ...f, code: 'conflicting_update', effect: 'review' } : f];
+    });
+    return [...parties, ...facts];
+  });
 }
 
 function conclude(

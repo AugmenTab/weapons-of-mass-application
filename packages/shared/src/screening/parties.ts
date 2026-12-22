@@ -7,7 +7,7 @@ import {
 } from './contract';
 import { absent, excerpts, type EvidenceRef, type Finding } from './findings';
 
-/** The posting a listing links to: its latest complete capture, or null when none exists. */
+/** The posting a listing links to, with the complete capture to judge it by, if there is one. */
 export type LinkedOriginal = { source: ScreeningSource; capture: Capture | null };
 
 const named = (c: Capture, role: PartyRole) =>
@@ -38,6 +38,46 @@ export function renamedParties(source_id: string, history: readonly Capture[]): 
 export function isDirect(source: ScreeningSource, c: Capture): boolean {
   if (c.hiring_for) return c.hiring_for.value === 'own_team';
   return source.role === 'self_hiring_employer';
+}
+
+type Listed = { source: ScreeningSource; capture: Capture };
+
+/**
+ * Linked listings of one opening that name different employers, or different end clients. Roles
+ * are never mixed, and a firm that only runs payroll or publishes is not a rival employer.
+ */
+export function linkedPartyConflicts(a: Listed, b: Listed): Finding[] {
+  const parties = ({ source, capture }: Listed, role: 'employer' | 'end_client') => {
+    const operators = new Set([
+      ...partyKeys(capture, 'publisher'),
+      ...partyKeys(capture, 'payroll_agency'),
+    ]);
+    const all = named(capture, role);
+    return isDirect(source, capture) ? all : all.filter((p) => !operators.has(p.key));
+  };
+  return (['employer', 'end_client'] as const).flatMap((role): Finding[] => {
+    const [ours, theirs] = [parties(a, role), parties(b, role)];
+    if (!disjoint(ours, theirs)) return [];
+    const evidence = [
+      ...excerpts(
+        a.source.source_id,
+        ours.flatMap((p) => p.spans),
+      ),
+      ...excerpts(
+        b.source.source_id,
+        theirs.flatMap((p) => p.spans),
+      ),
+    ];
+    return [{ code: 'identity', effect: 'review', evidence }];
+  });
+}
+
+/** Whether a later capture still names whoever the earlier one named, in each role. */
+export function samePartiesAs(earlier: Capture, later: Capture): boolean {
+  return (['employer', 'end_client'] as const).every((role) => {
+    const [before, after] = [named(earlier, role), named(later, role)];
+    return !before.length || (after.length > 0 && !disjoint(before, after));
+  });
 }
 
 /**
@@ -86,15 +126,10 @@ export function screenParties(
   if (c.hiring_for?.value === 'client' && source.role === 'self_hiring_employer') {
     dispute(quote(c.hiring_for.evidence));
   }
-  const originals = original?.capture ? named(original.capture, 'employer') : [];
-  if (original && c.linked_original && disjoint(employers, originals)) {
-    dispute([
-      ...quote(...employers.map((p) => p.spans)),
-      ...excerpts(
-        original.source.source_id,
-        originals.flatMap((p) => p.spans),
-      ),
-    ]);
+  if (original?.capture) {
+    findings.push(
+      ...linkedPartyConflicts({ source, capture: c }, { ...original, capture: original.capture }),
+    );
   }
   if (findings.length) return findings;
 

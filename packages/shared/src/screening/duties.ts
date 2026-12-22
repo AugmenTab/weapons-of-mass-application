@@ -35,7 +35,7 @@ export function screenDuties(source_id: string, c: Capture, policy: ScreeningPol
       d.statements.flatMap((s) => s.evidence),
     );
     const push = (code: Finding['code'], effect: Finding['effect'] = 'review') =>
-      findings.push({ code, effect, evidence });
+      findings.push({ code, effect, evidence, duty: d.kind });
 
     const labor = policy.exclusions.unrelated_labor && isLabor(d);
     const presence = policy.remote.required ? presenceOf(d) : 'none';
@@ -51,11 +51,11 @@ export function screenDuties(source_id: string, c: Capture, policy: ScreeningPol
   return findings;
 }
 
-/** Whether the listing describes this kind of duty as something nobody has to do. */
-export function statesOptional(c: Capture, what: 'unrelated' | 'remote'): boolean {
-  return c.duties.some(
-    (d) =>
-      obligationOf(d) === 'optional' &&
-      (what === 'unrelated' ? isLabor(d) : d.kind === 'office_attendance'),
-  );
+/**
+ * Whether the listing says nobody has to do this duty. The catch-all kind never matches: two
+ * unnamed kinds of labor are not known to be the same one.
+ */
+export function statesOptional(c: Capture, kind: Duty['kind'] | undefined): boolean {
+  if (!kind || kind === 'other_operational_labor') return false;
+  return c.duties.some((d) => d.kind === kind && obligationOf(d) === 'optional');
 }

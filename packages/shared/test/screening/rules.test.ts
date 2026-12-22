@@ -404,6 +404,141 @@ describe('several sources', () => {
       ['review', 'conflicting_update'],
     ]);
   });
+  describe('an opening link outlives the address that proved it', () => {
+    const linked = { link: { source_id: 'src-2', url: ORIGINAL } };
+    const named = (name: string) => ({ parties: [{ role: 'employer' as const, name }] });
+    const revised = (before: ListingFacts, after: ListingFacts) =>
+      source('job_board', [
+        listing({ ...linked, ...before }),
+        listing({ sequence: 2, ...before, ...after }),
+      ]);
+    const juniper = { ...named('Juniper Example'), duties: [SHIFT] };
+
+    it('losing the address alone cannot clear an exclusion', () => {
+      expect(both(revised(juniper, {}), original())).toEqual([
+        ['reject', 'unrelated'],
+        ['reject', 'unrelated'],
+      ]);
+      const shift = original({ duties: [SHIFT] });
+      expect(both(revised(named('Juniper Example'), {}), shift)).toEqual([
+        ['reject', 'unrelated'],
+        ['reject', 'unrelated'],
+      ]);
+    });
+    it('goes to review once either listing may be about something else', () => {
+      const held = ['review', 'conflicting_update'];
+      expect(both(revised(juniper, named('Harbor Example')), original())[1]).toEqual(held);
+      expect(both(revised(juniper, { parties: [] }), original())[1]).toEqual(held);
+      const elsewhere = source('self_hiring_employer', [listing({ source_id: 'src-3' })], 'src-3');
+      const relinked = { link: { source_id: 'src-3', url: 'https://src-3.example/jobs/1' } };
+      expect(both(revised(juniper, relinked), original(), elsewhere)).toEqual([
+        ['reject', 'unrelated'],
+        held,
+        ['reject', 'unrelated'],
+      ]);
+    });
+  });
+  it('linked placements that name different clients are both held', () => {
+    const client = (name: string) => [
+      { role: 'payroll_agency', name: AGENCY.name } as const,
+      { role: 'end_client', name } as const,
+    ];
+    const placement = (theirs: string) =>
+      decisions(
+        request(
+          [
+            board({ parties: client('Juniper Example') }),
+            source(
+              'staffing_supplier',
+              [listing({ source_id: 'src-2', parties: client(theirs) })],
+              'src-2',
+            ),
+          ],
+          { opportunity: { type: 'consulting', variant: null, engagement: 'staff_placement' } },
+        ),
+      );
+    expect(placement('Juniper Example').map(brief)).toEqual([['continue'], ['continue']]);
+    const disputed = placement('Harbor Example');
+    expect(disputed.map(brief)).toEqual([
+      ['review', 'identity'],
+      ['review', 'identity'],
+    ]);
+    for (const d of disputed) {
+      const cited = d.reasons[0]!.evidence.map((e) => e.source_id);
+      expect(new Set(cited)).toEqual(new Set(['src-1', 'src-2']));
+    }
+  });
+  it('a payroll employer never disputes the employer or client a linked listing names', () => {
+    const supplier = source(
+      'staffing_supplier',
+      [
+        listing({
+          source_id: 'src-2',
+          parties: [
+            { role: 'employer', name: AGENCY.name },
+            { role: 'payroll_agency', name: AGENCY.name },
+            { role: 'end_client', name: 'Juniper Example' },
+          ],
+        }),
+      ],
+      'src-2',
+    );
+    expect(both(board({ parties: [EMPLOYER] }), supplier)).toEqual([['continue'], ['continue']]);
+  });
+  it('later evidence never rewrites what an earlier capture established', () => {
+    const boards = source('job_board', [
+      listing({ parties: [], link: { source_id: 'src-2', url: ORIGINAL } }),
+      listing({ sequence: 2 }),
+    ]);
+    const hidden = listing({
+      source_id: 'src-2',
+      parties: [{ role: 'employer', withheld: 'Employer: confidential.' }],
+    });
+    const disclosed = listing({ source_id: 'src-2', sequence: 3 });
+    const run = (...o: Observation[]) =>
+      decisions(request([boards, source('self_hiring_employer', o, 'src-2')]))[0]!;
+    const before = run(hidden);
+    expect(before.history.map((h) => h.status)).toEqual(['reject', 'continue']);
+    expect(run(hidden, disclosed).history).toEqual(before.history);
+  });
+  it('a current listing is reassessed when its original is read later', () => {
+    const late = listing({ source_id: 'src-2', sequence: 5 });
+    const d = decisions(request([board(), source('self_hiring_employer', [late], 'src-2')]))[0]!;
+    expect(brief(d)).toEqual(['continue']);
+    expect(d.history.map((h) => [h.status, ...h.reasons])).toEqual([['review', 'incomplete']]);
+  });
+  it('only wording about the same duty can dispute it', () => {
+    const second = (ours: ListingFacts, theirs: ListingFacts) =>
+      both(board(ours), original(theirs))[1];
+    expect(second({ duties: [WAREHOUSE] }, { duties: [OPTIONAL_SHIFT] })).toEqual([
+      'reject',
+      'unrelated',
+    ]);
+    // Two unnamed kinds of labor are not known to be the same one.
+    const other = (says: DutyFact['says']): DutyFact[] => [
+      { kind: 'other_operational_labor', says },
+    ];
+    expect(
+      second(
+        { duties: other([['required', 'in_person', 'Cleans the site']]) },
+        { duties: other([['optional', 'in_person', 'May help with parking']]) },
+      ),
+    ).toEqual(['reject', 'unrelated']);
+    // An optional office says nothing about where staff may live.
+    const visits: DutyFact = {
+      kind: 'office_attendance',
+      says: [['optional', 'in_person', 'The office is open to everyone']],
+    };
+    const noHome: ListingFacts = {
+      location: [{ mode: 'remote', residence: { rule: 'except', states: ['OH'] } }],
+    };
+    expect(second(noHome, { duties: [visits], location: [] })).toEqual(['reject', 'remote']);
+    expect(second({ duties: [OFFICE] }, { duties: [visits], location: [] })).toEqual([
+      'review',
+      'conflicting_update',
+      'remote_unconfirmed',
+    ]);
+  });
   it('a linked original must be read, name somebody and agree', () => {
     const unread = source('self_hiring_employer', [failure('blocked', 1, 'src-2')], 'src-2');
     expect(both(board(), unread)[0]).toEqual(['review', 'incomplete']);

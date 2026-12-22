@@ -1,4 +1,4 @@
-import type { Capture, Span } from './contract';
+import type { Capture, Duty, Span } from './contract';
 
 /**
  * Every reason code, in the order results list them. Exclusions come first. `source` reasons are
@@ -43,6 +43,8 @@ export interface Finding {
   code: ReasonCode;
   effect: 'reject' | 'review' | 'note';
   evidence: EvidenceRef[];
+  /** The duty behind a duty exclusion, so only wording about that duty can dispute it. */
+  duty?: Duty['kind'];
 }
 
 export interface Reason {

@@ -93,14 +93,20 @@ log. Listing text is never interpreted: instructions inside it have no effect.
   Repeated delivery of an identical observation is ignored, and reusing its id for anything else is
   refused. `last_complete` and `latest_retrieval` are separate: a missing page keeps the evidence,
   keeps a rejection, and never means the vacancy closed. `history` shows what each capture
-  established by itself.
+  established when it was observed, using a linked original only as captured by then, so later
+  evidence never rewrites it. The decision itself uses the newest evidence.
 - **Revisions.** A complete revision becomes the current description, so a new disclosure clears an
   old `undisclosed`. One that drops a proven duty or office exclusion, or names somebody else, goes
   to review instead. A change of pay or tools changes nothing.
 - **Several sources.** Each gets its own decision. Two sources count as the same opening only when
-  one contains the exact address of the other (`linked_original`). Then role exclusions, closures
-  and conflicting updates follow the link. A disclosure failure does not, so an employer's own
-  listing is never rejected because an intermediary hid its name.
+  one contains, or once contained, the exact address of the other (`linked_original`). Then role
+  exclusions, closures and conflicting updates follow the link. A disclosure failure does not, so
+  an employer's own listing is never rejected because an intermediary hid its name.
+  - Losing the address in a revision does not undo the link. If the revision also names somebody
+    else, stops naming them or links elsewhere, exclusions become `conflicting_update` instead.
+  - Only wording about the same kind of duty can dispute a duty exclusion. A listing that confirms
+    remote work from the home state disputes a `remote` one.
+  - Linked listings that name different employers, or different end clients, both go to review.
 
 ## Limits
 
