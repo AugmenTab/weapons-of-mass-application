@@ -51,7 +51,7 @@ Paths are relative to your home directory. `WMA_HOME` overrides the storage root
 | `~/.local/share/woma/config/personal.env` | Generated settings and database passwords | 0600 |
 | `~/.local/share/woma/config/owner-secret` | Owner sign-in secret | 0600 |
 | `~/.local/share/woma/files/` | Evidence and report files | 0700 |
-| `~/.local/share/woma/run/` | API pid and log, backup flag and run record, count of changes in progress | 0700 |
+| `~/.local/share/woma/run/` | API pid and log, backup flag and run records, count of changes in progress | 0700 |
 | `~/.local/share/woma/backups/` | Encrypted backups | 0700 |
 | `~/.config/woma/backup.key` | Backup key (`WMA_BACKUP_KEY_FILE` overrides); its folder keeps its own permissions | 0600 |
 | Docker volume `<project>_pgdata` | The database | – |
@@ -85,14 +85,26 @@ leave two things behind:
   folder (the instance's `backups/` or the `--out` folder), still holds the plain database dump
   and a copy of the file store. It is owner-only (0700), but it is not encrypted.
 
-Each run records its token and the exact staging folder in `run/backup-run.json` before it
-creates anything, so recovery removes exactly what that run made: never another run's or
-another instance's staging folder in the same output folder. Recovery happens:
+Each run records its token, its exact staging folder and the identity of its output folder in
+`run/backup-runs/<token>.json` before it creates anything, so recovery removes exactly what that
+run made: never another run's or another instance's staging folder in the same output folder.
+Recovery happens:
 
 1. **Automatically** at the start of the next backup, and on `pnpm personal:up`.
 2. **On demand** with `pnpm personal:backup --recover`. It says what it removed, or "no
    interrupted backup found". If a backup is still running it refuses and changes nothing; let
    that backup finish (it cleans up after itself).
+
+Writes always resume: an interrupted run's maintenance flag is lowered even when its files
+cannot be cleaned up yet.
+
+**If the output folder is unavailable** (a disconnected drive, a renamed or read-only folder, or
+an empty mount point where the drive used to be), the staging folder cannot be verified or
+removed. Recovery then reports `NOT YET REMOVED: unencrypted staging folder …` with the reason
+and keeps that run's record, and `--recover` exits with status 1. Reconnect the drive or fix the
+folder's permissions, then run `pnpm personal:backup --recover` again (it is also retried on every
+backup and start). The record is removed only once the folder is verifiably gone. The same
+applies if a backup's own cleanup fails at the end: it says so, and the next recovery retries.
 
 All three take the backup lock first, so recovery can never interfere with a backup that is
 actually running. Do not delete `run/maintenance` or a `.staging-*` folder by hand while a

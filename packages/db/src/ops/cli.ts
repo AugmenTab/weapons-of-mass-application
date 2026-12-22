@@ -18,8 +18,10 @@ import {
   createBackup,
   defaultKeyFile,
   openArchive,
+  backupRunRecords,
   recoverBackup,
   restoreBackup,
+  type PendingCleanup,
   type RecoveryResult,
 } from './backup';
 import { QuiesceError } from './quiesce';
@@ -113,9 +115,20 @@ export async function up(home: string): Promise<{ url: string; secretFile: strin
 function reportRecovery(r: RecoveryResult): void {
   if (!r.recovered) return;
   out('recovered an interrupted backup:');
-  if (r.stagingRemoved)
-    out(`  removed its unencrypted staging folder ${displayPath(r.stagingRemoved)}`);
   if (r.flagLowered) out('  lowered its maintenance flag; writes resume');
+  for (const s of r.stagingRemoved)
+    out(`  removed its unencrypted staging folder ${displayPath(s)}`);
+  reportPending(r.pending);
+}
+
+function reportPending(pending: PendingCleanup[]): void {
+  for (const p of pending) {
+    out(`  NOT YET REMOVED: unencrypted staging folder ${displayPath(p.staging)}: ${p.reason}.`);
+  }
+  if (pending.length) {
+    out('  Reconnect or fix that folder, then run pnpm personal:backup --recover (also retried on');
+    out('  every backup and start). Its record is kept until the folder is verifiably gone.');
+  }
 }
 
 function listeners(ports: string[]): string[] {
@@ -160,9 +173,10 @@ export async function status(home: string): Promise<{ ok: boolean; lines: string
   lines.push(
     `backup flag     ${existsSync(paths.maintenanceFile) ? 'present (writes paused)' : 'absent'}`,
   );
-  if (existsSync(paths.backupRunFile)) {
+  const runs = backupRunRecords(paths);
+  if (runs > 0) {
     lines.push(
-      'backup run      in progress, or interrupted: if no backup is running, run pnpm personal:backup --recover',
+      `backup runs     ${runs} in progress or awaiting cleanup: if no backup is running, run pnpm personal:backup --recover`,
     );
   }
   const ls = listeners([cfg.WMA_API_PORT, cfg.WMA_PG_PORT]);
@@ -221,10 +235,12 @@ async function main(argv: string[]): Promise<number> {
             throw e;
           });
           if (rec.recovered) reportRecovery(rec);
+          if (rec.pending.length) return 1;
           else out('no interrupted backup found');
           return 0;
         }
         const r = await createBackup(paths, cfg, { keyFile, outDir: arg(rest, '--out') });
+        if (r.recovered) reportRecovery(r.recovered);
         if (r.keyCreated) {
           out(
             `created backup key ${displayPath(keyFile)} (owner-only). Store a copy away from this machine;`,
@@ -234,6 +250,11 @@ async function main(argv: string[]): Promise<number> {
         out(`backup ${displayPath(r.archive)}`);
         out(`  ${r.bytes} bytes, sha256 ${r.sha256}`);
         out(`  ${r.manifest.components.length} components, schema ${r.manifest.schema.latest_tag}`);
+        const own = r.pendingCleanup.filter((p) => !r.recovered?.pending.includes(p));
+        if (own.length) {
+          out('the backup succeeded, but its staging folder could not be cleaned up:');
+          reportPending(own);
+        }
         return 0;
       }
       case 'restore': {

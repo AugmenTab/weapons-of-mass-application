@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -18,7 +19,7 @@ import {
   loadKey,
   openArchive,
   recoverBackup,
-  recoverInterruptedBackup,
+  recoverInterruptedBackups,
   type SnapshotDatabase,
 } from '../src/ops/backup';
 import { ensureWritableDir, writePrivateFile } from '../src/ops/instance';
@@ -467,28 +468,36 @@ await createBackup(personalPaths(process.env.W_HOME!), {} as never, {
     expect(mode(s.out)).toBe(0o750);
   }
 
+  const records = (paths: ReturnType<typeof instance>) =>
+    existsSync(paths.backupRunsDir) ? readdirSync(paths.backupRunsDir) : [];
+  const writesAdmitted = (paths: ReturnType<typeof instance>) => {
+    const gate = new WriteGate(paths.maintenanceFile, null);
+    const ok = gate.enter();
+    if (ok) gate.leave();
+    return ok;
+  };
+
   it('leaves writes paused and plain text behind; recovery undoes exactly that run', async () => {
     const s = setting();
     await killedMidSnapshot(s.paths.home, s.out, s.keyFile);
-    const gate = new WriteGate(s.paths.maintenanceFile, null);
     // What the reviewer found: the lock is free, but writes stay paused and the dump remains.
-    expect(gate.enter()).toBe(false);
+    expect(writesAdmitted(s.paths)).toBe(false);
     const [abandoned] = ownStaging(s.out);
     expect(readFileSync(join(s.out, abandoned!, 'content', 'db.dump'), 'utf8')).toBe(
       'SYNTHETIC PLAINTEXT DUMP',
     );
-    expect(existsSync(s.paths.backupRunFile)).toBe(true);
+    expect(records(s.paths)).toHaveLength(1);
 
     const r = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
     expect(r).toEqual({
       recovered: true,
-      stagingRemoved: join(s.out, abandoned!),
+      stagingRemoved: [join(s.out, abandoned!)],
       flagLowered: true,
+      pending: [],
     });
-    expect(gate.enter()).toBe(true);
-    gate.leave();
+    expect(writesAdmitted(s.paths)).toBe(true);
     expect(ownStaging(s.out)).toEqual([]);
-    expect(existsSync(s.paths.backupRunFile)).toBe(false);
+    expect(records(s.paths)).toEqual([]);
     expectOthersIntact(s);
     // Nothing left to recover the second time.
     expect((await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB })).recovered).toBe(false);
@@ -504,10 +513,114 @@ await createBackup(personalPaths(process.env.W_HOME!), {} as never, {
       outDir: s.out,
       snapshotDatabase: fakeDump(),
     });
+    expect(b.pendingCleanup).toEqual([]);
+    expect(b.recovered?.stagingRemoved).toHaveLength(1);
     expect(ownStaging(s.out)).toEqual([]);
     expect(existsSync(s.paths.maintenanceFile)).toBe(false);
-    expect(existsSync(s.paths.backupRunFile)).toBe(false);
+    expect(records(s.paths)).toEqual([]);
     (await openArchive(b.archive, s.keyFile)).cleanup();
+    expectOthersIntact(s);
+  });
+
+  it('an offline destination: writes resume, the cleanup stays pending, and finishes when it returns', async () => {
+    const s = setting();
+    await killedMidSnapshot(s.paths.home, s.out, s.keyFile);
+    const [abandoned] = ownStaging(s.out);
+    const away = `${s.out}.disconnected`;
+
+    // The drive is gone: nothing at the path.
+    renameSync(s.out, away);
+    const gone = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
+    expect(gone.flagLowered).toBe(true);
+    expect(gone.stagingRemoved).toEqual([]);
+    expect(gone.pending).toEqual([
+      {
+        staging: join(s.out, abandoned!),
+        reason: expect.stringMatching(/not available \(ENOENT\)/),
+      },
+    ]);
+    expect(writesAdmitted(s.paths)).toBe(true);
+    expect(records(s.paths)).toHaveLength(1); // kept for the retry
+
+    // An empty mount point where the drive used to be is not the same folder either.
+    mkdirSync(s.out);
+    const mountPoint = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
+    expect(mountPoint.pending[0]?.reason).toMatch(/is not the folder the backup wrote to/);
+    expect(records(s.paths)).toHaveLength(1);
+    rmSync(s.out, { recursive: true });
+
+    // The drive returns: the original staging folder is removed, and only that.
+    renameSync(away, s.out);
+    expect(ownStaging(s.out)).toEqual([abandoned]);
+    const back = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
+    expect(back).toEqual({
+      recovered: true,
+      stagingRemoved: [join(s.out, abandoned!)],
+      flagLowered: false,
+      pending: [],
+    });
+    expect(ownStaging(s.out)).toEqual([]);
+    expect(records(s.paths)).toEqual([]);
+    expect(writesAdmitted(s.paths)).toBe(true);
+    expectOthersIntact(s);
+  });
+
+  it('a read-only old destination: a new backup elsewhere succeeds, keeps the old cleanup pending', async () => {
+    const s = setting();
+    await killedMidSnapshot(s.paths.home, s.out, s.keyFile);
+    const [abandoned] = ownStaging(s.out);
+    chmodSync(s.out, 0o550);
+    try {
+      // A new backup to the instance's own folder.
+      const b = await createBackup(s.paths, cfg, {
+        lockDatabaseUrl: DB,
+        keyFile: s.keyFile,
+        snapshotDatabase: fakeDump(),
+      });
+      (await openArchive(b.archive, s.keyFile)).cleanup();
+      expect(b.pendingCleanup).toEqual([
+        {
+          staging: join(s.out, abandoned!),
+          reason: expect.stringMatching(/could not be removed \(EACCES\)/),
+        },
+      ]);
+      expect(writesAdmitted(s.paths)).toBe(true);
+      // The old run's record is kept; the new run removed only its own.
+      expect(records(s.paths)).toEqual([`${abandoned!.slice('.staging-'.length)}.json`]);
+    } finally {
+      chmodSync(s.out, 0o750);
+    }
+    const r = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
+    expect(r.stagingRemoved).toEqual([join(s.out, abandoned!)]);
+    expect(r.pending).toEqual([]);
+    expect(ownStaging(s.out)).toEqual([]);
+    expect(records(s.paths)).toEqual([]);
+    expectOthersIntact(s);
+  });
+
+  it('a run whose own cleanup fails still releases the lock and resumes writes, and keeps its record', async () => {
+    const s = setting();
+    const run = createBackup(s.paths, cfg, {
+      lockDatabaseUrl: DB,
+      keyFile: s.keyFile,
+      outDir: s.out,
+      // The destination turns read-only during the snapshot: publishing and cleanup both fail.
+      snapshotDatabase: fakeDump(() => chmodSync(s.out, 0o550)),
+    });
+    try {
+      await expect(run).rejects.toThrow(/EACCES/);
+      const lock = await acquireBackupLock(DB, { waitMs: 0 }); // released, not leaked
+      await lock.release();
+      expect(writesAdmitted(s.paths)).toBe(true);
+      expect(ownStaging(s.out)).toHaveLength(1);
+      expect(records(s.paths)).toHaveLength(1);
+    } finally {
+      chmodSync(s.out, 0o750);
+    }
+    const r = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
+    expect(r.stagingRemoved).toHaveLength(1);
+    expect(ownStaging(s.out)).toEqual([]);
+    expect(records(s.paths)).toEqual([]);
     expectOthersIntact(s);
   });
 
@@ -516,15 +629,23 @@ await createBackup(personalPaths(process.env.W_HOME!), {} as never, {
     const victim = fresh('victim');
     mkdirSync(victim);
     writeFileSync(join(victim, 'keep.txt'), 'keep');
+    mkdirSync(paths.backupRunsDir);
     writeFileSync(
-      paths.backupRunFile,
-      JSON.stringify({ token: 'd'.repeat(32), staging: victim, started_at: '', pid: 1 }),
+      join(paths.backupRunsDir, `${'d'.repeat(32)}.json`),
+      JSON.stringify({
+        token: 'd'.repeat(32),
+        staging: victim,
+        parent: { dev: '0', ino: '0' },
+        started_at: '',
+        pid: 1,
+      }),
     );
     raiseMaintenance(paths.maintenanceFile, 'e'.repeat(32)); // not this run's flag
-    expect(recoverInterruptedBackup(paths)).toEqual({
+    expect(recoverInterruptedBackups(paths)).toEqual({
       recovered: true,
-      stagingRemoved: null,
+      stagingRemoved: [],
       flagLowered: false,
+      pending: [],
     });
     expect(readFileSync(join(victim, 'keep.txt'), 'utf8')).toBe('keep');
     expect(existsSync(paths.maintenanceFile)).toBe(true);

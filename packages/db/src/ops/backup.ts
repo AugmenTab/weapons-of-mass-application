@@ -32,6 +32,7 @@ import {
   writePrivateFile,
 } from './instance';
 import {
+  displayPath,
   ownerUrl,
   personalPaths,
   resolveAbsolute,
@@ -196,6 +197,21 @@ function pgDumpSnapshot(paths: PersonalPaths, cfg: PersonalConfig): SnapshotData
   };
 }
 
+interface BackupCore {
+  archive: string;
+  sha256: string;
+  bytes: number;
+  manifest: BackupManifest;
+  keyCreated: boolean;
+}
+
+export interface BackupResult extends BackupCore {
+  /** What was undone of earlier interrupted runs before this one started. */
+  recovered: RecoveryResult | null;
+  /** Unencrypted staging folders not yet removed (this run's or earlier ones'), with why. */
+  pendingCleanup: PendingCleanup[];
+}
+
 export interface BackupOptions {
   keyFile: string;
   /** Destination folder. An existing one keeps its own mode; a missing one is created 0700. */
@@ -215,55 +231,142 @@ interface BackupRunRecord {
   token: string;
   /** Exactly `<output folder>/.staging-<token>`; nothing else is ever removed by recovery. */
   staging: string;
+  /** The output folder's identity when the run started, to recognise it again. */
+  parent: { dev: string; ino: string };
   started_at: string;
   pid: number;
 }
 
-export interface RecoveryResult {
-  /** An interrupted run was found and undone. */
-  recovered: boolean;
-  /** Its staging folder (plain-text dump and file copy), removed. */
-  stagingRemoved: string | null;
-  /** Its maintenance flag, lowered: writes resume. */
-  flagLowered: boolean;
+/** Cleanup that could not be completed; its run record is kept so a later recovery retries. */
+export interface PendingCleanup {
+  staging: string;
+  reason: string;
 }
 
+export interface RecoveryResult {
+  /** At least one interrupted run was found. */
+  recovered: boolean;
+  /** Staging folders (plain-text dump and file copy) verifiably removed. */
+  stagingRemoved: string[];
+  /** An interrupted run's maintenance flag was lowered: writes resume. */
+  flagLowered: boolean;
+  /** Staging folders that could not be verified or removed yet; retried by the next recovery. */
+  pending: PendingCleanup[];
+}
+
+const TOKEN = /^[0-9a-f]{32}$/;
 const stagingFor = (outDir: string, token: string) => join(outDir, `.staging-${token}`);
+const runRecordFile = (paths: PersonalPaths, token: string) =>
+  join(paths.backupRunsDir, `${token}.json`);
+const errCode = (e: unknown) => (e as NodeJS.ErrnoException).code ?? String(e);
+
+function folderId(dir: string): { dev: string; ino: string } {
+  const st = statSync(dir, { bigint: true });
+  return { dev: String(st.dev), ino: String(st.ino) };
+}
 
 /**
- * Undoes what an interrupted backup of this instance left: its exact staging folder and its
- * maintenance flag, both identified by the run record. Call only while holding the backup lock:
- * no backup of the instance is then running, so anything the record names is abandoned. Staging
- * folders of other runs or instances, even in the same output folder, are never touched.
+ * Removes one run's staging folder, but only once its output folder is verifiably the one the
+ * run wrote to: present, and the same folder (not an empty mount point where a drive used to be).
+ * `valid: false` means the record names no folder this run could have made: nothing is removed.
  */
-export function recoverInterruptedBackup(paths: PersonalPaths): RecoveryResult {
-  const result: RecoveryResult = { recovered: false, stagingRemoved: null, flagLowered: false };
-  let rec: BackupRunRecord | null = null;
-  try {
-    rec = JSON.parse(readFileSync(paths.backupRunFile, 'utf8')) as BackupRunRecord;
-  } catch {
-    rec = null;
+function cleanStaging(rec: BackupRunRecord): {
+  valid: boolean;
+  removed: boolean;
+  pending: PendingCleanup | null;
+} {
+  const staging = resolve(rec.staging);
+  if (staging !== rec.staging || !staging.endsWith(`${sep}.staging-${rec.token}`)) {
+    return { valid: false, removed: false, pending: null };
   }
-  if (rec && /^[0-9a-f]{32}$/.test(rec.token)) {
-    result.recovered = true;
-    const staging = resolve(rec.staging);
-    // Only the folder this run created: absolute, and named for its own token.
-    if (staging === rec.staging && staging.endsWith(`${sep}.staging-${rec.token}`)) {
-      if (existsSync(staging)) {
-        rmSync(staging, { recursive: true, force: true });
-        result.stagingRemoved = staging;
-      }
+  const parent = dirname(staging);
+  const pending = (reason: string) => ({
+    valid: true,
+    removed: false,
+    pending: { staging, reason },
+  });
+  let id: { dev: string; ino: string };
+  try {
+    id = folderId(parent);
+  } catch (e) {
+    return pending(`its output folder ${displayPath(parent)} is not available (${errCode(e)})`);
+  }
+  if (id.dev !== rec.parent?.dev || id.ino !== rec.parent?.ino) {
+    return pending(
+      `${displayPath(parent)} is not the folder the backup wrote to (another drive or folder is there now)`,
+    );
+  }
+  const existed = existsSync(staging);
+  try {
+    rmSync(staging, { recursive: true, force: true });
+  } catch (e) {
+    return pending(`it could not be removed (${errCode(e)})`);
+  }
+  if (existsSync(staging)) return pending('it could not be removed');
+  return { valid: true, removed: existed, pending: null };
+}
+
+function readRecords(paths: PersonalPaths): Array<{ file: string; rec: BackupRunRecord | null }> {
+  let names: string[] = [];
+  try {
+    names = readdirSync(paths.backupRunsDir).filter((n) => n.endsWith('.json'));
+  } catch {
+    return [];
+  }
+  return names.sort().map((n) => {
+    const file = join(paths.backupRunsDir, n);
+    try {
+      return { file, rec: JSON.parse(readFileSync(file, 'utf8')) as BackupRunRecord };
+    } catch {
+      return { file, rec: null };
     }
+  });
+}
+
+/** Run records still on disk: a backup in progress, or interrupted ones awaiting cleanup. */
+export function backupRunRecords(paths: PersonalPaths): number {
+  return readRecords(paths).length;
+}
+
+/**
+ * Undoes what interrupted backups of this instance left, run by run, each identified by its own
+ * record. Call only while holding the backup lock: no backup of the instance is then running, so
+ * every record is abandoned.
+ *
+ * Writes come first: a run's maintenance flag is lowered whatever happens to its files, so an
+ * unavailable destination never keeps writes paused. Its record is removed only once its staging
+ * folder is verifiably gone; otherwise the cleanup is reported as pending and retried next time.
+ * Staging folders of other runs or instances, even in the same output folder, are never touched.
+ */
+export function recoverInterruptedBackups(paths: PersonalPaths): RecoveryResult {
+  const result: RecoveryResult = {
+    recovered: false,
+    stagingRemoved: [],
+    flagLowered: false,
+    pending: [],
+  };
+  for (const { file, rec } of readRecords(paths)) {
+    if (!rec || !TOKEN.test(rec.token)) {
+      rmSync(file, { force: true }); // unreadable: names nothing that could be removed
+      continue;
+    }
+    result.recovered = true;
     if (existsSync(paths.maintenanceFile)) {
       lowerMaintenance(paths.maintenanceFile, rec.token);
-      result.flagLowered = !existsSync(paths.maintenanceFile);
+      if (!existsSync(paths.maintenanceFile)) result.flagLowered = true;
     }
+    const c = cleanStaging(rec);
+    if (c.removed) result.stagingRemoved.push(rec.staging);
+    if (c.pending) {
+      result.pending.push(c.pending);
+      continue; // keep the record: the cleanup is retried by the next recovery
+    }
+    rmSync(file, { force: true });
   }
-  rmSync(paths.backupRunFile, { force: true });
   return result;
 }
 
-/** Takes the backup lock and recovers an interrupted backup; `pnpm personal:backup --recover`. */
+/** Takes the backup lock and recovers interrupted backups; `pnpm personal:backup --recover`. */
 export async function recoverBackup(
   paths: PersonalPaths,
   cfg: PersonalConfig,
@@ -273,7 +376,7 @@ export async function recoverBackup(
     waitMs: opts.lockWaitMs ?? 0,
   });
   try {
-    return recoverInterruptedBackup(paths);
+    return recoverInterruptedBackups(paths);
   } finally {
     await lock.release();
   }
@@ -292,13 +395,7 @@ export async function createBackup(
   paths: PersonalPaths,
   cfg: PersonalConfig,
   opts: BackupOptions,
-): Promise<{
-  archive: string;
-  sha256: string;
-  bytes: number;
-  manifest: BackupManifest;
-  keyCreated: boolean;
-}> {
+): Promise<BackupResult> {
   const outDir = opts.outDir ? resolveAbsolute(opts.outDir) : paths.backupsDir;
   if (opts.outDir) ensureWritableDir(outDir);
   else ensurePrivateDir(outDir); // the instance's own backups folder
@@ -306,19 +403,53 @@ export async function createBackup(
   const lock = await acquireBackupLock(opts.lockDatabaseUrl ?? ownerUrl(cfg), {
     waitMs: opts.lockWaitMs,
   });
-  let staging: string | null = null;
+  let earlier: RecoveryResult | null = null;
+  let record: BackupRunRecord | null = null;
+  let outcome: { ok: true; value: BackupCore } | { ok: false; error: unknown };
   try {
-    // Holding the lock, first undo whatever an interrupted run left (writes paused, plain text).
-    recoverInterruptedBackup(paths);
+    // Holding the lock, first undo whatever interrupted runs left (writes paused, plain text).
+    earlier = recoverInterruptedBackups(paths);
     // Record exactly what this run will create before creating it, so recovery can find it.
-    staging = stagingFor(outDir, lock.token);
-    const record: BackupRunRecord = {
+    const staging = stagingFor(outDir, lock.token);
+    record = {
       token: lock.token,
       staging,
+      parent: folderId(outDir),
       started_at: new Date().toISOString(),
       pid: process.pid,
     };
-    writePrivateFile(paths.backupRunFile, JSON.stringify(record));
+    ensurePrivateDir(paths.backupRunsDir);
+    writePrivateFile(runRecordFile(paths, lock.token), JSON.stringify(record));
+    outcome = { ok: true, value: await snapshotAndSeal(staging) };
+  } catch (e) {
+    outcome = { ok: false, error: e };
+  }
+  // This run's own cleanup. It never throws, and the lock is released whatever happens.
+  let own: PendingCleanup | null = null;
+  try {
+    try {
+      lowerMaintenance(paths.maintenanceFile, lock.token);
+    } catch {
+      /* a recovery lowers it later: the record below is kept only for the staging folder */
+    }
+    if (record) {
+      const c = cleanStaging(record);
+      if (c.pending) own = c.pending;
+      else rmSync(runRecordFile(paths, record.token), { force: true });
+    }
+  } catch (e) {
+    own = { staging: record?.staging ?? outDir, reason: `cleanup failed (${errCode(e)})` };
+  } finally {
+    await lock.release();
+  }
+  if (!outcome.ok) throw outcome.error;
+  return {
+    ...outcome.value,
+    recovered: earlier,
+    pendingCleanup: [...(earlier?.pending ?? []), ...(own ? [own] : [])],
+  };
+
+  async function snapshotAndSeal(staging: string): Promise<BackupCore> {
     const { key, created } = loadKey(opts.keyFile, { create: true });
     mkdirSync(staging, { mode: 0o700 }); // 0700, whatever the folder's mode; never pre-existing
     const content = join(staging, 'content');
@@ -383,12 +514,6 @@ export async function createBackup(
       manifest,
       keyCreated: created,
     };
-  } finally {
-    if (staging) rmSync(staging, { recursive: true, force: true });
-    lowerMaintenance(paths.maintenanceFile, lock.token);
-    // Last: once the record is gone, nothing of this run remains to recover.
-    rmSync(paths.backupRunFile, { force: true });
-    await lock.release();
   }
 }
 
