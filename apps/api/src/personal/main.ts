@@ -36,6 +36,7 @@ export async function startPersonal(runtime: RuntimeConfig): Promise<void> {
     runtime,
     origins: [`http://127.0.0.1:${port}`, `http://localhost:${port}`],
     maintenanceFile: paths.maintenanceFile,
+    inflightFile: paths.inflightFile,
     webDist: env.WMA_WEB_DIST ?? WEB_DIST,
     filesDir: paths.filesDir,
   });

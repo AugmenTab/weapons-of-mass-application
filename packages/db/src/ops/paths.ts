@@ -20,8 +20,12 @@ export interface PersonalPaths {
   runDir: string;
   apiPidFile: string;
   apiLogFile: string;
-  /** Present while a backup quiesces writes. */
+  /** Present while a backup quiesces writes; holds the owning run's token. */
   maintenanceFile: string;
+  /** One backup of the instance at a time (see quiesce.ts). */
+  backupLockFile: string;
+  /** The API's count of state-changing requests in progress (see quiesce.ts). */
+  inflightFile: string;
   /** Kill switch: present means no dispatch or external action, whatever the configuration. */
   stopFile: string;
   backupsDir: string;
@@ -52,6 +56,8 @@ export function personalPaths(home: string): PersonalPaths {
     apiPidFile: join(runDir, 'api.pid'),
     apiLogFile: join(runDir, 'api.log'),
     maintenanceFile: join(runDir, 'maintenance'),
+    backupLockFile: join(runDir, 'backup.lock'),
+    inflightFile: join(runDir, 'inflight'),
     stopFile: join(h, 'STOP'),
     backupsDir: join(h, 'backups'),
   };

@@ -19,6 +19,8 @@ export interface PersonalAppOptions {
   origins: string[];
   /** Present while a backup quiesces writes. */
   maintenanceFile?: string | null;
+  /** Where the count of state-changing requests in progress is published for a backup. */
+  inflightFile?: string | null;
   /** Built web app (apps/web/dist); null serves the API only. */
   webDist?: string | null;
   /** Evidence and report storage root, checked by the status endpoint. */
@@ -52,7 +54,7 @@ export function createPersonalApp(opts: PersonalAppOptions) {
     legacyDenial(() => opts.db),
   );
   app.use('*', originGuard(origins));
-  app.use('*', maintenanceGuard(opts.maintenanceFile));
+  app.use('*', maintenanceGuard(opts.maintenanceFile, opts.inflightFile ?? null));
 
   app.get('/health', (c) => c.json({ status: 'ok', mode: opts.runtime.mode }));
 

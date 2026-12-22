@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs';
 import type { MiddlewareHandler } from 'hono';
 import type { Db } from '@wma/db';
+import { WriteGate } from '@wma/db/ops';
 import type { ExternalCapability } from '@wma/shared';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -38,16 +38,28 @@ export function originGuard(allowedOrigins: Set<string>): MiddlewareHandler {
   };
 }
 
-/** While a backup quiesces writes, state-changing requests wait for the user to retry. */
-export function maintenanceGuard(file: string | null | undefined): MiddlewareHandler {
+/**
+ * While a backup quiesces writes, state-changing requests wait for the user to retry. Requests
+ * admitted are counted, and the count is published for the backup to wait on (see quiesce.ts).
+ */
+export function maintenanceGuard(
+  file: string | null | undefined,
+  inflightFile: string | null = null,
+): MiddlewareHandler {
+  const gate = file ? new WriteGate(file, inflightFile) : null;
   return async (c, next) => {
-    if (file && isMutation(c.req.method) && existsSync(file)) {
+    if (!gate || !isMutation(c.req.method)) return next();
+    if (!gate.enter()) {
       return c.json(
         { code: 'maintenance', message: 'A backup is in progress. Try again in a moment.' },
         503,
       );
     }
-    await next();
+    try {
+      await next();
+    } finally {
+      gate.leave();
+    }
   };
 }
 

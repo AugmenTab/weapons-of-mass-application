@@ -41,7 +41,8 @@ export async function encryptArchive(src: string, dst: string, key: Buffer): Pro
   const header = Buffer.concat([MAGIC, keyId(key), iv]);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   cipher.setAAD(header);
-  const out = createWriteStream(dst, { mode: 0o600 });
+  // Never truncates an existing file: the destination must be new.
+  const out = createWriteStream(dst, { mode: 0o600, flags: 'wx' });
   out.write(header);
   await pipeline(createReadStream(src), cipher, out, { end: false });
   await new Promise<void>((res, rej) =>

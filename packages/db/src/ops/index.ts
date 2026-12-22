@@ -1,4 +1,5 @@
 export * from './paths';
+export * from './quiesce';
 export * from './stop';
 export * from './test-target';
 export * from './provision';
