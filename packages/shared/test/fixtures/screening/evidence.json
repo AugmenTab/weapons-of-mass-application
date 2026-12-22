@@ -1,0 +1,371 @@
+{
+  "description": "Synthetic scenarios for title claims, location evidence and source history. Deliveries are in arrival order; `sequence` is the order in which they were observed.",
+  "cases": [
+    {
+      "id": "R29",
+      "title": "Headline leaves out the Staff level the listing states",
+      "source": "recruiting_firm",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "identity": "employer_named",
+          "titles": "staff_omitted"
+        }
+      ],
+      "expected": {
+        "status": "review",
+        "reasons": ["seniority"],
+        "next_step": "resolve_internally"
+      }
+    },
+    {
+      "id": "R30",
+      "title": "Abbreviated and spelled-out titles agree",
+      "source": "self_hiring_employer",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "titles": "senior_abbreviated"
+        }
+      ],
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity"]
+      }
+    },
+    {
+      "id": "R31",
+      "title": "Named client, representation still to be verified",
+      "source": "recruiting_firm",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "identity": "employer_named"
+        }
+      ],
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity", "representation"]
+      }
+    },
+    {
+      "id": "R32",
+      "title": "Anonymous client and a title mismatch",
+      "source": "recruiting_firm",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "identity": "omitted",
+          "titles": "staff_omitted"
+        }
+      ],
+      "expected": {
+        "status": "reject",
+        "reasons": ["undisclosed"],
+        "next_step": "stop_source",
+        "unresolved": ["seniority"]
+      }
+    },
+    {
+      "id": "R33",
+      "title": "Page disappears after a full capture",
+      "source": "self_hiring_employer",
+      "deliveries": [
+        {
+          "sequence": 1
+        },
+        {
+          "sequence": 2,
+          "failure": "not_found"
+        }
+      ],
+      "expected": {
+        "status": "review",
+        "reasons": ["unavailable"],
+        "next_step": "recover_source",
+        "last_complete": 1,
+        "latest_retrieval": "not_found",
+        "vacancy": "unknown",
+        "history": [
+          {
+            "sequence": 1,
+            "status": "continue",
+            "reasons": [],
+            "superseded": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "R34",
+      "title": "Anonymous listing disappears",
+      "source": "recruiting_firm",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "identity": "omitted"
+        },
+        {
+          "sequence": 2,
+          "failure": "not_found"
+        }
+      ],
+      "expected": {
+        "status": "reject",
+        "reasons": ["undisclosed"],
+        "next_step": "stop_source",
+        "unresolved": ["unavailable"],
+        "last_complete": 1,
+        "latest_retrieval": "not_found",
+        "vacancy": "unknown",
+        "history": [
+          {
+            "sequence": 1,
+            "status": "reject",
+            "reasons": ["undisclosed"],
+            "superseded": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "R35",
+      "title": "Older outage delivered after a newer success",
+      "source": "self_hiring_employer",
+      "deliveries": [
+        {
+          "sequence": 2
+        },
+        {
+          "sequence": 1,
+          "failure": "error"
+        }
+      ],
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity"],
+        "last_complete": 2,
+        "latest_retrieval": "captured",
+        "vacancy": "listed",
+        "history": [
+          {
+            "sequence": 2,
+            "status": "continue",
+            "reasons": [],
+            "superseded": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "R36",
+      "title": "The same capture delivered twice",
+      "source": "self_hiring_employer",
+      "deliveries": [
+        {
+          "sequence": 1
+        },
+        {
+          "sequence": 1
+        }
+      ],
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity"],
+        "last_complete": 1,
+        "latest_retrieval": "captured",
+        "vacancy": "listed",
+        "history": [
+          {
+            "sequence": 1,
+            "status": "continue",
+            "reasons": [],
+            "superseded": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "R37",
+      "title": "A revised listing discloses the client",
+      "source": "recruiting_firm",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "identity": "omitted"
+        },
+        {
+          "sequence": 2,
+          "identity": "employer_named"
+        }
+      ],
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity", "representation"],
+        "last_complete": 2,
+        "latest_retrieval": "captured",
+        "vacancy": "listed",
+        "history": [
+          {
+            "sequence": 1,
+            "status": "reject",
+            "reasons": ["undisclosed"],
+            "superseded": true
+          },
+          {
+            "sequence": 2,
+            "status": "continue",
+            "reasons": [],
+            "superseded": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "R38",
+      "title": "Only a summary is left, with a name in it",
+      "source": "recruiting_firm",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "form": "summary",
+          "coverage": "partial",
+          "identity": "employer_named",
+          "location": "none"
+        }
+      ],
+      "expected": {
+        "status": "review",
+        "reasons": ["incomplete"],
+        "next_step": "recover_source",
+        "unresolved": ["remote_unconfirmed"],
+        "vacancy": "unknown",
+        "history": [
+          {
+            "sequence": 1,
+            "status": "review",
+            "reasons": ["incomplete"],
+            "superseded": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "R39",
+      "title": "Remote badge, employer states only a country",
+      "source": "self_hiring_employer",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "labels": ["remote"],
+          "location": "country_only"
+        }
+      ],
+      "expected": {
+        "status": "review",
+        "reasons": ["remote_unconfirmed"],
+        "next_step": "resolve_internally"
+      }
+    },
+    {
+      "id": "R40",
+      "title": "Remote, but not from the home state",
+      "source": "self_hiring_employer",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "labels": ["remote"],
+          "location": "home_excluded"
+        }
+      ],
+      "expected": {
+        "status": "reject",
+        "reasons": ["remote"],
+        "next_step": "stop_role"
+      }
+    },
+    {
+      "id": "R41",
+      "title": "Home state eligible, secondary state not",
+      "source": "self_hiring_employer",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "location": "home_only_list"
+        }
+      ],
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity"],
+        "warnings": [
+          {
+            "code": "portability",
+            "states": ["OR"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "R42",
+      "title": "Remote badge and a quarterly office day",
+      "source": "self_hiring_employer",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "labels": ["remote"],
+          "duty": "quarterly_office_day"
+        }
+      ],
+      "expected": {
+        "status": "reject",
+        "reasons": ["remote"],
+        "next_step": "stop_role"
+      }
+    },
+    {
+      "id": "R43",
+      "title": "Remote, with one mandatory shelf-stocking shift",
+      "source": "self_hiring_employer",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "duty": "shelf_stocking_shift"
+        }
+      ],
+      "expected": {
+        "status": "reject",
+        "reasons": ["unrelated"],
+        "next_step": "stop_role",
+        "unresolved": ["attendance"]
+      }
+    },
+    {
+      "id": "R44",
+      "title": "Remote, with compulsory site observation of unknown frequency",
+      "source": "self_hiring_employer",
+      "deliveries": [
+        {
+          "sequence": 1,
+          "duty": "onsite_observation"
+        }
+      ],
+      "expected": {
+        "status": "review",
+        "reasons": ["attendance"],
+        "next_step": "resolve_internally"
+      }
+    }
+  ]
+}

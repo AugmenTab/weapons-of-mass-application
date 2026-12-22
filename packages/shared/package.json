@@ -4,11 +4,13 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./screening": "./src/screening/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "screening:replay": "WOMA_SCREENING_TRACE=1 vitest run test/screening"
   },
   "dependencies": {
     "zod": "^4.0.0"
