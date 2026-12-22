@@ -468,6 +468,69 @@ describe('several sources', () => {
       expect(new Set(cited)).toEqual(new Set(['src-1', 'src-2']));
     }
   });
+  describe('a known client dispute lasts until a listing settles it', () => {
+    const client = (name: string): NonNullable<ListingFacts['parties']> => [
+      { role: 'payroll_agency', name: AGENCY.name },
+      { role: 'end_client', name },
+    ];
+    const link = { source_id: 'src-2', url: ORIGINAL };
+    const run = (after: ListingFacts | null, theirs: string[] = ['Harbor Example']) => {
+      const ours = [listing({ parties: client('Juniper Example'), link })];
+      if (after) ours.push(listing({ sequence: 2, ...after }));
+      const supplier = theirs.map((name, i) =>
+        listing({ source_id: 'src-2', sequence: i + 1, parties: client(name) }),
+      );
+      return decisions(
+        request([source('job_board', ours), source('staffing_supplier', supplier, 'src-2')], {
+          opportunity: { type: 'consulting', variant: null, engagement: 'staff_placement' },
+        }),
+      );
+    };
+    const cites = (d: ReturnType<typeof run>[number]) =>
+      new Set(
+        d.reasons
+          .find((r) => r.code === 'identity')
+          ?.evidence.map((e) => (e.kind === 'observation' ? '' : e.snapshot_id)),
+      );
+
+    it('dropping only the address keeps it open on both, citing both snapshots', () => {
+      expect(run(null).map(brief)).toEqual([
+        ['review', 'identity'],
+        ['review', 'identity'],
+      ]);
+      const d = run({ parties: client('Juniper Example') });
+      expect(d.map(brief)).toEqual([
+        ['review', 'identity'],
+        ['review', 'identity'],
+      ]);
+      for (const x of d) expect(cites(x)).toEqual(new Set(['src-1.v2', 'src-2.v1']));
+    });
+    it('silence does not settle it', () => {
+      const silent = { parties: client('Juniper Example').slice(0, 1) };
+      expect(brief(run({ ...silent, link })[1]!)).toEqual(['review', 'identity']);
+      expect(brief(run(silent)[1]!)).toEqual(['review', 'identity']);
+      expect(cites(run(silent)[1]!)).toEqual(new Set(['src-1.v1', 'src-2.v1']));
+    });
+    it('naming a third client does not settle it either', () => {
+      expect(brief(run({ parties: client('Maple Example') })[1]!)).toEqual(['review', 'identity']);
+    });
+    it('is settled for the other listing once this one agrees', () => {
+      const d = run({ parties: client('Harbor Example') });
+      // This listing changed its own client, which stays its own question.
+      expect(d.map(brief)).toEqual([['review', 'identity'], ['continue']]);
+    });
+    it('a listing that was never in dispute is not held by an unlinked renaming', () => {
+      const d = run({ parties: client('Maple Example') }, ['Juniper Example']);
+      expect(d.map(brief)).toEqual([['review', 'identity'], ['continue']]);
+    });
+    it('a client the original changes afterwards is disputed without the address too', () => {
+      const d = run({ parties: client('Juniper Example') }, ['Juniper Example', 'Harbor Example']);
+      expect(d.map(brief)).toEqual([
+        ['review', 'identity'],
+        ['review', 'identity'],
+      ]);
+    });
+  });
   it('a payroll employer never disputes the employer or client a linked listing names', () => {
     const supplier = source(
       'staffing_supplier',

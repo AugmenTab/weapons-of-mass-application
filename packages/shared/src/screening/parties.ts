@@ -40,20 +40,22 @@ export function isDirect(source: ScreeningSource, c: Capture): boolean {
   return source.role === 'self_hiring_employer';
 }
 
-type Listed = { source: ScreeningSource; capture: Capture };
+export type Listed = { source: ScreeningSource; captures: readonly Capture[] };
 
 /**
- * Linked listings of one opening that name different employers, or different end clients. Roles
- * are never mixed, and a firm that only runs payroll or publishes is not a rival employer.
+ * Linked listings of one opening that name different employers, or different end clients. Each side
+ * is taken at the last capture that named the role: a later one that is silent settles nothing.
+ * Roles are never mixed, and a firm that only runs payroll or publishes is not a rival employer.
  */
 export function linkedPartyConflicts(a: Listed, b: Listed): Finding[] {
-  const parties = ({ source, capture }: Listed, role: 'employer' | 'end_client') => {
-    const operators = new Set([
-      ...partyKeys(capture, 'publisher'),
-      ...partyKeys(capture, 'payroll_agency'),
-    ]);
-    const all = named(capture, role);
-    return isDirect(source, capture) ? all : all.filter((p) => !operators.has(p.key));
+  const parties = ({ source, captures }: Listed, role: 'employer' | 'end_client') => {
+    const perCapture = captures.map((c) => {
+      const all = named(c, role);
+      if (isDirect(source, c)) return all;
+      const operators = new Set([...partyKeys(c, 'publisher'), ...partyKeys(c, 'payroll_agency')]);
+      return all.filter((p) => !operators.has(p.key));
+    });
+    return perCapture.findLast((list) => list.length > 0) ?? [];
   };
   return (['employer', 'end_client'] as const).flatMap((role): Finding[] => {
     const [ours, theirs] = [parties(a, role), parties(b, role)];
@@ -127,9 +129,8 @@ export function screenParties(
     dispute(quote(c.hiring_for.evidence));
   }
   if (original?.capture) {
-    findings.push(
-      ...linkedPartyConflicts({ source, capture: c }, { ...original, capture: original.capture }),
-    );
+    const theirs = { source: original.source, captures: [original.capture] };
+    findings.push(...linkedPartyConflicts({ source, captures: [c] }, theirs));
   }
   if (findings.length) return findings;
 

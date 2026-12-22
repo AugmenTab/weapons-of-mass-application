@@ -90,6 +90,7 @@ log. Listing text is never interpreted: instructions inside it have no effect.
 - **Location.** Judged from the listing's own words. A badge neither confirms remote work nor
   softens an exclusion. Other states in the policy only produce a `portability` warning.
 - **History.** `sequence` decides order and must agree with `observed_at`; ties are refused.
+  `observed_at` takes at most three decimals of a second; anything finer is refused, not rounded.
   Repeated delivery of an identical observation is ignored, and reusing its id for anything else is
   refused. `last_complete` and `latest_retrieval` are separate: a missing page keeps the evidence,
   keeps a rejection, and never means the vacancy closed. `history` shows what each capture
@@ -107,6 +108,8 @@ log. Listing text is never interpreted: instructions inside it have no effect.
   - Only wording about the same kind of duty can dispute a duty exclusion. A listing that confirms
     remote work from the home state disputes a `remote` one.
   - Linked listings that name different employers, or different end clients, both go to review.
+    That lasts until one of them names the same party as the other. Dropping the address or the
+    name settles nothing.
 
 ## Limits
 

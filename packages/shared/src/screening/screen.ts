@@ -33,6 +33,7 @@ import {
   samePartiesAs,
   screenParties,
   type LinkedOriginal,
+  type Listed,
 } from './parties';
 
 /** The one thing a caller may do next. None of them applies, contacts anyone or ranks. */
@@ -247,26 +248,37 @@ function assess(request: ScreeningRequest, source: ScreeningSource): Standing {
 const latestRetrieval = (s: ScreeningSource) =>
   s.observations.findLast((o) => o.kind !== 'capture' || o.form === 'listing');
 
+/** What a source's listings name, optionally only up to one of its captures. */
+const listed = (s: Standing, until?: Capture): Listed => ({
+  source: s.source,
+  captures: until ? s.listings.slice(0, s.listings.indexOf(until) + 1) : s.listings,
+});
+
+/** The last listing text of `a` that contained the exact address of `b`. */
+const proofOf = (a: Standing, b: Standing): Capture | undefined =>
+  a.listings.findLast((c) => c.linked_original?.source_id === b.source.source_id);
+
+const disagree = (a: Listed, b: Listed) => linkedPartyConflicts(a, b).length > 0;
+
 /**
  * How firmly one listing's exact links tie it to another source. A link proven once still holds
- * when a revision loses the address, unless the revision names somebody else, stops naming them or
- * links elsewhere: then it may be another opening, and the tie is only `uncertain`.
+ * when a revision loses the address, unless the revision itself names somebody else, stops naming
+ * them or links elsewhere: then it may be another opening, and the tie is only `uncertain`. A
+ * disagreement that was already there does not loosen the tie.
  */
 function linkTo(a: Standing, b: Standing): 'proven' | 'uncertain' | null {
-  const target = b.source.source_id;
-  const proof = a.listings.findLast((c) => c.linked_original?.source_id === target);
+  const proof = proofOf(a, b);
   if (!proof) return null;
   if (a.basis.includes(proof)) return 'proven';
-  const now = a.current;
-  const moved = a.basis.some((c) => c.linked_original);
-  const apart =
-    now &&
-    b.current &&
-    linkedPartyConflicts(
-      { source: a.source, capture: now },
-      { source: b.source, capture: b.current },
-    ).length > 0;
-  return now && !moved && !apart && samePartiesAs(proof, now) ? 'proven' : 'uncertain';
+  if (!a.current || a.basis.some((c) => c.linked_original)) return 'uncertain';
+  const parted = disagree(listed(a), listed(b)) && !disagree(listed(a, proof), listed(b));
+  return !parted && samePartiesAs(proof, a.current) ? 'proven' : 'uncertain';
+}
+
+/** Whether `a` already disagreed with `b` about the parties while it still linked there. */
+function disputedWhileLinked(a: Standing, b: Standing): boolean {
+  const proof = proofOf(a, b);
+  return proof !== undefined && disagree(listed(a, proof), listed(b));
 }
 
 /** Every source tied to this one, directly or through others, and whether the tie is proven. */
@@ -299,12 +311,10 @@ function carried(
 ): Finding[] {
   const { remote } = policy;
   return [...linked].flatMap(([from, proven]) => {
+    // An uncertain tie raises no new dispute, but it does not settle a known one either.
     const parties =
-      proven && to.current?.form === 'listing' && from.current?.form === 'listing'
-        ? linkedPartyConflicts(
-            { source: to.source, capture: to.current },
-            { source: from.source, capture: from.current },
-          )
+      proven || disputedWhileLinked(to, from) || disputedWhileLinked(from, to)
+        ? linkedPartyConflicts(listed(to), listed(from))
         : [];
     const facts = from.findings.flatMap((f): Finding[] => {
       if (f.code === 'closed' || f.code === 'conflicting_update') return [f];

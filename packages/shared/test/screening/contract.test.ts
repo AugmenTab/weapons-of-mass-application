@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as shared from '../../src/index';
-import { partyKey, screeningDigest, validateScreening } from '../../src/screening';
+import { partyKey, screeningDigest, screenVacancy, validateScreening } from '../../src/screening';
 import { closure, failure, listing, request, source } from './builder';
 
 const direct = (...o: Parameters<typeof source>[1]) => request([source('self_hiring_employer', o)]);
@@ -230,6 +230,43 @@ describe('screening history', () => {
     expect(order(listing(), early)).toEqual(['order_conflict']);
   });
 
+  it('refuses times finer than a millisecond, which could not be ordered', () => {
+    const timed = (sequence: number, observed_at: string) => ({
+      ...listing({ sequence }),
+      observed_at,
+    });
+    const day = '2026-12-01T12:00:00';
+    expect(order(timed(1, `${day}.000900Z`), timed(2, `${day}.000100Z`))).toHaveLength(2);
+    expect(codes(direct(timed(1, `${day}.0001Z`)))).toEqual(['custom']);
+    expect(codes(direct(timed(1, `${day}.0001+01:00`)))).toEqual(['custom']);
+    expect(order(timed(1, `${day}.001Z`), timed(2, `${day}.002Z`))).toEqual([1, 2]);
+    expect(order(timed(1, `${day}.002Z`), timed(2, `${day}.001Z`))).toEqual(['order_conflict']);
+    // The same moment written with an offset is still the same moment.
+    expect(order(timed(1, `${day}Z`), timed(2, '2026-12-01T13:00:00.000+01:00'))).toEqual([1, 2]);
+  });
+  it('an original first read a moment later is not part of the earlier history', () => {
+    const run = (ours: string, theirs: string) => {
+      const link = { source_id: 'src-2', url: 'https://src-2.example/jobs/1' };
+      return screenVacancy(
+        request([
+          source('job_board', [{ ...listing({ parties: [], link }), observed_at: ours }]),
+          source(
+            'self_hiring_employer',
+            [{ ...listing({ source_id: 'src-2' }), observed_at: theirs }],
+            'src-2',
+          ),
+        ]),
+      );
+    };
+    const day = '2026-12-01T12:00:00';
+    expect(run(`${day}.000100Z`, `${day}.000900Z`).ok).toBe(false);
+    expect(run(`${day}.001Z`, `${day}.002Z`)).toMatchObject({
+      decisions: [
+        { status: 'continue', history: [{ status: 'review', reasons: ['incomplete'] }] },
+        {},
+      ],
+    });
+  });
   it('refuses the same source twice', () => {
     const two = [source('job_board', [listing()]), source('job_board', [listing()])];
     expect(codes(request(two))).toContain('duplicate_source');

@@ -183,11 +183,19 @@ export const SectionName = z.enum([
   'other',
 ]);
 
+/**
+ * An instant, to the millisecond at most. Finer times are refused: they would compare as equal and
+ * let later evidence pass for earlier.
+ */
+const ObservedAt = z.iso
+  .datetime({ offset: true })
+  .refine((t) => !/\.\d{4}/.test(t) && !Number.isNaN(Date.parse(t)));
+
 const observed = {
   source_id: Id,
   /** Position in this source's history. Decides order; must agree with `observed_at`. */
   sequence: z.number().int().min(0),
-  observed_at: z.iso.datetime({ offset: true }),
+  observed_at: ObservedAt,
   method: z.enum(['page', 'api', 'email', 'manual']),
 };
 const content = {
