@@ -461,3 +461,170 @@ describe('one posting, one candidacy (review P1)', () => {
     expect(await ledger.listLedgerSubmittedJobKeys(T.handle, T.userId)).toHaveLength(1);
   });
 });
+
+describe('effective posting identity (review round 2)', () => {
+  const lines = LEGACY.split('\n');
+  const header = lines[0]!;
+  const row = (id: string) => lines.find((l) => l.startsWith(`${id},`))!;
+  const csv = (...rs: string[]) => [header, ...rs].join('\n') + '\n';
+  const A101 = 'https://acorn.example/jobs/101';
+  const A100 = 'https://acorn.example/jobs/100';
+  // A02 with a refused date (February 30) and another posting's address.
+  const badA02 = row('A02').replace(A101, A100).replace('2026-12-13T00:02:00-06:00', '2026-02-30');
+  const Z01 = row('A01').replace(/^A01,A,/, 'Z01,Z,');
+  const k = () => `req-${randomUUID()}`;
+  const submittedFor = async (tenant: string, url: string) =>
+    Number(
+      (
+        await env.owner.query(
+          `select count(distinct a.subject_id) from ledger_activities a
+             join ledger_events e on e.tenant_id = a.tenant_id and e.activity_id = a.id
+            where a.tenant_id = $1 and a.kind = 'application' and a.result = 'submitted'
+              and not a.voided and e.revision = (select max(x.revision) from ledger_events x where x.tenant_id = e.tenant_id and x.activity_id = e.activity_id) and e.posting_url like $2`,
+          [tenant, `${url}%`],
+        )
+      ).rows[0].count,
+    );
+  const recordByHand = (T: { handle: never; userId: string }, url: string, org = 'Acorn Example') =>
+    ledger.recordActivity(
+      T.handle,
+      T.userId,
+      {
+        idempotency_key: k(),
+        classification: { type: 'employment', variant: 'primary' },
+        kind: 'application',
+        new_organization: { display_name: org },
+        new_opportunity: { role_title: 'Backend Engineer', url },
+        duplicate_decision: { confirm_new: true },
+        facts: { occurred: { precision: 'date', date: '2026-12-10' }, result: 'submitted' },
+      },
+      deps,
+    );
+
+  it('a saved application corrected to the posting after a preview stops the old selection', async () => {
+    const T = await env.makeTenant();
+    const manual = await recordByHand(T as never, A100);
+    const file = csv(row('A01'), row('A02'));
+    const p = await ledger.previewImport(T.handle, T.userId, { csv: file });
+    expect(p.rows.map((r) => r.status)).toEqual(['valid', 'valid']);
+    await ledger.correctActivity(
+      T.handle,
+      T.userId,
+      manual.activity_id,
+      {
+        idempotency_key: k(),
+        expected_revision: 1,
+        reason: 'It was the 101 posting',
+        changes: { posting_url: A101 },
+      },
+      deps,
+    );
+    // A fresh preview sees it; the old selection is refused and nothing is written.
+    const fresh = await ledger.previewImport(T.handle, T.userId, { csv: file });
+    expect(fresh.rows[0]).toMatchObject({
+      status: 'review',
+      duplicate_of: { match: `opportunity:${manual.opportunity_id}` },
+    });
+    const before = await count('ledger_events', T.id);
+    await expect(
+      ledger.commitImport(
+        T.handle,
+        T.userId,
+        { csv: file, batch_key: batch(), include: ['A01', 'A02'] },
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: 'needs_review' });
+    expect(await count('ledger_events', T.id)).toBe(before);
+    expect(await submittedFor(T.id, A101)).toBe(1);
+    // The address it was created with no longer matches it.
+    const old = csv(row('A01').replace('/jobs/101?utm_source=demo', '/jobs/100'));
+    expect((await ledger.previewImport(T.handle, T.userId, { csv: old })).rows[0]!.status).toBe(
+      'valid',
+    );
+  });
+
+  it('manual entry matches a corrected posting, and no longer the original one', async () => {
+    const T = await env.makeTenant();
+    const manual = await recordByHand(T as never, A100);
+    await ledger.correctActivity(
+      T.handle,
+      T.userId,
+      manual.activity_id,
+      {
+        idempotency_key: k(),
+        expected_revision: 1,
+        reason: 'Wrong link',
+        changes: { posting_url: A101 },
+      },
+      deps,
+    );
+    const attempt = (url: string) =>
+      ledger.recordActivity(
+        T.handle,
+        T.userId,
+        {
+          idempotency_key: k(),
+          classification: { type: 'employment', variant: 'primary' },
+          kind: 'application',
+          new_organization: { display_name: 'Other Example' },
+          new_opportunity: { role_title: 'Different Title', url },
+          facts: { occurred: { precision: 'date', date: '2026-12-12' }, result: 'submitted' },
+        },
+        deps,
+      );
+    await expect(attempt(`${A101}?ref=x`)).rejects.toMatchObject({
+      code: 'possible_duplicate',
+      detail: { candidates: [{ opportunity_id: manual.opportunity_id, reason: 'same_posting' }] },
+    });
+    await expect(attempt(A100)).resolves.toMatchObject({ revision: 1 });
+  });
+
+  it('a refused row never decides which posting an application is for, in either order', async () => {
+    for (const order of [
+      [badA02, row('A01'), Z01],
+      [row('A01'), badA02, Z01],
+    ]) {
+      const T = await env.makeTenant();
+      const file = csv(...order);
+      const p = await ledger.previewImport(T.handle, T.userId, { csv: file });
+      const by = Object.fromEntries(p.rows.map((r) => [r.external_id, r]));
+      expect(by.A02!.status).toBe('invalid');
+      expect(by.A01!.status).toBe('valid');
+      expect(by.Z01).toMatchObject({ status: 'review', duplicate_of: { match: 'row:A01' } });
+      await expect(
+        ledger.commitImport(
+          T.handle,
+          T.userId,
+          { csv: file, batch_key: batch(), include: ['A01', 'Z01'] },
+          deps,
+        ),
+      ).rejects.toMatchObject({ code: 'needs_review', detail: { rows: ['Z01'] } });
+      const r = await ledger.commitImport(
+        T.handle,
+        T.userId,
+        { csv: file, batch_key: batch(), include: ['A01'] },
+        deps,
+      );
+      expect(r.accepted.map((a) => a.external_id)).toEqual(['A01']);
+      const opp = await env.owner.query(
+        `select source_url from ledger_opportunities where tenant_id = $1`,
+        [T.id],
+      );
+      expect(opp.rows.map((o) => o.source_url)).toEqual([`${A101}?utm_source=demo`]);
+      expect(await submittedFor(T.id, A101)).toBe(1);
+      expect(await submittedFor(T.id, A100)).toBe(0);
+    }
+  });
+
+  it('valid rows of one application naming different postings are refused together', async () => {
+    const T = await env.makeTenant();
+    const file = csv(row('A01'), row('A02').replace(A101, A100), row('B01'));
+    const p = await ledger.previewImport(T.handle, T.userId, { csv: file });
+    const by = Object.fromEntries(p.rows.map((r) => [r.external_id, r]));
+    for (const id of ['A01', 'A02']) {
+      expect(by[id]!.status).toBe('invalid');
+      expect(by[id]!.issues.map((i) => i.code)).toContain('conflicting_posting');
+    }
+    expect(by.B01!.status).toBe('valid');
+  });
+});

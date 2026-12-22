@@ -33,6 +33,7 @@ import {
 } from '../schema';
 import { type LedgerDeps, recordInTx } from './commands';
 import { LedgerValidationError, LedgerConflictError } from './errors';
+import { candidaciesByPosting } from './identity';
 import { canonicalJson, lockLedger, normalizeName, sha256Hex } from './util';
 
 // ---------------------------------------------------------------------------------------------
@@ -624,7 +625,13 @@ async function planRows(
   tenantId: string,
   userId: string,
   req: ImportRequest,
-): Promise<{ preview: ImportPreview; rows: PlannedRow[]; existing: Existing; namespace: string }> {
+): Promise<{
+  preview: ImportPreview;
+  rows: PlannedRow[];
+  existing: Existing;
+  namespace: string;
+  postingUrls: Map<string, string | null>;
+}> {
   const { header, records } = parseCsv(req.csv);
   const layout = resolveLayout(header, req.format, req.mapping);
   const namespace = req.namespace ?? layout.format;
@@ -868,11 +875,43 @@ async function planRows(
   // has a candidacy recorded anywhere (manual entry, another source, or an earlier import in this
   // namespace), or belongs to an earlier new candidacy in this file, needs an explicit decision.
   // Rows of a candidacy that already exists are follow-ups and never flagged.
+  //
+  // A new opening's posting comes only from rows that will import: its applications and attempts
+  // first, its other rows only when no application names an address. Refused, changed or
+  // already-imported rows never decide it. Eligible rows naming different postings are refused
+  // together: one application is for one posting, and the file must say which.
+  const postingUrls = new Map<string, string | null>();
+  const eligible = (r: PlannedRow) => r.status === 'valid' || r.status === 'review';
+  const groups = new Map<string, PlannedRow[]>();
+  for (const r of rows) {
+    if (r.type !== 'employment' || !r.opportunityKey || existing.opps.has(r.opportunityKey))
+      continue;
+    groups.set(r.opportunityKey, [...(groups.get(r.opportunityKey) ?? []), r]);
+  }
+  for (const [key, group] of groups) {
+    const named = group.filter((r) => eligible(r) && r.url);
+    const keyOf = (r: PlannedRow) => dedupeKey({ ats: null, atsJobId: null, url: r.url! });
+    const distinct = new Map<string, PlannedRow>();
+    for (const r of named) if (!distinct.has(keyOf(r))) distinct.set(keyOf(r), r);
+    if (distinct.size > 1) {
+      const where = [...distinct.values()].map((r) => `${r.externalId} (line ${r.line})`);
+      for (const r of group.filter(eligible))
+        invalidate(
+          r,
+          issue(
+            'url',
+            'conflicting_posting',
+            `The rows of ${key} name different postings: ${where.join(', ')}. One application is for one posting; correct the file.`,
+          ),
+        );
+      postingUrls.set(key, null);
+      continue;
+    }
+    const primary = named.find((r) => r.kind === 'application' || r.kind === 'attempt');
+    postingUrls.set(key, (primary ?? named[0])?.url ?? null);
+  }
   const postingKeyOf = (r: PlannedRow): string | null => {
-    if (r.type !== 'employment' || !r.opportunityKey) return null;
-    const known = existing.opps.get(r.opportunityKey);
-    if (known) return known.matchKey;
-    const url = rows.find((x) => x.opportunityKey === r.opportunityKey && x.url)?.url;
+    const url = r.opportunityKey ? postingUrls.get(r.opportunityKey) : null;
     return url ? dedupeKey({ ats: null, atsJobId: null, url }) : null;
   };
   const candidacies = new Map<string, { first: PlannedRow; postingKey: string }>();
@@ -883,21 +922,13 @@ async function planRows(
     if (postingKey) candidacies.set(r.subjectKey, { first: r, postingKey });
   }
   if (candidacies.size) {
-    const keys = [...new Set([...candidacies.values()].map((c) => c.postingKey))];
-    const found = await tx.execute<{ id: string; match_key: string; label: string }>(sql`
-      select o.id, o.match_key, o.label
-        from ledger_opportunities o
-       where o.tenant_id = ${tenantId} and o.user_id = ${userId} and o.domain = 'employment'
-         and o.match_key in (${sql.join(
-           keys.map((k) => sql`${k}`),
-           sql`, `,
-         )})
-         and exists (select 1 from ledger_subjects s
-                      where s.tenant_id = o.tenant_id and s.opportunity_id = o.id
-                        and s.kind = 'candidacy')
-       order by o.created_at, o.id`);
-    const recorded = new Map<string, { id: string; label: string }>();
-    for (const f of found.rows) if (!recorded.has(f.match_key)) recorded.set(f.match_key, f);
+    // Recorded openings are matched by their effective identity now (corrections included).
+    const recorded = await candidaciesByPosting(
+      tx,
+      tenantId,
+      userId,
+      [...candidacies.values()].map((c) => c.postingKey),
+    );
     const firstInFile = new Map<string, PlannedRow>();
     for (const [subjectKey, c] of candidacies) {
       const hit = recorded.get(c.postingKey);
@@ -952,6 +983,7 @@ async function planRows(
     namespace,
     existing,
     rows,
+    postingUrls,
     preview: {
       format: layout.format,
       namespace,
@@ -1044,7 +1076,12 @@ export async function commitImport(
         ),
       );
     if (prior) return { ...(prior.result as ImportResult), replayed: true };
-    const { preview, rows, existing, namespace } = await planRows(tx, handle.tenantId, userId, req);
+    const { preview, rows, existing, namespace, postingUrls } = await planRows(
+      tx,
+      handle.tenantId,
+      userId,
+      req,
+    );
     const include = req.include ? new Set(req.include) : null;
     const selected = rows.filter(
       (r) =>
@@ -1099,8 +1136,8 @@ export async function commitImport(
       const known = oppIds.get(r.opportunityKey) ?? existing.opps.get(r.opportunityKey)?.id;
       if (known) return known;
       const org = await orgFor(r);
-      const group = rows.filter((x) => x.opportunityKey === r.opportunityKey);
-      const url = group.map((x) => x.url).find(Boolean) ?? null;
+      // The posting the preview derived from eligible rows (never a refused row's address).
+      const url = postingUrls.get(r.opportunityKey) ?? null;
       const [o] = await tx
         .insert(ledgerOpportunities)
         .values({

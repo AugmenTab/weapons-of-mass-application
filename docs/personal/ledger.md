@@ -79,10 +79,20 @@ link in the preview (`organization_map`). Re-importing an unchanged row reports 
 imported*. A row that changed since it was imported is a *conflict*: correct the activity
 instead.
 
-One posting is one application unless you say otherwise. A new candidacy whose posting (compared
-without tracking parameters such as `utm_source`) already has an application recorded, whether
-by hand, from another source or from an earlier import into the same namespace, is marked
-*check first*. So is a second candidacy for the same posting within one file, whatever the row
+One posting is one application unless you say otherwise. Which posting an application is for is
+decided by one rule everywhere (import, manual entry and the already-applied filter of job
+search): an ATS job id if the opening has one; otherwise the posting address of the
+application's latest revision, so a correction moves it and an address cleared on purpose leaves
+it with none; only an application that never named an address of its own uses the address its
+opening was created with. Addresses are compared without tracking parameters such as
+`utm_source`.
+
+In an import, a new application's posting comes only from rows that will import: its
+application and attempt rows first, its other rows only when those name no address. A refused
+row never decides it. Rows of one application that name different postings are refused together
+(`conflicting_posting`). A new candidacy whose posting already has an application recorded,
+whether by hand, from another source or from an earlier import into the same namespace, is
+marked *check first*. So is a second candidacy for the same posting within one file, whatever the row
 order. Follow-ups on the same candidacy (a confirmation, an interview) are never marked. A
 *check first* row is not ticked and cannot be ticked until you confirm that it is a different
 application; the commit carries that confirmation (`confirm_duplicates`) bound to the exact match
