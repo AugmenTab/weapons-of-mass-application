@@ -235,6 +235,33 @@ describe('employment history oracle (02-A)', () => {
     expect(w).toHaveLength(1);
     expect(w[0]!.message).toContain('Cedar Example');
     expect(d.evidence.find((e) => e.link_id === links.C01.link_id)!.available).toBe(false);
+    // A missing receipt is a material omission: the report is incomplete, the count is not.
+    expect(d.incomplete).toBe(true);
+    expect((await create(o, employment('2026-12-20', '2026-12-26'))).data.incomplete).toBe(false);
+  });
+
+  it('a receipt missing from a confirmation is named once, with or without its submission', async () => {
+    const o = await owner();
+    const { links } = await seedOracle(o, o.root, o.deps);
+    const blobs = await env.owner.query(
+      `select b.blob_key from ledger_evidence_links l join ledger_evidence e on e.id = l.evidence_id
+         join ledger_blobs b on b.id = e.blob_id where l.id = $1`,
+      [links.A02.link_id],
+    );
+    unlinkSync(join(o.root, blobs.rows[0].blob_key));
+    const missing = async (extra: object) => {
+      const d = (await create(o, employment('2026-12-06', '2026-12-26', extra as never))).data;
+      const named = d.warnings.filter((w) => w.code === 'attachment_unavailable');
+      return {
+        incomplete: d.incomplete,
+        kinds: named.map((w) => d.rows.find((r) => r.row_id === w.row_id)!.kind),
+      };
+    };
+    expect(await missing({})).toEqual({ incomplete: true, kinds: ['application'] });
+    expect(await missing({ filters: { kinds: ['confirmation'] } })).toEqual({
+      incomplete: true,
+      kinds: ['confirmation'],
+    });
   });
 });
 
@@ -1000,6 +1027,17 @@ describe('late evidence and delayed outcomes (02-B)', () => {
     expect(after.data.later.map((r) => [r.kind, r.date])).toEqual([
       ['confirmation', '2026-12-22'],
       ['outcome', '2027-01-08'],
+    ]);
+    // Filters apply to the later rows too; the receipt on the filtered-out confirmation still
+    // substantiates the submission.
+    const only = (kinds: string[]) =>
+      create(o, employment('2026-12-13', '2026-12-19', { filters: { kinds } } as never));
+    const apps = (await only(['application'])).data;
+    expect(apps.later).toEqual([]);
+    expect(apps.rows.map((r) => [r.kind, r.receipt])).toEqual([['application', 'available']]);
+    expect(apps.employment).toMatchObject({ submitted: 1, with_receipt: 1 });
+    expect((await only(['application', 'outcome'])).data.later.map((r) => r.kind)).toEqual([
+      'outcome',
     ]);
     // Their own week counts the confirmation, and the application stays in the earlier one.
     const next = await create(o, employment('2026-12-20', '2026-12-26'));

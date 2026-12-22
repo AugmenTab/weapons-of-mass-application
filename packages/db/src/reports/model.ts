@@ -416,13 +416,15 @@ export function buildEmploymentReport(ctx: BuildContext): ReportData {
       metrics: m.metricsOf(ds),
     };
   });
-  // Later facts about candidacies submitted in range, shown apart and never counted.
+  // Later facts about candidacies submitted in range, shown apart and never counted. They come
+  // from the filtered population like every other row. Receipts do not: a submission's receipt
+  // may sit on a later confirmation that the filters leave out.
   const inRangeCands = new Set(
     inRange
       .filter((d) => d.row.kind === 'application' && d.row.subject_id)
       .map((d) => d.row.subject_id!),
   );
-  const later = m.all
+  const later = filtered
     .filter(
       (d) =>
         d.date !== null && d.date > r.end && d.row.subject_id && inRangeCands.has(d.row.subject_id),
@@ -454,15 +456,24 @@ export function buildEmploymentReport(ctx: BuildContext): ReportData {
       message: 'The period starts or ends mid-week; partial weeks are labeled.',
     });
   }
+  const undatedRows = undated.map((d) => m.project(d));
+  // A receipt that cannot be read is a material omission: named once per application, on the
+  // submission when it is listed, else on the confirmation that holds the file.
+  const missingReceipt = [...rows, ...undatedRows].filter((x) => x.receipt === 'unavailable');
+  const namedOnSubmission = new Set(
+    missingReceipt.filter((x) => x.kind === 'application').map((x) => x.candidacy),
+  );
+  for (const row of missingReceipt) {
+    if (row.kind !== 'application' && namedOnSubmission.has(row.candidacy)) continue;
+    const counted = row.kind === 'application' && row.date !== '';
+    warnings.push({
+      code: 'attachment_unavailable',
+      message: `The receipt file for ${row.organization ?? 'an application'}${row.title ? ` (${row.title})` : ''} is missing or damaged; it is ${counted ? 'counted' : 'listed'} without a receipt.`,
+      row_id: row.row_id,
+    });
+  }
   for (const row of rows) {
     const src = m.all.find((d) => d.row.activity_id === row.activity_id)!;
-    if (row.kind === 'application' && row.receipt === 'unavailable') {
-      warnings.push({
-        code: 'attachment_unavailable',
-        message: `The receipt file for ${row.organization ?? 'an application'}${row.title ? ` (${row.title})` : ''} is missing or damaged; it is counted without a receipt.`,
-        row_id: row.row_id,
-      });
-    }
     if (row.warnings.includes('incomplete_provenance')) {
       warnings.push({
         code: 'incomplete_provenance',
@@ -482,14 +493,14 @@ export function buildEmploymentReport(ctx: BuildContext): ReportData {
   return {
     ...baseData(ctx),
     rows,
-    undated: undated.map((d) => m.project(d)),
+    undated: undatedRows,
     weeks,
     employment: m.metricsOf(inRange),
     later,
     excluded: [],
     warnings,
     evidence: evidenceFor(ctx, rows, source, m.cands),
-    incomplete: false,
+    incomplete: warnings.some((w) => w.code === 'attachment_unavailable'),
   };
 }
 
