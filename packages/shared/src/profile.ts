@@ -124,10 +124,8 @@ export const standardAnswersSchema = z.object({
   // Default so profile documents stored before the field existed still parse.
   previous_interviews: z.array(z.string()).nullable().default(null),
   /**
-   * What to do with voluntary self-identification questions (gender, race, veteran status,
-   * disability). `decline`: choose the form's decline option when it has one; the question is still
-   * skipped, never guessed, when it has none. null: skip them all. Default so profile documents
-   * stored before the field existed still parse.
+   * No longer read: every self-identification question follows one policy (see
+   * self-identification.ts). Kept so profile documents that carry it still parse.
    */
   self_identification_default: z.enum(['decline']).nullable().default(null),
   /**

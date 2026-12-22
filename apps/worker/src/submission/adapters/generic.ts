@@ -1,7 +1,12 @@
 import type { Locator, Page } from 'playwright';
+import {
+  isPronounsLabel,
+  isRefusal,
+  REFUSAL_TEXT,
+  type SelfIdentificationBlock,
+} from '@wma/shared';
 import { SubmissionFailure } from '../failure';
 import type { CaptchaHandle, FieldDescriptor, FieldValues, FormNotice } from '../types';
-import { declineOption } from '../answers/classify';
 import { classifyField } from './classify';
 import { OPTIONS_SCRIPT, PROBE_SCRIPT, SCAN_SCRIPT } from './scan-script';
 
@@ -99,6 +104,7 @@ const RESULTS_WAIT_MS = 1_500;
 const PICK_ATTEMPTS = 4;
 const STALE_ROW_MS = 1_000;
 const REREAD_MS = 150;
+const REFUSAL_CHECK_MS = 300;
 const MAX_STEPS = 12;
 const STEP_WAIT_MS = 3_000;
 
@@ -396,6 +402,8 @@ export interface Intent {
   typed?: string;
   /** The option actually selected, when it is not the intended text itself (starts/contains match). */
   chosen?: string;
+  /** A refusal for a self-identification question: only an option that is itself one is chosen. */
+  refusal?: boolean;
 }
 
 const YES = /^(yes|true|y|1|on)$/i;
@@ -515,9 +523,12 @@ async function pickOption(
   value: string,
   modes: Array<'equals' | 'starts' | 'contains'>,
   shortest = false,
+  refusal = false,
 ): Promise<string | null> {
   const v = low(value);
   const choose = (list: OptionRow[]): OptionRow | undefined => {
+    // Self-identification: the whole option must be the refusal, never a fuzzy match.
+    if (refusal) return list.find((r) => low(r.text) === v && isRefusal(r.text));
     if (shortest) {
       // Rule 44: "United States+1" over "United States Minor Outlying Islands+1".
       return list
@@ -560,7 +571,15 @@ async function fillCombobox(page: Page, q: Question, intent: Intent): Promise<vo
   await control.click({ timeout: ACTION_TIMEOUT_MS });
   let rows = await collectOptions(page, q, OPTIONS_WAIT_MS, OPTIONS_EARLY_MS);
   if (rows.length > 0) {
-    const first = await pickOption(page, q, rows, text, ['equals', 'starts'], isPhoneCountry(q));
+    const first = await pickOption(
+      page,
+      q,
+      rows,
+      text,
+      ['equals', 'starts'],
+      isPhoneCountry(q),
+      intent.refusal,
+    );
     if (first !== null) {
       intent.chosen = first;
       return;
@@ -577,6 +596,7 @@ async function fillCombobox(page: Page, q: Question, intent: Intent): Promise<vo
       text,
       ['equals', 'starts', 'contains'],
       isPhoneCountry(q),
+      intent.refusal,
     );
     if (second !== null) {
       intent.chosen = second;
@@ -592,8 +612,17 @@ async function fillCombobox(page: Page, q: Question, intent: Intent): Promise<vo
     await control.pressSequentially(text, { delay: 15 });
   });
   rows = await waitForResults(page, q, text, [], TYPED_OPTIONS_WAIT_MS);
-  const picked = await pickOption(page, q, rows, text, ['equals', 'starts', 'contains']);
+  const picked = await pickOption(
+    page,
+    q,
+    rows,
+    text,
+    ['equals', 'starts', 'contains'],
+    false,
+    intent.refusal,
+  );
   if (picked !== null) intent.chosen = picked;
+  else if (intent.refusal) await control.fill('').catch(() => undefined);
   // None within 3 s: the typed text stays. A free-text autocomplete keeps it; a select-style
   // combobox has no committed selection then, which the verification reports (rule 9).
 }
@@ -622,6 +651,14 @@ async function nativeSelect(page: Page, q: Question, intent: Intent): Promise<vo
     [],
   );
   const w = low(text);
+  if (intent.refusal) {
+    // By label only: a value attribute can carry the refusal's name on another option.
+    const own = options.find((o) => low(o.t) === w && isRefusal(o.t));
+    if (!own) throw new Error('no refusal option');
+    await loc.selectOption({ index: own.i }, { timeout: 3_000 });
+    intent.chosen = own.t;
+    return;
+  }
   const hit =
     options.find((o) => o.t === norm(text)) ??
     options.find((o) => o.v === text) ??
@@ -687,6 +724,16 @@ async function fillTel(
   intent.typed = value;
 }
 
+/** Selects the member whose own label is the refusal, and clears the others of a checkbox group. */
+async function chooseRefusal(page: Page, q: Question, text: string): Promise<void> {
+  const own = refusalMember(q, text);
+  if (!own) throw new Error('no refusal option');
+  if (q.kind === 'checkbox-group') {
+    for (const m of q.members) if (m !== own) await setChecked(page, m.ref, false);
+  }
+  await setChecked(page, own.ref, true);
+}
+
 async function fillQuestion(
   page: Page,
   q: Question,
@@ -695,6 +742,10 @@ async function fillQuestion(
   countryOf: () => string | null,
 ): Promise<void> {
   const first = page.locator(ref(q.members[0]!.ref));
+  if (intent.refusal && ['yesno', 'radio', 'checkbox-group', 'checkbox'].includes(q.kind)) {
+    await chooseRefusal(page, q, intent.text);
+    return;
+  }
   switch (q.kind) {
     case 'text':
     case 'number':
@@ -891,33 +942,136 @@ function findQuestion(scan: PageScan, q: Question): Question | undefined {
   return scan.questions.find((x) => !isAnonymous(x.id) && x.label === q.label);
 }
 
-/** A value that only declines to answer (every chosen option declines), never an answer. */
-function isDecline(value: FieldValues[string]): boolean {
-  const list = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
-  return list.length > 0 && list.every((v) => declineOption([v]) !== null);
+// ---- self-identification -----------------------------------------------------------------
+
+const isSelfId = (q: Question): boolean =>
+  classifyField({ label: q.label, type: descriptorType(q), hint: q.context }) ===
+  'self-identification';
+
+/** The texts a member or a lone checkbox is known by. */
+const memberTexts = (q: Question, m: Member): string[] =>
+  q.kind === 'checkbox' ? [m.label, ...(q.options ?? []), q.label] : [m.label];
+
+function refusalMember(q: Question, text: string): Member | undefined {
+  return q.members.find((m) => memberTexts(q, m).some((t) => low(t) === low(text) && isRefusal(t)));
+}
+
+/**
+ * The refusal a caller's value may put into a self-identification question, or null when the value
+ * must not be written. The last check before the page: the resolver applies the same policy, and
+ * nothing it or anyone else passes gets past this. Text is written only as the exact refusal for
+ * a required pronouns field; a choice must be a refusal, and is then matched to the form's option.
+ */
+function writableRefusal(q: Question, value: FieldValues[string]): string | null {
+  const text = Array.isArray(value) ? (value.length === 1 ? value[0]! : null) : value;
+  if (typeof text !== 'string' || !isRefusal(text)) return null;
+  switch (q.kind) {
+    case 'select':
+    case 'combobox':
+    case 'listbox':
+    case 'radio':
+    case 'yesno':
+    case 'checkbox-group':
+    case 'checkbox':
+      return text;
+    case 'text':
+    case 'textarea':
+      return q.required && isPronounsLabel(q.label) && text === REFUSAL_TEXT ? text : null;
+    default:
+      return null;
+  }
+}
+
+const PLACEHOLDER =
+  /^(?:(?:please )?(?:select|choose)\b.*|start typing.*|type to .*|[-\u2013\u2014.\u2026\s]*)$/i;
+
+/** What a self-identification question would submit now. */
+function selfIdState(q: Question, intent?: Intent): 'blank' | 'refused' | 'discloses' {
+  const cur = q.current;
+  if (q.kind === 'checkbox') {
+    if (cur !== true) return 'blank';
+    return memberTexts(q, q.members[0]!).some(isRefusal) ? 'refused' : 'discloses';
+  }
+  if (Array.isArray(cur)) {
+    if (cur.length === 0) return 'blank';
+    return cur.every(isRefusal) ? 'refused' : 'discloses';
+  }
+  const text = typeof cur === 'string' ? norm(cur) : '';
+  if (PLACEHOLDER.test(text)) return 'blank';
+  if (isRefusal(text)) return 'refused';
+  // A combobox may show the clicked option with decoration around it, but no other words.
+  const chosen = intent?.refusal ? intent.chosen : undefined;
+  if (q.kind === 'combobox' && chosen && low(text).includes(low(chosen))) {
+    return /[\p{L}\p{N}]/u.test(low(text).replace(low(chosen), '')) ? 'discloses' : 'refused';
+  }
+  return 'discloses';
+}
+
+/** True when the page itself marks the written refusal invalid (a pattern, a length, aria-invalid). */
+async function refusalRejected(page: Page, q: Question): Promise<boolean> {
+  if (q.maxLength !== null && q.maxLength < REFUSAL_TEXT.length) return true;
+  await onControl(page, q.members[0]!.ref, '(e) => { e.blur(); return true; }', true);
+  await sleep(REFUSAL_CHECK_MS);
+  return onControl<boolean>(
+    page,
+    q.members[0]!.ref,
+    "(e) => (e.validity ? !e.validity.valid : false) || e.getAttribute('aria-invalid') === 'true'",
+    true,
+  );
+}
+
+/**
+ * Stops the application, before submit, when a self-identification question would disclose
+ * something or is required and holds no accepted refusal.
+ */
+async function assertNothingDisclosed(
+  page: Page,
+  scan: PageScan,
+  intents: Map<string, Intent>,
+): Promise<void> {
+  for (const q of scan.questions) {
+    if (q.kind === 'file' || !isSelfId(q)) continue;
+    const intent = intents.get(q.id);
+    const state = selfIdState(q, intent);
+    let why: SelfIdentificationBlock | null = null;
+    if (state === 'discloses') why = 'would-disclose';
+    else if (state === 'blank' && q.required) {
+      why = intent ? 'refusal-not-accepted' : 'disclosure-required';
+    } else if (
+      state === 'refused' &&
+      (q.kind === 'text' || q.kind === 'textarea') &&
+      (await refusalRejected(page, q))
+    ) {
+      why = 'refusal-not-accepted';
+    }
+    if (why) throw new SubmissionFailure('self-identification-required', { field: q.label, why });
+  }
 }
 
 /**
  * Fills the questions that have values, then rescans and compares (rule 9). A self-identification
- * question is filled only with a value that itself declines to answer, whatever the caller passes;
- * file questions are never touched. Returns the required questions whose value did not stick, and
- * every required question still empty on the final scan (an answer can reveal a new one).
+ * question only ever gets a refusal, and one that would disclose something or cannot be refused
+ * ends the attempt before submit. File questions are never touched. Returns the required questions
+ * whose value did not stick, and every required question still empty on the final scan (an answer
+ * can reveal a new one).
  */
 export async function fillPage(page: Page, values: FieldValues): Promise<FillFailure[]> {
   const initial = await scanPage(page);
-  const isSelfId = (q: Question): boolean =>
-    classifyField({ label: q.label, type: descriptorType(q), hint: q.context }) ===
-    'self-identification';
-  // The resolver passes a self-identification value only when the profile says to decline; this
-  // is the last check before the page, so anything other than a decline is still refused here.
   const wanted = (q: Question): boolean => {
     const value = values[q.id];
     if (value === undefined || q.kind === 'file') return false;
-    return !isSelfId(q) || isDecline(value);
+    return !isSelfId(q) || writableRefusal(q, value) !== null;
   };
   const plan = initial.questions.filter(wanted);
   const intents = new Map<string, Intent>();
-  for (const q of plan) intents.set(q.id, intentOf(q, values[q.id]!));
+  for (const q of plan) {
+    const intent = intentOf(q, values[q.id]!);
+    if (isSelfId(q)) {
+      intent.refusal = true;
+      intent.text = writableRefusal(q, values[q.id]!)!;
+    }
+    intents.set(q.id, intent);
+  }
 
   // A phone widget's country comes from a sibling "Country" question when one has a value.
   const countryOf = (): string | null => {
@@ -974,7 +1128,9 @@ export async function fillPage(page: Page, values: FieldValues): Promise<FillFai
     qs.filter((q) => {
       const now = findQuestion(scan, q);
       if (now && isPhoneCountry(now) && dialLed()) return false;
-      return !now || !stuck(now, intents.get(q.id)!);
+      const intent = intents.get(q.id)!;
+      if (now && intent.refusal) return selfIdState(now, intent) !== 'refused';
+      return !now || !stuck(now, intent);
     });
   let after = await scanPage(page);
   let failed = check(after, plan);
@@ -984,10 +1140,11 @@ export async function fillPage(page: Page, values: FieldValues): Promise<FillFai
     after = await scanPage(page);
     failed = check(after, failed);
   }
+  await assertNothingDisclosed(page, after, intents);
   const out = new Map<string, FillFailure>();
   for (const q of failed) if (q.required) out.set(q.id, { id: q.id, label: q.label });
   // Audit the final scan: a required question that is empty, whatever the plan said. Self-
-  // identification is never filled and the resume goes through attachResume.
+  // identification was checked above and the resume goes through attachResume.
   for (const q of after.questions) {
     if (!q.required || q.kind === 'file' || isSelfId(q) || !isEmpty(q)) continue;
     if (!out.has(q.id)) out.set(q.id, { id: q.id, label: q.label });

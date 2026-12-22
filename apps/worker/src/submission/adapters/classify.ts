@@ -1,3 +1,4 @@
+import { isSelfIdentificationLabel } from '@wma/shared';
 import type { FieldClassification, FieldDescriptor } from '../types';
 
 /** The parts of a scanned question that classification reads. */
@@ -15,8 +16,6 @@ export interface RawField {
 }
 
 const SELF_ID_SECTION = /(^|[^a-z])(eeoc?|self[- ]?identif|voluntary|demographic|diversity)/i;
-const SELF_ID_LABEL =
-  /\b(gender|race|ethnic\w*|hispanic|latino|latinx|veteran|disabilit\w*|sexual orientation|transgender|lgbtq?\w*)\b/i;
 const RESUME_LABEL = /\b(resume|r[eé]sum[eé]|cv|curriculum vitae)\b/i;
 
 const STANDARD_LABEL: RegExp[] = [
@@ -30,7 +29,7 @@ const STANDARD_LABEL: RegExp[] = [
   /\bcurrent (company|employer|title|role)\b/i,
   /\b(authori[sz]ed to work|work authori[sz]ation|right to work|visa|sponsorship|legally)\b/i,
   /\b(relocat\w*|notice period|start date|available to start|salary|compensation)\b/i,
-  /\b(how did you (hear|find)|referred by|pronouns?)\b/i,
+  /\b(how did you (hear|find)|referred by)\b/i,
   /\b(privacy|consent|acknowledge|agree|terms|gdpr)\b/i,
 ];
 
@@ -41,7 +40,8 @@ const STANDARD_LABEL: RegExp[] = [
  * by the answers step (or parked as unanswerable); the LLM label fallback belongs to that step.
  */
 export function classifyField(raw: Pick<RawField, 'label' | 'type' | 'hint'>): FieldClassification {
-  if (SELF_ID_SECTION.test(raw.hint) || SELF_ID_LABEL.test(raw.label)) return 'self-identification';
+  if (SELF_ID_SECTION.test(raw.hint) || isSelfIdentificationLabel(raw.label))
+    return 'self-identification';
   if (raw.type === 'file' && (RESUME_LABEL.test(raw.label) || /resume|\bcv\b/i.test(raw.hint))) {
     return 'resume';
   }

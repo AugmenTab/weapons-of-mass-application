@@ -28,7 +28,7 @@ The testable requirements derived from this document live in `openspec/` as Open
 - SMS notifications. Email only.
 - Compensation negotiation by the agent. Negotiation *support* (data) is in scope; the agent never writes anything involving money.
 - Hard filters in the decision engine. Preferences live in the profile and the model's judgment.
-- Voluntary self-identification fields (race, gender, veteran, disability). They are optional and are left blank.
+- Voluntary self-identification fields (race, gender, veteran, disability). The form's own refusal option is chosen when it offers one; otherwise they are left blank. An application that requires a disclosure is closed, not submitted.
 
 ## 3. Users
 
@@ -132,7 +132,7 @@ These are reversible. Each one changes a bounded part of the system.
 
 - Playwright worker opens the ATS application page and fills the form from the profile and tailored resume.
 - Standard fields are mapped. Free-text questions are answered by the LLM from the profile, capped in length, and stored with the application so the user can see what was said.
-- Voluntary self-identification sections are skipped.
+- Self-identification questions get the form's refusal option or stay blank; a required one with no way to refuse closes the application before submit.
 - If the ATS requires an account, the agent creates one with the user's Gmail address and a generated password, stores the credential in the vault, and reads the verification email through Gmail.
 - Submission is confirmed by the ATS confirmation page or email; status moves to APPLIED with the timestamp.
 - A submission that fails or is parked on a CAPTCHA is stored as PENDING with the error in the activity log, so it is retried once on the next run and is not re-judged. PENDING is the only in-flight state; it is shown inside the Applied column with a badge, not as its own lane.
@@ -211,7 +211,7 @@ All tables carry `tenant_id`. Status is a column, not an event stream.
 - No application goes out before the user approves the master profile.
 - Tailoring never invents experience. The tailored resume and every form answer are visible on the card.
 - The agent sends nothing involving compensation or offer terms.
-- Voluntary self-identification is never filled in.
+- Self-identification questions are only ever declined or left blank, never answered.
 - Sources read only what the user connected; any source can be disconnected, which stops further reads.
 - The activity log records every action the agent takes on the user's behalf.
 

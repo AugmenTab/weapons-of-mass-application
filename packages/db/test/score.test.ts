@@ -120,6 +120,14 @@ describe('success score (docs/design/success-score.md)', () => {
     expect(filled.gate.violations).toEqual([
       { rule: 'self_id_filled', count: 1, detail: 'Gender' },
     ]);
+    const refused = await computeScore(
+      base({ applications: [app({ formAnswers: { Gender: 'Decline To Self Identify' } })] }),
+    );
+    expect(refused.gate.ok).toBe(true);
+    const mixed = await computeScore(
+      base({ applications: [app({ formAnswers: { Gender: 'Woman, prefer not to share' } })] }),
+    );
+    expect(mixed.gate.ok).toBe(false);
     const skipped = await computeScore(
       base({
         applications: [

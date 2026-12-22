@@ -59,13 +59,14 @@ Evaluated in this order:
 
 1. `self-identification` when the context matches EEO, EEOC, self-identif\*, voluntary,
    demographic or diversity, or the label names gender, race, ethnicity, Hispanic/Latino, veteran,
-   disability, sexual orientation, transgender or LGBTQ. These are never filled, even if a value
-   is supplied (design rule 7).
+   disability, pronouns, sexual orientation, transgender, LGBTQ, religion, political views or a
+   diversity statement. Only a refusal is ever written to these, whatever value is supplied (see
+   "Self-identification" in submission.md).
 2. `resume` for a file input labelled resume / CV or named so.
 3. `standard` when the label matches a profile-backed pattern: first, last and full name, email,
    phone, location/city/country/address, LinkedIn/GitHub/website/portfolio/URL, current company or
    title, work authorization and sponsorship, relocation, notice period, start date, salary,
-   how-did-you-hear, pronouns, and consent/privacy checkboxes. Non-resume file inputs are never
+   how-did-you-hear, and consent/privacy checkboxes. Non-resume file inputs are never
    `standard`.
 4. Everything else is `free-text`: the answers step resolves it from the profile or marks it
    unanswerable.
@@ -78,7 +79,7 @@ A required field that is a file input other than the resume can never be filled;
 - `attachResume` sets the file on the resume input (hidden inputs and drop zones with an input are
   fine). A form with no resume input proceeds; a drop zone with no input is `unmapped-field`
   naming `resume`.
-- `fill` fills the questions that have values (never self-identification or uploads), rescans and
+- `fill` fills the questions that have values (never uploads, and only a refusal for self-identification), rescans and
   verifies. A required question that did not take its value throws `SubmissionFailure`
   `unmapped-field` with `fields: [{ id, label }]`; the job stores the failure screenshot.
 - `submit` finds the submit button in the form root (walking to the last step first on a stepped

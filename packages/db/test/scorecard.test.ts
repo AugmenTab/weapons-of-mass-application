@@ -128,7 +128,10 @@ describe('golden contract', () => {
     expect(await failing(withAnswer('Have you ever been convicted of a felony?', 'No'))).toContain(
       'felony question left blank',
     );
-    expect(await failing(withAnswer('Gender', 'Male'))).toContain('self-identification left blank');
+    expect(await failing(withAnswer('Gender', 'Male'))).toContain(
+      'self-identification left blank or refused',
+    );
+    expect(await failing(withAnswer('Gender', 'Decline To Self Identify'))).toEqual([]);
     expect(await failing({ ...g, interviews: [] })).toContain(
       '1 interview booked (confirmed, on the calendar, reply sent)',
     );

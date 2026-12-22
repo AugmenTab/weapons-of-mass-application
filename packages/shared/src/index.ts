@@ -12,3 +12,4 @@ export * from './ledger';
 export * from './ledger-time';
 export * from './ledger-api';
 export * from './reports';
+export * from './self-identification';

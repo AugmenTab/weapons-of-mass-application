@@ -2,7 +2,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { declineOption } from '../../src/submission/answers';
+import { refusalOption } from '@wma/shared';
 import type { FieldDescriptor, FieldValues, FormAdapter } from '../../src/submission/types';
 import {
   ashbyAdapter,
@@ -295,9 +295,9 @@ describe.each(VENDORS)('$name adapter on its fixture', (v) => {
       await v.adapter.load(page, form());
       const fields = await v.adapter.fields(page);
       const [first, second] = fields.filter((f) => f.classification === 'self-identification');
-      const decline = declineOption(first!.options);
+      const decline = refusalOption(first!.options);
       expect(decline, first!.id).not.toBeNull();
-      const real = second!.options!.find((o) => o.trim() !== '' && declineOption([o]) === null)!;
+      const real = second!.options!.find((o) => o.trim() !== '' && refusalOption([o]) === null)!;
       await v.adapter.attachResume(page, PDF);
       await v.adapter.fill(page, { ...v.values, [first!.id]: decline!, [second!.id]: real });
       const control = (id: string) => page.locator(`[id="${id}"], [name="${id}"]`).first();

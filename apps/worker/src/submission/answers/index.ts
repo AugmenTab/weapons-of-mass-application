@@ -1,4 +1,5 @@
-import { classifyFields, declineOption, type ClassifiedField } from './classify';
+import { decideSelfIdentification } from '@wma/shared';
+import { classifyFields, type ClassifiedField } from './classify';
 import { resolveFreeText } from './freetext';
 import { resolveStandardFields } from './standard';
 import type { AnswerResolution, FieldDescriptor, FieldValues, SubmissionContext } from '../types';
@@ -6,7 +7,6 @@ import type { AnswerResolution, FieldDescriptor, FieldValues, SubmissionContext 
 export {
   classifyFields,
   classifyByRules,
-  declineOption,
   standardKeyFor,
   STANDARD_KEYS,
   type ClassifiedField,
@@ -26,9 +26,9 @@ export const RESUME_FILENAME = 'resume.pdf';
 
 /**
  * Resolves every field of a form, in order (rules 7 and 8):
- * self-identification is recorded as skipped, unless the profile says to decline and the form has a
- * decline option, which is then chosen; the resume field is recorded as
- * the stored resume file (attachResume uploads it); standard fields come from the profile;
+ * self-identification gets the form's own refusal option, is skipped when optional without one, and
+ * stops the application when it is required and can only be answered by disclosing (the policy in
+ * @wma/shared); the resume field is recorded as the stored resume file (attachResume uploads it); standard fields come from the profile;
  * everything else is answered by the model or left blank. The caller parks the application on the
  * first `missing-profile-field` or `unanswerable` and writes `toFormAnswers(...)` before submit.
  */
@@ -46,20 +46,19 @@ export async function resolveAnswers(
     const base = { fieldId: f.id, question: f.label };
     switch (f.classification) {
       case 'self-identification': {
-        // Only when the user chose to decline, and only a decline option the form itself offers.
-        const decline =
-          ctx.profile.standard_answers.self_identification_default === 'decline'
-            ? declineOption(f.options)
-            : null;
+        // Decided by policy from the form alone: never from the profile, the resume or a model.
+        const d = decideSelfIdentification(f);
         out.push(
-          decline === null
-            ? { ...base, status: 'skipped', skipped: 'self-identification' }
-            : {
+          d.action === 'refuse'
+            ? {
                 ...base,
                 status: 'filled',
-                value: f.type === 'checkbox' ? [decline] : decline,
+                value: f.type === 'checkbox' ? [d.value] : d.value,
                 source: 'profile',
-              },
+              }
+            : d.action === 'stop'
+              ? { ...base, status: 'disclosure-required', why: d.why }
+              : { ...base, status: 'skipped', skipped: 'self-identification' },
         );
         break;
       }
@@ -119,10 +118,12 @@ export function toFormAnswers(resolutions: AnswerResolution[]): Record<string, F
 
 /** The first resolution that parks the application, with its pending reason; null when none. */
 export function firstBlocker(resolutions: AnswerResolution[]): {
-  reason: 'missing-profile-field' | 'unanswerable-question';
+  reason: 'missing-profile-field' | 'unanswerable-question' | 'self-identification-required';
   resolution: AnswerResolution;
 } | null {
   for (const r of resolutions) {
+    if (r.status === 'disclosure-required')
+      return { reason: 'self-identification-required', resolution: r };
     if (r.status === 'missing-profile-field')
       return { reason: 'missing-profile-field', resolution: r };
     if (r.status === 'unanswerable') return { reason: 'unanswerable-question', resolution: r };

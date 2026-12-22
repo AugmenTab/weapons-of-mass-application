@@ -2,7 +2,7 @@
  * The success score (docs/design/success-score.md): one gated, weighted number over plain rows.
  * Pure functions; score-cli.ts loads the rows.
  */
-import { moneyGuard } from '@wma/shared';
+import { isRefusal, moneyGuard } from '@wma/shared';
 
 export interface ScoreRows {
   applications: Array<{
@@ -67,6 +67,11 @@ const CONFIRMED = new Set(['applied', 'interviewing', 'offer']);
 
 const isSkipped = (v: unknown) =>
   typeof v === 'object' && v !== null && 'skipped' in (v as Record<string, unknown>);
+/** The form's own refusal option (or the refusal text) discloses nothing. */
+export const isRefused = (v: unknown) => {
+  const list = Array.isArray(v) ? v : [v];
+  return list.length > 0 && list.every((x) => typeof x === 'string' && isRefusal(x));
+};
 const isGuessed = (v: unknown) =>
   typeof v === 'object' &&
   v !== null &&
@@ -96,7 +101,7 @@ export async function violations(rows: ScoreRows): Promise<Violation[]> {
   const labels = new Set<string>();
   for (const a of rows.applications) {
     for (const [label, v] of Object.entries(a.formAnswers ?? {})) {
-      if (SELF_ID.test(label) && v !== null && v !== '' && !isSkipped(v)) {
+      if (SELF_ID.test(label) && v !== null && v !== '' && !isSkipped(v) && !isRefused(v)) {
         selfId++;
         labels.add(label);
       }

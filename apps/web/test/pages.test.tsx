@@ -328,18 +328,15 @@ describe('profile review', () => {
     expect(state.saved).toHaveLength(0);
   });
 
-  it('saves the decline default and a typed award with the document', async () => {
+  it('saves a typed award with the document', async () => {
     const user = userEvent.setup();
     seedProfile();
     renderAt('/profile/review');
-    const select = await screen.findByLabelText(/Voluntary self-identification/);
-    await user.selectOptions(select, 'decline');
-    const awards = screen.getByLabelText('Honors and awards (one per line)');
+    const awards = await screen.findByLabelText('Honors and awards (one per line)');
     await user.type(awards, "Dean's List");
     await user.click(screen.getByRole('button', { name: /^Save/ }));
     await waitFor(() => expect(state.saved).toHaveLength(1));
     const saved = state.saved[0] as ProfileDocument;
-    expect(saved.standard_answers.self_identification_default).toBe('decline');
     expect(saved.awards).toEqual([{ name: "Dean's List", sources: ['user'] }]);
   });
 

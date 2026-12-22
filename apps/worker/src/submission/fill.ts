@@ -1,3 +1,4 @@
+import { decideSelfIdentification } from '@wma/shared';
 import { SubmissionFailure } from './failure';
 import type { AnswerResolution, FieldDescriptor, FieldValues } from './types';
 
@@ -10,10 +11,15 @@ export interface FillPlan {
   resumeField: FieldDescriptor | null;
 }
 
+const isSelfIdResolution = (
+  r: AnswerResolution | undefined,
+): r is Extract<AnswerResolution, { status: 'skipped' | 'disclosure-required' }> =>
+  r?.status === 'skipped' || r?.status === 'disclosure-required';
+
 /**
- * Turns the resolver's output into what gets entered and what gets recorded. Self-identification
- * fields are filled only with the form's decline option, when the profile says to decline. The first field, in form order, that cannot be filled ends the plan
- * with the pending reason that names it.
+ * Turns the resolver's output into what gets entered and what gets recorded. A self-identification
+ * field only ever gets a refusal, and a required one that offers none ends the plan. The first
+ * field, in form order, that cannot be filled ends it with the pending reason that names it.
  */
 export function planFill(fields: FieldDescriptor[], resolutions: AnswerResolution[]): FillPlan {
   const byId = new Map(resolutions.map((r) => [r.fieldId, r]));
@@ -22,19 +28,22 @@ export function planFill(fields: FieldDescriptor[], resolutions: AnswerResolutio
   let resumeField: FieldDescriptor | null = null;
 
   for (const f of fields) {
-    if (f.classification === 'self-identification') {
-      // Entered only when the resolver chose the form's decline option (the profile says to decline).
-      const chosen = byId.get(f.id);
-      if (chosen?.status === 'filled') {
-        values[f.id] = chosen.value;
-        answers[f.label] = chosen.value;
-      } else {
-        answers[f.label] = { skipped: 'self-identification' };
-      }
-      continue;
-    }
     if (f.classification === 'resume') {
       resumeField ??= f;
+      continue;
+    }
+    const r = byId.get(f.id);
+    // Known from the page or found by the resolver: either way the policy decides again here, from
+    // the form alone, so no resolver output can put an answer into the plan.
+    if (f.classification === 'self-identification' || isSelfIdResolution(r)) {
+      const d = decideSelfIdentification(f);
+      if (d.action === 'stop') {
+        throw new SubmissionFailure('self-identification-required', { field: f.label, why: d.why });
+      }
+      if (d.action === 'refuse') {
+        values[f.id] = f.type === 'checkbox' ? [d.value] : d.value;
+        answers[f.label] = values[f.id];
+      } else answers[f.label] = { skipped: 'self-identification' };
       continue;
     }
     // The only upload the agent can supply is the resume.
@@ -43,7 +52,6 @@ export function planFill(fields: FieldDescriptor[], resolutions: AnswerResolutio
       answers[f.label] = null;
       continue;
     }
-    const r = byId.get(f.id);
     if (!r) {
       if (f.required) throw new SubmissionFailure('unmapped-field', { field: f.label });
       answers[f.label] = null;
@@ -60,9 +68,6 @@ export function planFill(fields: FieldDescriptor[], resolutions: AnswerResolutio
           r.source === 'inferred' || r.source === 'guessed'
             ? { value: r.value, source: r.source }
             : r.value;
-        break;
-      case 'skipped':
-        answers[f.label] = { skipped: r.skipped };
         break;
       case 'blank':
         if (f.required && r.reason === 'optional-unanswerable') {

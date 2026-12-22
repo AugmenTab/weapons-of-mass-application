@@ -1,4 +1,5 @@
 import type { StructuredLlm } from '@wma/llm';
+import { isSelfIdentificationLabel } from '@wma/shared';
 import { z } from 'zod';
 import { callStructured, esc } from '../structured';
 import type { FieldClassification, FieldDescriptor } from '../types';
@@ -160,26 +161,10 @@ export function isCountryListField(f: Pick<FieldDescriptor, 'label' | 'options'>
   return hasCountryOptions(f.options) && !NOT_RESIDENCE_COUNTRY.test(l);
 }
 
-const SELF_ID =
-  /\b(gender|race|ethnic\w*|hispanic|latino|latina|latinx|veteran|military|disabilit\w*|sexual orientation|transgender|lgbtq\w*|self[- ]identif\w*|equal employment|eeo\w*|protected class|pronouns?)\b/;
 // Only a decline that names self-identification: a generic "Prefer not to answer" also appears on
 // criminal-history and other attestation questions, which must reach the user, not be skipped.
 const DECLINE_OPTION =
   /(decline|prefer not|do(n't| not) wish|choose not|rather not)\b.*\b(self[- ]?identif\w*|identify)\b/;
-
-// Inside a field already known to be self-identification, any option that declines to answer.
-const DECLINE_CHOICE =
-  /\b(decline|prefer not|do(?:n't| not) (?:wish|want) to|choose not|rather not|not (?:wish|want) to (?:answer|say|disclose|identify))\b/;
-
-/**
- * The option of a self-identification field that declines to answer, or null when the form has
- * none (the field is then left alone, never guessed). Only meaningful for a field classified as
- * self-identification: "Prefer not to answer" elsewhere can be an attestation, not a decline.
- */
-export function declineOption(options: string[] | undefined): string | null {
-  if (!options) return null;
-  return options.find((o) => DECLINE_CHOICE.test(norm(o))) ?? null;
-}
 
 // Sponsorship wording, by polarity. "Do you require sponsorship?" is a different question from
 // "Can you work without sponsorship?" and from "Are you authorized to work without sponsorship?":
@@ -318,7 +303,7 @@ export function standardKeyFor(label: string, type?: string, description = ''): 
   if (
     (type === undefined || AI_POLICY_TYPES.has(type)) &&
     AI_POLICY.test(`${l} ${norm(description)}`) &&
-    !SELF_ID.test(l)
+    !isSelfIdentificationLabel(label)
   ) {
     return 'consent';
   }
@@ -352,7 +337,7 @@ export function classifyByRules(
   f: Pick<FieldDescriptor, 'label' | 'type' | 'options' | 'description'>,
 ): RuleVerdict | null {
   const l = norm(f.label);
-  if (SELF_ID.test(l)) return { classification: 'self-identification' };
+  if (isSelfIdentificationLabel(f.label)) return { classification: 'self-identification' };
   if (f.options?.some((o) => DECLINE_OPTION.test(norm(o)))) {
     return { classification: 'self-identification' };
   }
@@ -388,7 +373,13 @@ export async function classifyFields(
   fields: FieldDescriptor[],
   llm?: StructuredLlm,
 ): Promise<ClassifiedField[]> {
-  const verdicts = fields.map((f) => classifyByRules(f));
+  // What the page already knows to be self-identification (its section says so) stays that: a
+  // neutral label must not send it to the model.
+  const verdicts = fields.map((f): RuleVerdict | null =>
+    f.classification === 'self-identification'
+      ? { classification: 'self-identification' }
+      : classifyByRules(f),
+  );
   const unknown = fields.filter((_, i) => verdicts[i] === null);
   const fromModel = new Map<string, FieldClassification>();
   if (unknown.length > 0 && llm) {

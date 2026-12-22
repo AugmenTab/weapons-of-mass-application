@@ -65,6 +65,9 @@ export const PendingReason = z.enum([
   'unconfirmed',
   'browser-error',
   'form-rejected',
+  // A required question can only be answered by disclosing demographics, identity or belief. The
+  // application is closed at once: a retry would meet the same question.
+  'self-identification-required',
 ]);
 export type PendingReason = z.infer<typeof PendingReason>;
 
