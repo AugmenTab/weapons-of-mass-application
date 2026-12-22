@@ -1,0 +1,412 @@
+{
+  "description": "Synthetic scenarios for the disclosure, duty and attendance screen. Labels are expanded into cited listing text by test/screening/expand.ts, which never reads `expected`.",
+  "cases": [
+    {
+      "id": "R01",
+      "title": "Employer lists its own opening",
+      "opportunity": "employment_primary",
+      "source": "self_hiring_employer",
+      "identity": "own_team",
+      "duty": "none",
+      "coverage": "complete",
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity"]
+      }
+    },
+    {
+      "id": "R02",
+      "title": "Recruiter names the hiring employer",
+      "opportunity": "employment_primary",
+      "source": "recruiting_firm",
+      "identity": "employer_named",
+      "duty": "none",
+      "coverage": "complete",
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity", "representation"]
+      }
+    },
+    {
+      "id": "R03",
+      "title": "Staffing supplier names the work client",
+      "opportunity": "employment_primary",
+      "source": "staffing_supplier",
+      "identity": "client_named",
+      "duty": "none",
+      "coverage": "complete",
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity", "representation"]
+      }
+    },
+    {
+      "id": "R04",
+      "title": "Agency hires for its own team",
+      "opportunity": "employment_primary",
+      "source": "recruiting_firm",
+      "identity": "agency_own_team",
+      "duty": "none",
+      "coverage": "complete",
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity"]
+      }
+    },
+    {
+      "id": "R05",
+      "title": "Employer is promised only after a call",
+      "opportunity": "employment_primary",
+      "source": "recruiting_firm",
+      "identity": "withheld_until_call",
+      "duty": "none",
+      "coverage": "partial",
+      "expected": {
+        "status": "reject",
+        "reasons": ["undisclosed"],
+        "next_step": "stop_source",
+        "unresolved": ["incomplete"]
+      }
+    },
+    {
+      "id": "R06",
+      "title": "Complete aggregator copy names nobody",
+      "opportunity": "employment_primary",
+      "source": "aggregator",
+      "identity": "omitted",
+      "duty": "none",
+      "coverage": "complete",
+      "expected": {
+        "status": "reject",
+        "reasons": ["undisclosed"],
+        "next_step": "stop_source"
+      }
+    },
+    {
+      "id": "R07",
+      "title": "Only the payroll agency is named",
+      "opportunity": "employment_supplemental",
+      "source": "staffing_supplier",
+      "identity": "payroll_only",
+      "duty": "none",
+      "coverage": "complete",
+      "expected": {
+        "status": "reject",
+        "reasons": ["undisclosed"],
+        "next_step": "stop_source"
+      }
+    },
+    {
+      "id": "R08",
+      "title": "An employer is guessed but never stated",
+      "opportunity": "employment_primary",
+      "source": "job_board",
+      "identity": "guess_only",
+      "duty": "none",
+      "coverage": "complete",
+      "expected": {
+        "status": "reject",
+        "reasons": ["undisclosed"],
+        "next_step": "stop_source"
+      }
+    },
+    {
+      "id": "R09",
+      "title": "Confidential employer and a restaurant shift",
+      "opportunity": "employment_primary",
+      "source": "recruiting_firm",
+      "identity": "confidential",
+      "duty": "restaurant_shift",
+      "coverage": "complete",
+      "expected": {
+        "status": "reject",
+        "reasons": ["undisclosed", "unrelated"],
+        "next_step": "stop_role",
+        "unresolved": ["attendance"]
+      }
+    },
+    {
+      "id": "R10",
+      "title": "One mandatory shop-floor training shift",
+      "opportunity": "employment_primary",
+      "source": "self_hiring_employer",
+      "identity": "own_team",
+      "duty": "retail_training_shift",
+      "coverage": "complete",
+      "expected": {
+        "status": "reject",
+        "reasons": ["unrelated"],
+        "next_step": "stop_role",
+        "unresolved": ["attendance"]
+      }
+    },
+    {
+      "id": "R11",
+      "title": "Warehouse picking is part of the job",
+      "opportunity": "employment_primary",
+      "source": "self_hiring_employer",
+      "identity": "own_team",
+      "duty": "warehouse_picking",
+      "coverage": "complete",
+      "expected": {
+        "status": "reject",
+        "reasons": ["unrelated"],
+        "next_step": "stop_role",
+        "unresolved": ["attendance"]
+      }
+    },
+    {
+      "id": "R12",
+      "title": "Unpaid restaurant service is required",
+      "opportunity": "employment_primary",
+      "source": "self_hiring_employer",
+      "identity": "own_team",
+      "duty": "unpaid_restaurant_service",
+      "coverage": "complete",
+      "expected": {
+        "status": "reject",
+        "reasons": ["unrelated"],
+        "next_step": "stop_role",
+        "unresolved": ["attendance"]
+      }
+    },
+    {
+      "id": "R13",
+      "title": "Volunteering is optional",
+      "opportunity": "employment_primary",
+      "source": "self_hiring_employer",
+      "identity": "own_team",
+      "duty": "optional_volunteering",
+      "coverage": "complete",
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity"]
+      }
+    },
+    {
+      "id": "R14",
+      "title": "Remote technical support for customers",
+      "opportunity": "employment_primary",
+      "source": "self_hiring_employer",
+      "identity": "own_team",
+      "duty": "remote_support",
+      "coverage": "complete",
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity"]
+      }
+    },
+    {
+      "id": "R15",
+      "title": "Onsite observation, travel terms unclear",
+      "opportunity": "employment_primary",
+      "source": "self_hiring_employer",
+      "identity": "own_team",
+      "duty": "onsite_observation",
+      "coverage": "complete",
+      "expected": {
+        "status": "review",
+        "reasons": ["attendance"],
+        "next_step": "resolve_internally"
+      }
+    },
+    {
+      "id": "R16",
+      "title": "A shift that may or may not be required",
+      "opportunity": "employment_primary",
+      "source": "self_hiring_employer",
+      "identity": "own_team",
+      "duty": "possible_shift",
+      "coverage": "complete",
+      "expected": {
+        "status": "review",
+        "reasons": ["obligation"],
+        "next_step": "resolve_internally"
+      }
+    },
+    {
+      "id": "R17",
+      "title": "Weekly office attendance",
+      "opportunity": "employment_primary",
+      "source": "self_hiring_employer",
+      "identity": "own_team",
+      "duty": "weekly_office",
+      "coverage": "complete",
+      "expected": {
+        "status": "reject",
+        "reasons": ["remote"],
+        "next_step": "stop_role"
+      }
+    },
+    {
+      "id": "R18",
+      "title": "Truncated board page",
+      "opportunity": "employment_primary",
+      "source": "job_board",
+      "identity": "not_seen",
+      "duty": "none",
+      "coverage": "partial",
+      "expected": {
+        "status": "review",
+        "reasons": ["incomplete"],
+        "next_step": "recover_source",
+        "unresolved": ["identity"]
+      }
+    },
+    {
+      "id": "R19",
+      "title": "Board page blocked",
+      "opportunity": "employment_primary",
+      "source": "job_board",
+      "identity": "not_seen",
+      "duty": "none",
+      "coverage": "blocked",
+      "expected": {
+        "status": "review",
+        "reasons": ["incomplete"],
+        "next_step": "recover_source"
+      }
+    },
+    {
+      "id": "R20",
+      "title": "Board page unavailable",
+      "opportunity": "employment_primary",
+      "source": "job_board",
+      "identity": "not_seen",
+      "duty": "none",
+      "coverage": "unavailable",
+      "expected": {
+        "status": "review",
+        "reasons": ["incomplete"],
+        "next_step": "recover_source"
+      }
+    },
+    {
+      "id": "R21",
+      "title": "Listing names two different employers",
+      "opportunity": "employment_primary",
+      "source": "unknown",
+      "identity": "contradictory",
+      "duty": "none",
+      "coverage": "conflicting",
+      "expected": {
+        "status": "review",
+        "reasons": ["identity"],
+        "next_step": "resolve_internally"
+      }
+    },
+    {
+      "id": "R22",
+      "title": "Truncated page already requires restaurant work",
+      "opportunity": "employment_primary",
+      "source": "job_board",
+      "identity": "not_seen",
+      "duty": "restaurant_shift",
+      "coverage": "partial",
+      "expected": {
+        "status": "reject",
+        "reasons": ["unrelated"],
+        "next_step": "stop_role",
+        "unresolved": ["identity", "incomplete", "attendance"]
+      }
+    },
+    {
+      "id": "R23",
+      "title": "Truncated page from the employer itself",
+      "opportunity": "employment_primary",
+      "source": "self_hiring_employer",
+      "identity": "own_team",
+      "duty": "none",
+      "coverage": "partial",
+      "expected": {
+        "status": "review",
+        "reasons": ["incomplete"],
+        "next_step": "recover_source"
+      }
+    },
+    {
+      "id": "R24",
+      "title": "Fixed deliverable through a broker",
+      "opportunity": "deliverable",
+      "source": "recruiting_firm",
+      "identity": "omitted",
+      "duty": "none",
+      "coverage": "complete",
+      "expected": {
+        "status": "out_of_scope",
+        "reasons": [],
+        "next_step": "commercial_evaluator"
+      }
+    },
+    {
+      "id": "R25",
+      "title": "Nobody can tell whether it is a job",
+      "opportunity": "unclear",
+      "source": "recruiting_firm",
+      "identity": "omitted",
+      "duty": "none",
+      "coverage": "complete",
+      "expected": {
+        "status": "review",
+        "reasons": ["engagement"],
+        "next_step": "classify_engagement"
+      }
+    },
+    {
+      "id": "R26",
+      "title": "Board links to the employer’s original posting",
+      "opportunity": "employment_primary",
+      "source": "job_board",
+      "identity": "linked_original",
+      "duty": "none",
+      "coverage": "complete",
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity", "representation"]
+      }
+    },
+    {
+      "id": "R27",
+      "title": "Staff placement labeled a contract",
+      "opportunity": "contract_placement",
+      "source": "staffing_supplier",
+      "identity": "client_omitted",
+      "duty": "none",
+      "coverage": "complete",
+      "expected": {
+        "status": "reject",
+        "reasons": ["undisclosed"],
+        "next_step": "stop_source"
+      }
+    },
+    {
+      "id": "R28",
+      "title": "Onsite visit is optional",
+      "opportunity": "employment_primary",
+      "source": "self_hiring_employer",
+      "identity": "own_team",
+      "duty": "optional_onsite_visit",
+      "coverage": "complete",
+      "expected": {
+        "status": "continue",
+        "reasons": [],
+        "next_step": "run_later_checks",
+        "later_checks": ["employer_identity"]
+      }
+    }
+  ]
+}
