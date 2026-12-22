@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { screenVacancy, type ScreeningRequest, type SourceDecision } from '../../src/screening';
 import compact from '../fixtures/screening/disclosure-and-duties.json';
 import evidence from '../fixtures/screening/evidence.json';
@@ -65,9 +65,27 @@ function check(input: ScreeningRequest, expected: Expected): SourceDecision {
   return d;
 }
 
+/** `pnpm screening:replay` prints what each scenario decided; ordinary test runs stay quiet. */
+const traces: string[] = [];
+function trace(id: string, d: SourceDecision) {
+  const codes = (list: SourceDecision['reasons']) => list.map((r) => r.code).join('+') || '-';
+  const open = d.unresolved.length ? ` (open: ${codes(d.unresolved)})` : '';
+  traces.push(`${id}  ${d.status.padEnd(12)}  ${codes(d.reasons)}${open}  -> ${d.next_step}`);
+}
+afterAll(() => {
+  if (process.env.WOMA_SCREENING_TRACE !== '1') return;
+  const tally = new Map<string, number>();
+  for (const t of traces) {
+    const status = t.split(/\s+/)[1]!;
+    tally.set(status, (tally.get(status) ?? 0) + 1);
+  }
+  const counts = [...tally].map(([status, n]) => `${n} ${status}`).join(', ');
+  process.stdout.write(`\n${traces.join('\n')}\n${traces.length} scenarios: ${counts}\n\n`);
+});
+
 describe('disclosure, duty and attendance scenarios', () => {
   it.each(compact.cases)('$id $title', (c) => {
-    check(expandCompact(c), c.expected);
+    trace(c.id, check(expandCompact(c), c.expected));
   });
   it('covers all 28', () => {
     expect(new Set(compact.cases.map((c) => c.id)).size).toBe(28);
@@ -80,6 +98,7 @@ describe('title, location and history scenarios', () => {
     (c) => {
       const input = expandEvidence(c);
       const d = check(input, c.expected);
+      trace(c.id, d);
       const { last_complete, latest_retrieval, vacancy, history } = c.expected;
       if (vacancy) expect(d.vacancy).toBe(vacancy);
       if (latest_retrieval) expect(d.latest_retrieval?.outcome).toBe(latest_retrieval);

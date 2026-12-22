@@ -118,6 +118,7 @@ describe('screening evidence', () => {
       );
     expect(cite(rocket - 3, rocket)).toEqual(['blank_span']);
     expect(cite(rocket, rocket + 1)).toEqual(['invalid_span']);
+    expect(cite(rocket + 1, rocket + 2)).toEqual(['invalid_span']);
     expect(cite(rocket, rocket + 2)).toEqual([]);
   });
 
