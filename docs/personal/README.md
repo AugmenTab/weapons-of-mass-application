@@ -1,6 +1,6 @@
 # Personal instance (Record mode)
 
-A private, local workspace for recording your own employment and commercial history. It runs on your machine, binds only to 127.0.0.1, and needs no Google account, model, mailbox, browser worker or profile. It never applies, sends mail, contacts anyone, fetches postings or runs background work. See [record-mode.md](record-mode.md) for the guarantees, [capability-inventory.md](capability-inventory.md) for what is turned off, and [ledger.md](ledger.md) for recording, evidence and importing history.
+A private, local workspace for recording your own employment and commercial history. It runs on your machine, binds only to 127.0.0.1, and needs no Google account, model, mailbox, browser worker or profile. It never applies, sends mail, contacts anyone, fetches postings or runs background work. See [record-mode.md](record-mode.md) for the guarantees, [capability-inventory.md](capability-inventory.md) for what is turned off, and [ledger.md](ledger.md) for recording, evidence and importing history, and [reports.md](reports.md) for reports, weekly logs and exports.
 
 ## Prerequisites
 
@@ -42,6 +42,29 @@ Repeated `personal:up` runs reuse the settings, data and secret. Nothing is rese
 | `pnpm personal:rotate-secret` | Issues a new owner secret and ends every session. Use it after losing the secret file, or as routine rotation. |
 | `pnpm personal:reconcile-files` | Compares stored evidence files with their recorded hashes. Marks missing or damaged ones, and deletes nothing. |
 | `pnpm test:personal` | Fresh synthetic end-to-end run in throwaway directories, projects and ports. |
+| `pnpm personal:demo` | The walkthrough, automated: a captioned screenshot of every step. See below. |
+
+## See it working: `pnpm personal:demo`
+
+Runs the whole walkthrough in a browser, with synthetic data only, on a disposable instance with
+its own project (prefix `woma-demo-`), ports and owner secret. Your own instance is not touched,
+and the run fails if any request leaves the machine. It takes a few seconds after the containers
+start and prints the path of an `index.html` to open:
+
+1. Sign in (Record mode).
+2. Record an application with a synthetic receipt, then an interview from it.
+3. Import a synthetic history (preview first), then the employment and commercial histories.
+4. Freeze an employment report for Dec 13–19, 2026.
+5. Export a PDF, then a ZIP with the CSV and the one receipt picked.
+6. Enter a weekly requirement, select two actions by hand, prepare and export the weekly log.
+7. Correct the application with a reason; the report flags the change; prepare revision 2.
+8. Prepare the separate commercial (private) report; list saved reports.
+9. Add a reminder on the home page.
+
+Each step has a screenshot and caption, and the exported files are kept in `files/` beside it.
+The instance is removed at the end. To look around in it yourself, use
+`pnpm personal:demo --keep`: it prints the address and where the owner secret is, and
+`pnpm personal:demo --clean <root>` removes it later (the walkthrough itself is kept).
 
 ## Where things live
 
@@ -123,10 +146,10 @@ Stop the instance with `personal:down`, keep its encrypted backup, then check ou
 
 - `pnpm db:test-up && pnpm db:test-reset` provides the isolated integration-test database. Set `TEST_DATABASE_URL=postgres://wma:wma@127.0.0.1:55432/wma_test`, then run `pnpm test`.
 - `pnpm test:personal` starts everything from scratch:
-  1. Checks the browser flows with an egress monitor, including ledger quick entry, every manual entry path and CSV import.
-  2. Restarts the instance twice. Imports a synthetic history with a linked receipt, then checks that the ledger and files are identical after another restart.
+  1. Checks the browser flows with an egress monitor, including ledger quick entry, every manual entry path, CSV import, reports, a weekly log, exports and the separate commercial history.
+  2. Restarts the instance twice. Imports a synthetic history with a linked receipt, then checks that the ledger and files are identical after another restart. Prepares and exports a report (PDF, CSV, JSON and a ZIP with one receipt) and checks the saved files are byte-identical after a restart.
   3. Backs it up, then checks that wrong keys, altered archives and invalid archives are refused, and that restoring in place is refused.
-  4. Restores into a second instance and signs in to it. Checks that its ledger events, links, evidence and file hashes match the original, and that the receipt downloads unchanged.
+  4. Restores into a second instance and signs in to it. Checks that its ledger events, links, evidence and file hashes match the original, that the receipt downloads unchanged, and that the saved report and its export files match byte for byte.
   5. Removes the throwaway projects.
 
   Evidence, meaning screenshots, a status transcript and `summary.json`, stays in the printed temporary directory, outside the repository.

@@ -169,6 +169,13 @@
       "when": 1797879917700,
       "tag": "0023_ledger_import",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797881388111,
+      "tag": "0024_reports",
+      "breakpoints": true
     }
   ]
 }

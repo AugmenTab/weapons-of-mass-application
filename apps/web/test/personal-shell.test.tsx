@@ -78,6 +78,9 @@ describe('Record-mode shell (00.3)', () => {
           : HttpResponse.json({ code: 'unauthenticated' }, { status: 401 }),
       ),
       http.get('/api/local-status', () => HttpResponse.json(STATUS)),
+      http.get('/api/reports/dashboard', () =>
+        HttpResponse.json({ today: '2026-12-21', reminders: [], weeks: [] }),
+      ),
     );
     const user = userEvent.setup();
     renderAt('/signin');
@@ -100,6 +103,7 @@ describe('Record-mode shell (00.3)', () => {
       '/',
       '/ledger',
       '/ledger/new',
+      '/reports',
     ]);
     for (const link of screen.getAllByRole('link')) {
       expect(link.textContent).not.toMatch(/profile|survey|connections|runs|inbox|demo|google/i);
@@ -115,6 +119,9 @@ describe('Record-mode shell (00.3)', () => {
           : HttpResponse.json({ code: 'unauthenticated' }, { status: 401 }),
       ),
       http.get('/api/local-status', () => HttpResponse.json(STATUS)),
+      http.get('/api/reports/dashboard', () =>
+        HttpResponse.json({ today: '2026-12-21', reminders: [], weeks: [] }),
+      ),
       http.post('/auth/signout', () => {
         signedIn = false;
         return new HttpResponse(null, { status: 204 });

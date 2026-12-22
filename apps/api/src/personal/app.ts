@@ -4,7 +4,8 @@ import { CapabilityDeniedError, type RuntimeConfig } from '@wma/shared';
 import type { AppEnv } from '../middleware/session';
 import { hostGuard, legacyDenial, maintenanceGuard, originGuard, securityHeaders } from './guards';
 import { localAuthRoutes, requireOwnerSession } from './auth';
-import { ledgerError, ledgerRoutes } from './ledger-routes';
+import { ledgerRoutes } from './ledger-routes';
+import { reportError, reportRoutes } from './report-routes';
 import { localStatusRoutes, sessionRoutes } from './session-routes';
 import { staticSite } from './static';
 
@@ -83,7 +84,7 @@ export function createPersonalApp(opts: PersonalAppOptions) {
       : c.text('Not found', 404);
   });
   app.onError((e, c) => {
-    const mapped = ledgerError(e, c);
+    const mapped = reportError(e, c);
     if (mapped) return mapped;
     if (e instanceof CapabilityDeniedError) {
       void opts.db.recordDenial('api', e.capability).catch(() => undefined);
@@ -103,4 +104,5 @@ export type PersonalApp = Hono<PersonalEnv>;
 /** Record-mode feature routes (owner session already required for /api/*). */
 function mountPersonalRoutes(app: PersonalApp, opts: PersonalAppOptions): void {
   app.route('/api/ledger', ledgerRoutes(opts.filesDir));
+  app.route('/api/reports', reportRoutes(opts.filesDir));
 }

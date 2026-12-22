@@ -1523,3 +1523,47 @@ fieldset.field legend {
 .ledger-table tr.refused td {
   background: var(--paper-2, rgba(0, 0, 0, 0.03));
 }
+
+/* Reports (record mode) */
+.reports .metrics {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.reports .metrics caption {
+  text-align: left;
+  font-weight: 600;
+  padding-bottom: 0.25rem;
+}
+.reports .metrics th,
+.reports .metrics td {
+  border-bottom: 1px solid var(--line);
+  padding: 0.2rem 0.5rem;
+  text-align: right;
+}
+.reports .metrics th[scope='row'],
+.reports .metrics thead th:first-child {
+  text-align: left;
+}
+.reports .week-nav {
+  align-items: center;
+}
+.reports .warnings {
+  padding: 0;
+  list-style: none;
+}
+.reports .evidence-choice {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+}
+.reminder.overdue strong,
+.reminder.due strong {
+  color: var(--danger);
+}
+@media (max-width: 640px) {
+  .reports .metrics {
+    display: block;
+    overflow-x: auto;
+  }
+}
