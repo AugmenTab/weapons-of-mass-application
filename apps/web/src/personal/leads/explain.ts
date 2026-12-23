@@ -41,6 +41,8 @@ export const REASON: Record<string, string> = {
   skill_not_recorded: 'Your profile does not mention this skill',
   independent_skill_unknown: 'Your profile does not show you can do this without an agent',
   graduate_degree_not_held: 'A graduate degree is required',
+  degree_field_unconfirmed: 'Your graduate degree is in another subject, or none is recorded',
+  credential_type_unconfirmed: 'You hold something of this name, but of another kind',
   credential_absent: 'A required credential you do not have',
   credential_expired: 'A required credential that has expired',
   credential_not_recorded: 'Your profile does not mention this credential',
@@ -54,11 +56,14 @@ export const REASON: Record<string, string> = {
   typical_time_below: 'Below the typical experience, which is not a minimum',
   ordinary_degree_not_held:
     'A degree is asked for. You do not hold one, and it does not count against you',
+  ordinary_degree_other_field:
+    'A degree in another subject is asked for, and it does not count against you',
   // Daily work
   vetoed_hand_coding: 'You would have to write this by hand',
   vetoed_learning: 'You would have to learn this',
   independent_skill_needed: 'You would need to do this without an agent',
   who_implements_unknown: 'It is not said who writes and repairs this',
+  repair_unclear: 'The listing is unclear or contradicts itself on who repairs this',
   delegated_stack: 'Agents implement this and you may delegate it',
   // Workload
   presence_required: 'You would have to be there in person',
@@ -82,6 +87,7 @@ export const REASON: Record<string, string> = {
   below_minimum: 'Pays less than your minimum',
   reaches_minimum: 'Reaches your minimum',
   minimums_conflict: 'Two of your own minimums cover this, so pay was not checked',
+  pay_location_unclear: 'It is not clear which pay applies where you live',
   pay_not_comparable: 'Pay is missing or in other units than your minimum',
   sources_differ_on_pay: 'Listings give different pay',
   decision_allow: 'You decided to allow this organization',
@@ -110,12 +116,14 @@ export const OUTCOME = (e: Effective): string =>
 
 export const QUESTION: Record<string, string> = {
   who_implements_unknown: 'Who writes and repairs the {} code day to day, and may an agent do it?',
+  repair_unclear: 'When {} code breaks, must I repair it myself, or may an agent do it?',
   independent_skill_needed: 'Would I need to write or repair {} myself, without an agent?',
   amount_not_stated: 'How much {} should I expect, typically and at most?',
   not_stated: 'Is there any {}, and how much?',
   term_missing: 'What are the terms for {}?',
   term_unclear: 'Can you clarify the terms for {}?',
   automation_not_stated: 'May the work be processed with automated tools?',
+  pay_location_unclear: 'Which pay range applies where I live?',
   pay_not_comparable: 'What is the base pay, and in what unit?',
 };
 export const question = (q: NonNullable<EvaluationResult['question']>): string =>

@@ -23,7 +23,9 @@ import {
   type LeadContext,
   type TermName,
 } from './extraction';
+import { blocksRole } from './decide';
 import { missingApprovals, type SkippedCheck } from './input';
+import { statesIn } from './parse';
 import { checkRequirements, type RequirementResult } from './requirements';
 import {
   EVALUATION_RULESET,
@@ -198,7 +200,11 @@ function readRequirements(r: Reader): RequirementResult {
     );
   }
   for (const l of result.leaves) {
-    if (l.code === 'typical_time_below' || l.code === 'ordinary_degree_not_held') {
+    if (
+      ['typical_time_below', 'ordinary_degree_not_held', 'ordinary_degree_other_field'].includes(
+        l.code,
+      )
+    ) {
       r.add('eligibility', l.code, 'note', [byId.get(l.id)!], { profile_ids: l.fact_ids });
     }
   }
@@ -218,10 +224,13 @@ function readDailyWork(r: Reader): NonNullable<SourceEvaluation['workflow']> {
     }),
   ) as NonNullable<SourceEvaluation['workflow']>;
   // Delegation takes both: an agent does the implementing, and the owner is allowed to let it.
-  const delegated =
-    workflow.agent_implementation === 'yes' &&
-    workflow.delegation_permitted === 'yes' &&
-    workflow.independent_repair !== 'yes';
+  const agentsMay =
+    workflow.agent_implementation === 'yes' && workflow.delegation_permitted === 'yes';
+  // Silence about repair is one thing; words about it that are vague or disagree are another.
+  const repair = workflow.independent_repair;
+  const delegated = agentsMay && (repair === 'no' || repair === 'unknown');
+  const said = (...facts: WorkflowFact[]) =>
+    r.all('workflow').filter((a) => facts.includes(a.fact));
 
   const names = new Map<string, Of<'technology'>[]>();
   for (const a of r.all('technology')) {
@@ -257,10 +266,11 @@ function readDailyWork(r: Reader): NonNullable<SourceEvaluation['workflow']> {
     } else if (demands('in_use').length || demands('learning').length) {
       const from = [...demands('in_use'), ...demands('learning')];
       if (delegated) {
-        const proof = r
-          .all('workflow')
-          .filter((a) => a.fact === 'agent_implementation' || a.fact === 'delegation_permitted');
+        const proof = said('agent_implementation', 'delegation_permitted');
         r.add('daily_work', 'delegated_stack', 'note', [...from, ...proof], { subject });
+      } else if (agentsMay && repair === 'unclear') {
+        const words = said('independent_repair');
+        r.add('daily_work', 'repair_unclear', 'investigate', [...from, ...words], { subject });
       } else {
         r.add('daily_work', 'who_implements_unknown', 'investigate', from, { subject });
       }
@@ -365,6 +375,23 @@ const cents = (s: string): bigint => {
   return BigInt(whole! + part.padEnd(4, '0'));
 };
 
+/** Where a pay figure applies, seen from the owner's home state. `unknown` when it is not plain. */
+function payArea(location: string | null, home: string | null) {
+  if (location === null) return 'general';
+  const words = location
+    .toLowerCase()
+    .replaceAll('.', '')
+    .replace(/[^a-z]+/g, ' ')
+    .trim();
+  if (/\b(except|exclud\w*|outside|other|rest|not|non|elsewhere)\b/.test(words)) return 'unknown';
+  if (/^((remote|us|usa|united states|nationwide|the|in|within|anywhere) ?)+$/.test(words)) {
+    return 'general';
+  }
+  const states = location.trim() === home ? [home] : statesIn(location);
+  if (home === null || !states.length) return 'unknown';
+  return states.includes(home) ? 'home' : 'elsewhere';
+}
+
 function readPay(r: Reader, employer: string | null) {
   const { lead } = r.input;
   const rule = compensationRule(r.prefs, {
@@ -391,13 +418,30 @@ function readPay(r: Reader, employer: string | null) {
     return;
   }
   const floor = cents(item.minimum.amount);
-  // The best offer in the listing counts: figures for other places are alternatives.
-  const tops = same.map((a) => ({ a, top: cents((a.max ?? a.min)!) }));
-  const best = tops.reduce((x, y) => (y.top > x.top ? y : x));
-  if (best.top >= floor) r.add('compensation', 'reaches_minimum', 'note', [best.a], more);
+  const home = r.pref('location')[0]?.home ?? null;
+  const bands = same.map((a) => ({
+    a,
+    top: cents((a.max ?? a.min)!),
+    capped: a.max !== null && a.top === 'maximum',
+    area: payArea(a.location, home),
+  }));
+  const at = (area: ReturnType<typeof payArea>) => bands.filter((b) => b.area === area);
+  // A figure for the home state goes before one for everywhere. Other states' figures never count.
+  const forHome = at('home').length > 0;
+  const own = forHome ? at('home') : at('general');
+  // The best of several offers for the same place counts, and an open one before an equal cap.
+  const best = own.length
+    ? own.reduce((x, y) => (y.top > x.top || (y.top === x.top && x.capped && !y.capped) ? y : x))
+    : null;
+  const reaches = best !== null && best.top >= floor;
+  // Figures that might apply instead only matter when they would change the answer.
+  const rivals = forHome ? (reaches ? [] : [...at('general'), ...at('unknown')]) : at('unknown');
+  if (!best || rivals.some((b) => b.top >= floor !== reaches)) {
+    r.add('compensation', 'pay_location_unclear', 'verify', same, more);
+  } else if (reaches) r.add('compensation', 'reaches_minimum', 'note', [best.a], more);
   else {
-    const capped = best.a.max !== null && best.a.top === 'maximum';
-    r.add('compensation', 'below_minimum', capped ? 'reject' : 'owner_choice', [best.a], more);
+    const effect = best.capped ? 'reject' : 'owner_choice';
+    r.add('compensation', 'below_minimum', effect, [best.a], more);
   }
 }
 
@@ -482,6 +526,7 @@ function evaluateSource(
   source: ScreeningSource,
   decision: SourceDecision | null,
   strategy: EvaluationResult['strategy'],
+  missing: readonly ('location' | 'exclusions')[],
 ): SourceEvaluation {
   const captures = source.observations.filter((o): o is Capture => o.kind === 'capture');
   // The newest complete text stands. Later partial copies and failures never replace it.
@@ -495,7 +540,12 @@ function evaluateSource(
     requirements: null,
     workflow: null,
   };
+  const unset: SkippedCheck[] = missing.map((m) => ({
+    check: m === 'location' ? 'remote_and_location' : 'exclusions',
+    because: 'Your preference for this is not approved.',
+  }));
   const none = (because: string): SkippedCheck[] => [
+    ...unset,
     ...['requirements', 'daily_work', 'workload', 'compensation', 'terms'].map((check) => ({
       check,
       because,
@@ -515,7 +565,8 @@ function evaluateSource(
     });
   if (!capture) note('no_text', 'investigate');
   else if (!x) note('requirements_not_read', 'investigate');
-  if (!decision && strategy !== 'unclear') {
+  // What is approved was applied. What is missing stays open, so nothing is cleared without it.
+  if (missing.length && strategy !== 'unclear') {
     note('preferences_not_approved', 'owner_choice');
   }
   if (decision?.status === 'review') note('early_screen_open', 'investigate');
@@ -556,7 +607,14 @@ function evaluateSource(
   readPay(r, employer);
   readTerms(r, strategy);
   const findings = sorted([...early, ...r.findings]);
-  return { ...base, requirements, workflow, findings, skipped: LATER, ...settle(findings) };
+  return {
+    ...base,
+    requirements,
+    workflow,
+    findings,
+    skipped: [...unset, ...LATER],
+    ...settle(findings),
+  };
 }
 
 /** Independent of the order facts were supplied in. */
@@ -682,12 +740,14 @@ function prioritize(
 /** The open point most worth asking about: one a recruiter or client could answer. */
 const ASKABLE = [
   'who_implements_unknown',
+  'repair_unclear',
   'independent_skill_needed',
   'amount_not_stated',
   'term_missing',
   'term_unclear',
   'automation_not_stated',
   'pay_not_comparable',
+  'pay_location_unclear',
   'not_stated',
 ];
 
@@ -696,11 +756,13 @@ export function evaluateLead(input: EvaluateInput): EvaluationResult {
   const { items, revisions } = input.profile;
   const policy = screeningPolicy(items.preferences, revisions.preferences ?? 'none');
   let decisions = new Map<string, SourceDecision>();
-  if (policy.ok) {
+  const missing = policy.ok ? [] : policy.missing;
+  const known = policy.ok ? policy.policy : policy.known;
+  if (known) {
     const { type, variant, engagement } = input.lead;
     const screened = screenVacancy({
       schema: SCREENING_SCHEMA,
-      policy: policy.policy,
+      policy: known,
       opportunity: { type, variant, engagement },
       sources: input.sources,
     });
@@ -709,20 +771,14 @@ export function evaluateLead(input: EvaluateInput): EvaluationResult {
   }
   const sources = [...input.sources]
     .sort((a, b) => (a.source_id < b.source_id ? -1 : 1))
-    .map((s) => evaluateSource(input, s, decisions.get(s.source_id) ?? null, strategy));
+    .map((s) => evaluateSource(input, s, decisions.get(s.source_id) ?? null, strategy, missing));
   compareSources(input, sources);
 
   let chosen = sources.reduce((a, b) => (ACTION_RANK[b.action] > ACTION_RANK[a.action] ? b : a));
   let { action, review } = chosen;
   // A listing may only be cleared if no other listing of the same job proved a role exclusion.
-  const contested = sources.some(
-    (s) =>
-      s !== chosen &&
-      s.action === 'reject' &&
-      (s.findings.some((f) => f.effect === 'reject' && f.scope === 'role') ||
-        s.screening?.reasons.some((q) => q.scope === 'role')),
-  );
-  if (action === 'continue' && contested) {
+  // It is recorded while other points are open too, so settling those cannot clear it.
+  if (action !== 'reject' && sources.some((s) => s !== chosen && blocksRole(s))) {
     [action, review] = ['review', 'investigate'];
     chosen = {
       ...chosen,

@@ -407,6 +407,7 @@ describe('preferences and answers', () => {
     expect(screeningPolicy(prefs, 'r1')).toEqual({
       ok: false,
       missing: ['location', 'exclusions'],
+      known: null,
     });
     const base = { state: 'stated', confidence: 'documented' };
     const more = parseItems('preferences', [

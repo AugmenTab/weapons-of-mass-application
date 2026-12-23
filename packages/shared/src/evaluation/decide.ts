@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { DayDate } from '../owner-profile/dates';
-import type { Action, EvaluationResult, Finding } from './result';
+import type { Action, EvaluationResult, Finding, SourceEvaluation } from './result';
 
 /**
  * The owner's own call on one evaluation. The original result is never changed. A waiver covers the
  * named points of that evaluation until it expires; it cannot supply a missing fact, clear the
- * early screen or a proven unmet requirement, or allow contacting anyone.
+ * early screen, a proven unmet requirement or what another listing of the job proved, or allow
+ * contacting anyone.
  */
 export const OwnerDecision = z.strictObject({
   decision: z.enum(['skip', 'waive']),
@@ -25,6 +26,20 @@ export function canWaive(f: Finding): boolean {
   if (f.dimension === 'evidence' || f.effect === 'note' || f.effect === 'verify') return false;
   return f.dimension === 'eligibility' ? f.effect === 'owner_choice' : true;
 }
+
+/**
+ * Whether a listing proves a reason to reject the job itself, wherever it is listed. A waived point
+ * about daily work means the same on every listing, so it is waived here too. Other points, such as
+ * an amount over a limit, can differ between listings and stand until settled.
+ */
+export const blocksRole = (s: SourceEvaluation, waived: ReadonlySet<string> = new Set()): boolean =>
+  (s.screening?.status === 'reject' && s.screening.reasons.some((q) => q.scope === 'role')) ||
+  s.findings.some(
+    (f) =>
+      f.effect === 'reject' &&
+      f.scope === 'role' &&
+      !(f.dimension === 'daily_work' && canWaive(f) && waived.has(pointOf(f))),
+  );
 
 export interface Effective {
   action: Action | 'skipped';
@@ -48,11 +63,15 @@ export function effective(
   const applied = source.findings.filter((f) => canWaive(f) && waived.has(pointOf(f))).map(pointOf);
   const plain = { action: result.action, review: result.review, waived: [] };
   if (!applied.length || source.screening?.status === 'reject') return plain;
-  const left = source.findings.filter((f) => !(canWaive(f) && waived.has(pointOf(f))));
+  // Checked again here, because the other listings were only compared before anything was waived.
+  const contested = result.sources.some((s) => s !== source && blocksRole(s, waived));
+  const left = source.findings.filter(
+    (f) => f.code !== 'sources_disagree' && !(canWaive(f) && waived.has(pointOf(f))),
+  );
   const has = (e: Finding['effect']) => left.some((f) => f.effect === e);
   const [action, review]: [Action, Effective['review']] = has('reject')
     ? ['reject', null]
-    : has('investigate')
+    : has('investigate') || contested
       ? ['review', 'investigate']
       : has('owner_choice')
         ? ['review', 'owner_choice']

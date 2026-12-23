@@ -1,0 +1,449 @@
+import { describe, expect, it } from 'vitest';
+import {
+  checkExtraction,
+  effective,
+  Extraction,
+  parsePosting,
+  pointOf,
+  type DatedDecision,
+} from '../../src/evaluation';
+import { build, fact, GOOD, profile, run, why, type Line, type Post } from './post';
+
+/** Ways a lead could once be cleared, or a fact claimed, without the evidence for it. */
+
+const known = { state: 'stated', confidence: 'documented', sources: [] };
+const post = (...lines: Line[]): Post => ({ lines: [...GOOD, ...lines] });
+const judge = (p: Post | Post[], over: Parameters<typeof run>[1] = {}) => {
+  for (const one of Array.isArray(p) ? p : [p]) {
+    const { extraction, supplied } = build(one);
+    expect(checkExtraction(supplied.text, Extraction.parse(extraction))).toEqual([]);
+  }
+  return run(p, over);
+};
+const waive = (...points: string[]): DatedDecision => ({
+  decision: 'waive',
+  points,
+  rationale: 'x',
+  expires_on: null,
+  decided_on: '2026-12-01',
+});
+const on = '2026-12-21';
+const found = (r: ReturnType<typeof run>, code: string, source = 0) =>
+  r.sources[source]!.findings.find((f) => f.code === code);
+
+describe('a waiver covers one listing, not what another one proved', () => {
+  const vue: Line = ['VueKit.', fact.tech('VueKit', 'in_use')];
+  const python: Line = ['5+ years of Python.', fact.need(fact.years('Python', 60))];
+  const webkit: Line = ['WebKitUI by hand.', fact.tech('WebKitUI', 'hand_coding')];
+  const stack = 'who_implements_unknown:VueKit';
+  const veto = 'vetoed_hand_coding:WebKitUI';
+  const pair = (a: Post, b: Post) => [
+    [
+      { ...a, source_id: 'src-1' },
+      { ...b, source_id: 'src-2' },
+    ],
+    [
+      { ...b, source_id: 'src-1' },
+      { ...a, source_id: 'src-2' },
+    ],
+  ];
+
+  it('an open point waived on one listing leaves the role blocker on the other, in either order', () => {
+    for (const posts of pair(post(vue), post(python))) {
+      const r = judge(posts);
+      expect([r.action, r.review]).toEqual(['review', 'investigate']);
+      const chosen = r.sources.find((s) => s.source_id === r.source_id)!;
+      expect(chosen.findings.map((f) => f.code)).toContain('sources_disagree');
+      expect(effective(r, [waive(stack)], on)).toEqual({
+        action: 'review',
+        review: 'investigate',
+        waived: [stack],
+      });
+    }
+  });
+
+  it('so does a veto waived on one rejected listing, unless the other only repeats that veto', () => {
+    for (const posts of pair(post(webkit), post(python))) {
+      const r = judge(posts);
+      expect(r.action).toBe('reject');
+      expect(effective(r, [waive(veto)], on).action).not.toBe('continue');
+    }
+    const both = judge([
+      { ...post(webkit), source_id: 'src-1' },
+      { ...post(webkit, ['Again.']), source_id: 'src-2' },
+    ]);
+    expect(effective(both, [waive(veto)], on).action).toBe('continue');
+  });
+
+  it('a limit waived at one figure does not cover a worse figure elsewhere', () => {
+    const items = profile({
+      preferences: [
+        ...profile().preferences,
+        { ...known, id: 'h', kind: 'workload', what: 'peak_hours', limit: 50, beyond: 'exclude' },
+      ],
+    });
+    const hours = (n: number, source_id: string): Post => ({
+      ...post([`${n} hours.`, fact.load('peak_hours', n)]),
+      source_id,
+    });
+    const r = judge([hours(55, 'src-1'), hours(100, 'src-2')], { items });
+    expect(effective(r, [waive('over_limit:peak_hours')], on)).toMatchObject({
+      action: 'review',
+      review: 'investigate',
+    });
+  });
+
+  it('a listing that only hides the client still does not hold the original', () => {
+    const hidden: Post = {
+      role: 'staffing_supplier',
+      lines: [
+        GOOD[0]!,
+        ['Client confidential.', { kind: 'party_withheld', role: 'end_client' }],
+        GOOD[2]!,
+      ],
+    };
+    const original = { ...post(vue), url: 'https://juniper.example/jobs/1' };
+    for (const posts of pair(original, hidden)) {
+      const r = judge(posts);
+      expect(r.sources.map((s) => s.action).sort()).toEqual(['reject', 'review']);
+      expect(effective(r, [waive(stack)], on).action).toBe('continue');
+    }
+  });
+});
+
+describe('only the credential asked for is reported as held', () => {
+  const degree = (level: string, field: string | null) => ({
+    ...known,
+    id: `${level}-${(field ?? 'none').replace(/\s+/g, '-')}`,
+    kind: 'education',
+    institution: null,
+    level,
+    field,
+    completed: true,
+    completed_on: '2015',
+  });
+  const paper = (type: string, over = {}) => ({
+    ...known,
+    id: `x-${type}`,
+    kind: 'credential',
+    name: 'X',
+    type,
+    expires_on: null,
+    ...over,
+  });
+  const check = (needs: Parameters<typeof fact.need>[0], ...facts: object[]) => {
+    const r = judge(post(['Needed.', fact.need(needs)]), {
+      items: profile({ facts: [...profile().facts, ...facts] }),
+    });
+    const l = r.sources[0]!.requirements!.leaves[0]!;
+    return [r.action, r.review, l.status, l.code];
+  };
+  const cs = (level: 'bachelor' | 'master') =>
+    ({ test: 'education', level, field: 'Computer Science' }) as const;
+
+  it('a graduate degree in another or an unrecorded subject is the owner’s call', () => {
+    const ask = ['review', 'owner_choice', 'unknown', 'degree_field_unconfirmed'];
+    expect(check(cs('master'), degree('master', 'History'))).toEqual(ask);
+    expect(check(cs('master'), degree('master', null))).toEqual(ask);
+    const held = ['continue', null, 'met', 'education_held'];
+    expect(check(cs('master'), degree('master', 'computer  science'))).toEqual(held);
+    expect(check(cs('master'), degree('doctorate', 'Computer Science'))).toEqual(held);
+    expect(
+      check(cs('master'), degree('master', 'History'), degree('master', 'Computer Science')),
+    ).toEqual(held);
+    expect(
+      check({ test: 'education', level: 'master', field: null }, degree('master', 'History')),
+    ).toEqual(held);
+    expect(check(cs('master'), degree('bachelor', 'Computer Science'))[3]).toBe(
+      'graduate_degree_not_held',
+    );
+  });
+
+  it('an ordinary degree in another subject still does not block and is not claimed', () => {
+    expect(check(cs('bachelor'), degree('bachelor', 'History'))).toEqual([
+      'continue',
+      null,
+      'not_blocking',
+      'ordinary_degree_other_field',
+    ]);
+  });
+
+  it('a certification is not a license of the same name', () => {
+    const license = { test: 'credential', name: 'X', type: 'license' } as const;
+    const ask = ['review', 'owner_choice', 'unknown', 'credential_type_unconfirmed'];
+    expect(check(license, paper('certification'))).toEqual(ask);
+    expect(check(license, paper('other'))).toEqual(ask);
+    expect(check(license, paper('license'))).toEqual(['continue', null, 'met', 'credential_held']);
+    expect(check(license, paper('certification'), paper('license'))[2]).toBe('met');
+    // Lacking or having let lapse another kind proves nothing about this one.
+    expect(check(license, paper('certification', { state: 'absent' }))[3]).toBe(
+      'credential_not_recorded',
+    );
+    expect(check(license, paper('license', { state: 'absent' }), paper('certification'))[0]).toBe(
+      'reject',
+    );
+  });
+
+  it('a proven alternative still clears it', () => {
+    const p: Post = {
+      ...post([
+        "Master's in Computer Science or five years of Haskell.",
+        fact.need(cs('master'), 'required', 'deg'),
+        fact.need(fact.years('Haskell', 60), 'required', 'exp'),
+      ]),
+      groups: [{ id: 'g', op: 'any', strength: 'required', members: ['deg', 'exp'] }],
+    };
+    const items = profile({ facts: [...profile().facts, degree('master', 'History')] });
+    expect(judge(p, { items }).action).toBe('continue');
+  });
+});
+
+describe('contradictory words about repair', () => {
+  const base: Line[] = [
+    ['VueKit.', fact.tech('VueKit', 'in_use')],
+    [
+      'Agents implement and you may delegate.',
+      fact.ai('agent_implementation'),
+      fact.ai('delegation_permitted'),
+    ],
+  ];
+  const mustFix: Line = ['You repair it yourself.', fact.ai('independent_repair')];
+  const never: Line = ['You never repair by hand.', fact.ai('independent_repair', 'no')];
+  const vague: Line = ['Repair varies.', fact.ai('independent_repair', 'unclear')];
+
+  it('hold an unfamiliar stack and cite every statement', () => {
+    for (const lines of [[mustFix, never], [never, mustFix], [vague]]) {
+      const p = post(...base, ...lines);
+      const r = judge(p);
+      expect([r.action, r.review, why(r)]).toEqual(['review', 'investigate', ['repair_unclear']]);
+      expect(found(r, 'delegated_stack')).toBeUndefined();
+      const { text } = build(p).supplied;
+      const cited = found(r, 'repair_unclear')!.evidence.map((e) => text.slice(e.start, e.end));
+      expect(cited).toEqual(expect.arrayContaining(lines.map((l) => l[0])));
+      expect(r.question).toEqual({ code: 'repair_unclear', subject: 'VueKit' });
+    }
+  });
+
+  it('saying nothing about repair, or ruling it out, still allows delegation', () => {
+    expect(judge(post(...base)).action).toBe('continue');
+    const r = judge(post(...base, never));
+    expect([r.action, found(r, 'delegated_stack')?.effect]).toEqual(['continue', 'note']);
+  });
+});
+
+describe('pay for another place', () => {
+  const items = profile({
+    preferences: [
+      ...profile().preferences,
+      {
+        ...known,
+        id: 'min',
+        kind: 'compensation',
+        channel: 'any',
+        arrangement: 'any',
+        employer: null,
+        minimum: { amount: '150000', currency: 'USD' },
+        basis: 'base',
+        period: 'year',
+      },
+    ],
+  });
+  type Band = [string | null, string, ('maximum' | 'target')?];
+  const pay = (bands: Band[], who = items) =>
+    [bands, [...bands].reverse()].map((list) => {
+      const r = judge(
+        post(
+          ...list.map(([location, max, top = 'maximum'], i): Line => [
+            `Band ${i}.`,
+            { ...fact.pay(null, max, top), location } as ReturnType<typeof fact.pay>,
+          ]),
+        ),
+        { items: who },
+      );
+      const f = r.sources[0]!.findings.filter((x) => x.dimension === 'compensation');
+      return [r.action, ...f.map((x) => x.code)].join(' ');
+    });
+  const both = (s: string) => [s, s];
+
+  it.each<[string, Band[], string]>([
+    [
+      'home too low, elsewhere enough',
+      [
+        ['Ohio', '100000'],
+        ['California', '200000'],
+      ],
+      'reject below_minimum',
+    ],
+    [
+      'home enough, elsewhere too low',
+      [
+        ['Columbus, OH', '200000'],
+        ['CA', '100000'],
+      ],
+      'continue reaches_minimum',
+    ],
+    [
+      'one band for several states',
+      [
+        ['Ohio and Texas', '200000'],
+        ['California', '100000'],
+      ],
+      'continue reaches_minimum',
+    ],
+    [
+      'two bands for home',
+      [
+        ['Ohio', '100000'],
+        ['OH', '200000'],
+      ],
+      'continue reaches_minimum',
+    ],
+    [
+      'an equal cap and target',
+      [
+        ['Ohio', '100000'],
+        ['Ohio', '100000', 'target'],
+      ],
+      'review below_minimum',
+    ],
+    [
+      'home too low, unscoped enough',
+      [
+        ['Ohio', '100000'],
+        [null, '200000'],
+      ],
+      'continue pay_location_unclear',
+    ],
+    [
+      'home enough, unscoped too low',
+      [
+        ['Ohio', '200000'],
+        [null, '100000'],
+      ],
+      'continue reaches_minimum',
+    ],
+    [
+      'nationwide too low, elsewhere enough',
+      [
+        ['Remote - US', '100000'],
+        ['California', '200000'],
+      ],
+      'reject below_minimum',
+    ],
+    [
+      'unscoped enough, elsewhere too low',
+      [
+        [null, '200000'],
+        ['California', '100000'],
+      ],
+      'continue reaches_minimum',
+    ],
+    ['only elsewhere', [['California', '200000']], 'continue pay_location_unclear'],
+    ['only elsewhere, too low', [['California', '100000']], 'continue pay_location_unclear'],
+    ['a tier nobody explains', [['Tier 1', '200000']], 'continue pay_location_unclear'],
+    [
+      'a tier next to a nationwide figure',
+      [
+        ['US', '200000'],
+        ['Tier 2', '100000'],
+      ],
+      'continue pay_location_unclear',
+    ],
+    [
+      'everywhere but home',
+      [['All states except Ohio', '200000']],
+      'continue pay_location_unclear',
+    ],
+    [
+      'the rest of the country',
+      [
+        ['California', '200000'],
+        ['All other US locations', '100000'],
+      ],
+      'continue pay_location_unclear',
+    ],
+    [
+      'no places at all',
+      [
+        [null, '100000'],
+        [null, '200000'],
+      ],
+      'continue reaches_minimum',
+    ],
+  ])('%s, in either order', (_n, bands, expected) => {
+    expect(pay(bands)).toEqual(both(expected));
+  });
+
+  it('without a known home state no band for a place is claimed', () => {
+    const who = profile({ preferences: items.preferences.filter((p) => p.kind !== 'location') });
+    expect(pay([['Ohio', '200000']], who)).toEqual(both('review pay_location_unclear'));
+  });
+});
+
+describe('preferences approved only in part', () => {
+  const without = (kind: string) =>
+    profile({ preferences: profile().preferences.filter((p) => p.kind !== kind) });
+  const hidden: Post = {
+    role: 'staffing_supplier',
+    lines: [
+      GOOD[0]!,
+      ['Client confidential.', { kind: 'party_withheld', role: 'end_client' }],
+      GOOD[2]!,
+    ],
+  };
+  const office: Post = {
+    lines: [
+      GOOD[0]!,
+      GOOD[1]!,
+      [
+        'Three days in the office.',
+        { kind: 'location', mode: 'hybrid', residence: { rule: 'unspecified' } },
+      ],
+    ],
+  };
+  const early = (r: ReturnType<typeof run>) => r.sources[0]!.screening!.reasons.map((q) => q.code);
+
+  it('an approved exclusion holds without a location, and the location stays open', () => {
+    const r = judge(hidden, { items: without('location') });
+    expect([r.action, early(r)]).toEqual(['reject', ['undisclosed']]);
+    expect(r.sources[0]!.skipped.map((s) => s.check)).toContain('remote_and_location');
+  });
+
+  it('an approved remote rule holds without exclusions, and invents none', () => {
+    const r = judge(office, { items: without('exclusions') });
+    expect([r.action, early(r)]).toEqual(['reject', ['remote']]);
+    expect(r.sources[0]!.skipped.map((s) => s.check)).toContain('exclusions');
+    const open = judge(hidden, { items: without('exclusions') });
+    expect(early(open)).not.toContain('undisclosed');
+    expect(open.action).toBe('review');
+  });
+
+  it('a listing nothing speaks against is never cleared, whatever is waived', () => {
+    for (const kind of ['location', 'exclusions']) {
+      const r = judge(post(), { items: without(kind) });
+      expect([r.action, r.review, why(r)]).toEqual([
+        'review',
+        'owner_choice',
+        ['preferences_not_approved'],
+      ]);
+      const all = r.sources[0]!.findings.map(pointOf);
+      expect(effective(r, [waive(...all)], on).action).toBe('review');
+    }
+  });
+});
+
+describe('suggested facts keep what the checks need', () => {
+  const of = (line: string, kind: string) =>
+    parsePosting(`Engineer\n${line}`).annotations.find((a) => a.kind === kind);
+  it.each([
+    ["Master's degree in Computer Science or related field", 'Computer Science'],
+    ["Bachelor's in computer engineering, required", 'computer engineering'],
+    ["Master's degree required", null],
+  ])('the subject of a degree: %s', (line, field) => {
+    expect(of(line, 'requirement')).toMatchObject({ needs: { test: 'education', field } });
+  });
+  it('the states a pay line names', () => {
+    expect(of('California: $180,000 - $200,000', 'pay')).toMatchObject({ location: 'CA' });
+    expect(of('Pay: $180,000 - $200,000', 'pay')).toMatchObject({ location: null });
+  });
+});

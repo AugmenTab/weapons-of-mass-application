@@ -15,15 +15,15 @@ Leads are openings you supply yourself. WoMA keeps the text, helps you record wh
 
 ## What the rules do
 
-- The early screen ([screening.md](screening.md)) always runs first. If it rejects a listing, later checks are listed as not run.
+- The early screen ([screening.md](screening.md)) always runs first. If only your location or only your exclusions are approved, that part still rejects, the other part is listed as not run, and nothing is cleared. If it rejects a listing, later checks are listed as not run.
 - Requirements joined by "or" need one of them; the others need all. Preferred items never count against you.
-- An ordinary degree never blocks, and is never claimed for you. A graduate degree without a met alternative is your choice. A missing license rejects.
+- An ordinary degree never blocks, and is never claimed for you. A graduate degree without a met alternative is your choice. A missing license rejects. A degree in another subject, or a certificate where a license of the same name is asked for, is your choice and is never reported as held.
 - Time is compared with proven and possible months, so unclear dates lead to a question and not to a rejection. "Typically five years" is not a minimum.
-- An AI product, an offered assistant, agents that implement, and permission to delegate are four different facts. Only the last two together clear a technology you would not write by hand.
+- An AI product, an offered assistant, agents that implement, and permission to delegate are four different facts. Only the last two together clear a technology you would not write by hand, and not when the listing is vague or contradicts itself about who repairs it.
 - Your veto on writing or learning a technology by hand holds regardless of pay.
 - Limits you did not set are shown and never enforced.
-- Pay changes the pay finding and nothing else.
-- Several listings of one job are judged one by one. A reason found on one never clears or silently rejects another.
+- Pay changes the pay finding and nothing else. A figure for your home state is used before one for everywhere, and one for another state never counts. If it is not clear which applies, pay is left to verify.
+- Several listings of one job are judged one by one. A reason found on one never clears or silently rejects another. Waiving a point does not clear a lead while another listing proves a reason to reject the job. Only a waived technology point also counts on the other listings.
 
 ## What is kept
 

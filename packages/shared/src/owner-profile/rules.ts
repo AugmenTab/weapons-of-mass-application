@@ -227,31 +227,35 @@ export function compensationRule(
 export function screeningPolicy(
   prefs: readonly PreferenceItem[],
   revisionId: string,
-): { ok: true; policy: ScreeningPolicy } | { ok: false; missing: ('location' | 'exclusions')[] } {
+):
+  | { ok: true; policy: ScreeningPolicy }
+  | {
+      ok: false;
+      missing: ('location' | 'exclusions')[];
+      /** The rules that are approved, with the missing ones off. It can reject, but never clear. */
+      known: ScreeningPolicy | null;
+    } {
   const location = only(prefs, 'location').find((x) => x.state === 'stated');
   const exclusions = only(prefs, 'exclusions').find((x) => x.state === 'stated');
-  if (!location || !exclusions) {
-    return {
-      ok: false,
-      missing: [
-        ...(location ? [] : ['location' as const]),
-        ...(exclusions ? [] : ['exclusions' as const]),
-      ],
-    };
-  }
-  return {
-    ok: true,
-    policy: {
-      ruleset: 'early-screen/1',
-      revision: revisionId,
-      exclusions: {
-        undisclosed_party: exclusions.undisclosed_party,
-        unrelated_labor: exclusions.unrelated_labor,
-      },
-      remote: location.fully_remote
-        ? { required: true, home: location.home, portability: location.portability }
-        : { required: false },
+  const policy: ScreeningPolicy = {
+    ruleset: 'early-screen/1',
+    revision: revisionId,
+    exclusions: {
+      undisclosed_party: exclusions?.undisclosed_party ?? false,
+      unrelated_labor: exclusions?.unrelated_labor ?? false,
     },
+    remote: location?.fully_remote
+      ? { required: true, home: location.home, portability: location.portability }
+      : { required: false },
+  };
+  if (location && exclusions) return { ok: true, policy };
+  return {
+    ok: false,
+    missing: [
+      ...(location ? [] : ['location' as const]),
+      ...(exclusions ? [] : ['exclusions' as const]),
+    ],
+    known: location || exclusions ? policy : null,
   };
 }
 

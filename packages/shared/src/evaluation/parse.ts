@@ -87,7 +87,8 @@ const NUMBER: Record<string, number> = {
   ten: 10,
 };
 
-function statesIn(line: string): string[] {
+/** Codes of the US states a text names. */
+export function statesIn(line: string): string[] {
   const found = new Set<string>();
   const lower = line.toLowerCase();
   // The longer name first, so West Virginia is not also Virginia.
@@ -170,10 +171,14 @@ function read(line: string, strength: Strength): Draft[] {
     ] as const
   ).find(([, re]) => re.test(l));
   if (degree) {
+    const field =
+      /\b(?:degree|master['’]?s|bachelor['’]?s?|ph\.?d\.?|doctorate|science|arts)\s+in\s+([a-z][a-z ]*?)(?=\s+(?:or|and|with|from|is|required|preferred|plus)\b|[^a-z ]|$)/i.exec(
+        line,
+      );
     out.push({
       kind: 'requirement',
       strength: own,
-      needs: { test: 'education', level: degree[0], field: null },
+      needs: { test: 'education', level: degree[0], field: field?.[1]!.slice(0, 200) ?? null },
     });
   }
   if (/\b(licen[cs]ed?|licensure)\b/.test(l) && !/software licen/.test(l)) {
@@ -230,7 +235,7 @@ function read(line: string, strength: Strength): Draft[] {
       basis: /\b(total|ote)\b/.test(l) ? 'total' : /\bcontract\b/.test(l) ? 'contract' : 'base',
       period,
       top: upTo ? 'maximum' : 'target',
-      location: null,
+      location: statesIn(line).join(', ') || null,
     });
   }
 

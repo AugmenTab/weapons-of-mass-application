@@ -62,7 +62,7 @@ const leaf = (
 
 const LEVELS = ['none', 'secondary', 'associate', 'bachelor', 'master', 'doctorate'];
 
-function education(facts: readonly FactItem[], level: string): Leaf {
+function education(facts: readonly FactItem[], level: string, field: string | null): Leaf {
   const held = facts.filter(
     (f) =>
       f.kind === 'education' &&
@@ -70,17 +70,50 @@ function education(facts: readonly FactItem[], level: string): Leaf {
       f.completed === true &&
       LEVELS.indexOf(f.level) >= LEVELS.indexOf(level),
   );
+  const fitting = held.filter(
+    (f) =>
+      field === null ||
+      (f.kind === 'education' && f.field !== null && nameKey(f.field) === nameKey(field)),
+  );
+  if (fitting.length) {
+    return leaf(
+      'met',
+      'clear',
+      'education_held',
+      fitting.map((f) => f.id),
+    );
+  }
   const ids = held.map((f) => f.id);
-  if (ids.length) return leaf('met', 'clear', 'education_held', ids);
   // An ordinary degree line never blocks, whatever it says. It is also never claimed as met.
   if (LEVELS.indexOf(level) <= LEVELS.indexOf('bachelor')) {
-    return leaf('not_blocking', 'clear', 'ordinary_degree_not_held');
+    return leaf(
+      'not_blocking',
+      'clear',
+      ids.length ? 'ordinary_degree_other_field' : 'ordinary_degree_not_held',
+      ids,
+    );
   }
+  // Whether one subject counts as another is not for the rules to say.
+  if (ids.length) return leaf('unknown', 'review', 'degree_field_unconfirmed', ids);
   return leaf('unmet', 'review', 'graduate_degree_not_held');
 }
 
-function credential(facts: readonly FactItem[], name: string, asOf: string): Leaf {
-  const about = facts.filter((f) => f.kind === 'credential' && nameKey(f.name) === nameKey(name));
+type CredentialTest = Extract<RequirementTest, { test: 'credential' }>;
+function credential(facts: readonly FactItem[], needs: CredentialTest, asOf: string): Leaf {
+  const named = facts.filter(
+    (f) => f.kind === 'credential' && nameKey(f.name) === nameKey(needs.name),
+  );
+  const about = named.filter((f) => f.kind === 'credential' && f.type === needs.type);
+  const others = named.filter((f) => f.state === 'stated');
+  // A license and a certificate can share a name. Only the owner can say one stands for the other.
+  if (!about.length && others.length) {
+    return leaf(
+      'unknown',
+      'review',
+      'credential_type_unconfirmed',
+      others.map((f) => f.id),
+    );
+  }
   const ids = about.map((f) => f.id);
   if (
     about.some(
@@ -185,9 +218,9 @@ function check(needs: RequirementTest, p: RequirementProfile): Leaf {
         : leaf('unknown', 'unknown', 'skill_not_recorded', t.fact_ids);
     }
     case 'education':
-      return education(p.facts, needs.level);
+      return education(p.facts, needs.level, needs.field);
     case 'credential':
-      return credential(p.facts, needs.name, p.as_of);
+      return credential(p.facts, needs, p.as_of);
     case 'cohort':
       return cohort(p.facts, needs.from, needs.to);
     case 'authorization':
