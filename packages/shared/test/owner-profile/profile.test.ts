@@ -517,6 +517,40 @@ BSc Computing, Example College 2017`;
     expect(() => parseItems('facts', items)).not.toThrow();
   });
 
+  it.each([
+    ['year rollover', '2020-01-01 to 2020-12-31', '2020-01-01', '2021-01-01'],
+    ['into a leap day', '2020-01-01 to 2020-02-28', '2020-01-01', '2020-02-29'],
+    ['a leap day itself', '2020-01-01 to 2020-02-29', '2020-01-01', '2020-03-01'],
+    ['the same day in a common year', '2020-01-01 to 2021-02-28', '2020-01-01', '2021-03-01'],
+    ['one day', '2020-01-01 to 2020-01-01', '2020-01-01', '2020-01-02'],
+    ['a month', '2020-01 to 2020-12', '2020-01', '2020-12'],
+    ['a year', '2020 to 2020', '2020', '2020'],
+    ['an exact start and a month', '2020-01-15 to 2020-12', '2020-01-15', '2020-12'],
+    ['still there', '2020-01-01 to present', '2020-01-01', null],
+  ])(
+    'an exact last day worked is included, other ends stay as written: %s',
+    (_n, dates, start, end) => {
+      const work = `Engineer, Example Mill (${dates})`;
+      const project = `Tiny Parser ${dates}`;
+      const text = `Experience\n${work}\nProjects\n${project}`;
+      const found = previewImport(text, SRC).suggestions.map((s) => s.item);
+      expect(found).toMatchObject([{ employed: p(start, end) }, { period: p(start, end) }]);
+      expect(() => parseItems('facts', found)).not.toThrow();
+      // The source still points at the words as written.
+      expect(found.map((f) => text.slice(f.sources[0]!.start!, f.sources[0]!.end!))).toEqual([
+        work,
+        project,
+      ]);
+    },
+  );
+
+  it('a range that ends before it starts, or has no next day, is left for the owner', () => {
+    for (const dates of ['2020-01-02 to 2020-01-01', '2020-01-01 to 9999-12-31']) {
+      const r = previewImport(`Experience\nEngineer, Example Mill (${dates})`, SRC);
+      expect([r.suggestions.length, r.unmapped.length]).toEqual([0, 1]);
+    }
+  });
+
   it('a second import finds the same facts, and a changed date as a conflict', () => {
     expect(items.map((i) => compareImport(i, items).status)).toEqual(items.map(() => 'duplicate'));
     const stored = items.map((i) =>

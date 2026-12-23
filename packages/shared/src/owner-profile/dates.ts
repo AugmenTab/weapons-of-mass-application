@@ -58,6 +58,12 @@ function latest(d: PartialDate): Day {
   return d.length === 4 ? utc(y + 1, 0, 1) : utc(y, m + 1, 1);
 }
 
+/** The day after an exact date, or null when it cannot be written as YYYY-MM-DD. */
+export function dayAfter(d: string): string | null {
+  const next = new Date((dayOf(d) + 1) * DAY).toISOString().slice(0, 10);
+  return DayDate.safeParse(next).success ? next : null;
+}
+
 type Range = [Day, Day];
 
 /**

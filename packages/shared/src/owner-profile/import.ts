@@ -1,5 +1,5 @@
 import type { FactItem } from './contract';
-import { PartialDate, type Period } from './dates';
+import { dayAfter, PartialDate, type Period } from './dates';
 import { nameKey } from './rules';
 
 /**
@@ -37,14 +37,20 @@ function readDate(text: string): string | null {
   return PartialDate.safeParse(iso).success ? iso : null;
 }
 
-/** The end as written is the last month or day worked, so the period ends when it does. */
+/**
+ * The end as written is the last day, month or year worked. A stored period ends on the first day
+ * after it, so an exact last day moves on by one. A month or year stays as written: it already
+ * says only that the end fell somewhere inside it.
+ */
 function readRange(line: string): { period: Period; rest: string } | null {
   const m = RANGE.exec(line);
   if (!m) return null;
   const start = readDate(m[1]!);
   const open = /^(present|current|now)$/i.test(m[2]!);
-  const end = open ? null : readDate(m[2]!);
-  if (!start || (!open && !end) || (end && end < start.slice(0, end.length))) return null;
+  const last = open ? null : readDate(m[2]!);
+  if (!start || (!open && !last) || (last && last < start.slice(0, last.length))) return null;
+  const end = last?.length === 10 ? dayAfter(last) : last;
+  if (!open && !end) return null;
   return {
     period: { start, end },
     rest: line

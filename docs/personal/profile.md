@@ -21,7 +21,8 @@ source, and a disputed one must be settled, before you can approve it.
 
 - **Import résumé** reads pasted text with plain rules, on this machine and without a model.
   Suggestions are private and unverified. Lines it cannot place are listed. It never guesses
-  education or credentials. When the text disagrees with your draft, you choose which stands, or
+  education or credentials. An exact end date in a résumé is read as the last day worked, so the
+  stored period ends the day after. When the text disagrees with your draft, you choose which stands, or
   keep both as disputed.
 - **Time worked** counts complete months, once per overlap, and never rounds up. A period ends on
   the first day after it. "2020-01" does not say which day, so you see a proven and a possible

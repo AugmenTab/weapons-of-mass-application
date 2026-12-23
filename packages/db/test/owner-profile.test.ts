@@ -458,6 +458,38 @@ describe('résumé import', () => {
     expect(engineeringTenure(v2.items, '2026-01-01').proven_months).toBe(13);
   });
 
+  it('an exact last day worked replaces the dates of a job and approves as the full year', async () => {
+    const { o, facts, save, approve, get } = await setup();
+    const job = {
+      ...facts[0],
+      employed: { start: '2020-01-01', end: '2020-07-01' },
+      active: [{ start: '2020-01-01', end: '2021-01-01' }],
+      away: [],
+    };
+    await save(0, [job]);
+    await expect(approve(1, null, ['job-1'])).rejects.toMatchObject({
+      issues: [{ code: 'active_outside_employment' }],
+    });
+    const text = 'Experience\nEngineer, Example Mill (2020-01-01 to 2020-12-31)';
+    await run(o, text, 'replace');
+    const [draft] = (await get()).draft.items;
+    expect(draft).toMatchObject({
+      id: 'job-1',
+      employed: { start: '2020-01-01', end: '2021-01-01' },
+      active: job.active,
+      private_note: 'SENTINEL-NOTE',
+    });
+    const v1 = await approve(2, null, ['job-1']);
+    expect(engineeringTenure(v1.items, '2026-01-01')).toMatchObject({
+      proven_months: 12,
+      possible_months: 12,
+    });
+    // The same dates again agree with what is stored.
+    expect((await op.importPreview(o.handle, o.userId, text)).suggestions[0]!.status).toBe(
+      'duplicate',
+    );
+  });
+
   it('refuses an import made from an old preview', async () => {
     const o = await env.makeTenant();
     await run(o, CV);

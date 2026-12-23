@@ -532,7 +532,8 @@ export function ProfileImportPage() {
           onChange={(e) => (setText(e.target.value), setPreview(null))}
         />
         <span className="muted small">
-          Read on this machine by plain rules, without a model. Check every date afterwards.
+          Read on this machine by plain rules, without a model. Check every date afterwards. An
+          exact last day is stored as an end on the day after it.
         </span>
       </div>
       <button type="button" className="primary" disabled={!text.trim()} onClick={() => void look()}>
