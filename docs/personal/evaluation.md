@@ -11,7 +11,7 @@ Leads are openings you supply yourself. WoMA keeps the text, helps you record wh
    - **Review: look something up**: evidence is missing, unclear or contradictory.
    - **Review: your choice**: the facts are clear, and only you can decide.
    - **Eligible, pending verification**: nothing speaks against it so far. This is not permission to contact anyone.
-4. **Decide for yourself**, if you like. You can waive a preference or an open choice, with a reason and an end date, or skip the lead. Missing evidence, unmet requirements and the early screen cannot be waived. The original result stays as it was.
+4. **Decide for yourself**, if you like. You can waive a preference or an open choice, with a reason and an end date, or skip the lead. Missing evidence, unmet requirements and the early screen cannot be waived. The original result stays as it was. Your decision also counts for later evaluations until its end date, or until the text, the recorded facts, the kind of work or your approved profile changes.
 
 ## What the rules do
 

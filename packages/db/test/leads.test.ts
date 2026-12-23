@@ -230,6 +230,30 @@ describe('evaluations', () => {
     expect(later.effective.action).toBe('review');
   });
 
+  it('a decision lasts into later days, and ends when the facts change', async () => {
+    const o = await owner();
+    const l = await lead(o, [...LINES, ['We use VueKit.', fact.tech('VueKit', 'in_use')]]);
+    const e = await judge(o, l.id);
+    const point = 'who_implements_unknown:VueKit';
+    await leads.decide(
+      o.handle,
+      o.userId,
+      e.id,
+      { decision: 'waive', points: [point], rationale: 'Asked them.', expires_on: '2027-01-10' },
+      deps,
+    );
+    const on = (day: string) =>
+      leads.evaluate(o.handle, o.userId, l.id, day, { now: () => new Date(`${day}T12:00:00Z`) });
+    const next = await on('2026-12-22');
+    expect(next.id).not.toBe(e.id);
+    expect([next.result.action, next.effective.action]).toEqual(['review', 'continue']);
+    expect((await on('2027-01-10')).effective.action).toBe('review');
+    const extraction = structuredClone(l.extraction);
+    extraction.annotations.find((a) => a.kind === 'title')!.id = 'renamed';
+    await leads.saveExtraction(o.handle, o.userId, l.obs, { expected_revision: 1, extraction });
+    expect((await on('2026-12-23')).effective.action).toBe('review');
+  });
+
   it('belongs to its owner, and the application cannot rewrite it', async () => {
     const [a, b] = [await owner(), await owner()];
     const l = await lead(a);

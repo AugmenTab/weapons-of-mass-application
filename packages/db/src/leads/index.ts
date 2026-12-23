@@ -4,7 +4,7 @@
  * backup holds it. Nothing here writes to the ledger.
  */
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lte, ne } from 'drizzle-orm';
 import { dedupeKey } from '@wma/shared';
 import {
   checkExtraction,
@@ -34,6 +34,7 @@ import {
   leadObservations,
   leads,
   leadSources,
+  profileManifests,
 } from '../schema';
 
 export interface LeadDeps {
@@ -520,6 +521,28 @@ export interface EvaluationView {
   effective: ReturnType<typeof effective>;
 }
 
+/** Everything an evaluation rested on except the day it was made and whether it is a repeat. */
+function basis(
+  e: typeof leadEvaluations.$inferSelect,
+  m: typeof profileManifests.$inferSelect,
+): string {
+  const { context, sources, extractions } = e.input as PinnedInput;
+  return canonicalJson({
+    ruleset: e.ruleset,
+    context,
+    sources,
+    extractions,
+    profile: [
+      m.factsId,
+      m.preferencesId,
+      m.answersId,
+      m.principlesId,
+      m.employersId,
+      m.commercialId,
+    ],
+  });
+}
+
 async function evaluationView(
   tx: Tx,
   h: TenantHandle,
@@ -528,15 +551,45 @@ async function evaluationView(
   today: string,
 ): Promise<EvaluationView> {
   const rows = await tx
-    .select()
+    .select({ d: leadDecisions, e: leadEvaluations, m: profileManifests })
     .from(leadDecisions)
-    .where(and(mine(leadDecisions, h, userId), eq(leadDecisions.evaluationId, row.id)))
+    .innerJoin(
+      leadEvaluations,
+      and(
+        eq(leadEvaluations.tenantId, leadDecisions.tenantId),
+        eq(leadEvaluations.id, leadDecisions.evaluationId),
+      ),
+    )
+    .innerJoin(
+      profileManifests,
+      and(
+        eq(profileManifests.tenantId, leadEvaluations.tenantId),
+        eq(profileManifests.id, leadEvaluations.manifestId),
+      ),
+    )
+    .where(
+      and(
+        mine(leadDecisions, h, userId),
+        eq(leadEvaluations.leadId, row.leadId),
+        lte(leadEvaluations.number, row.number),
+      ),
+    )
     .orderBy(asc(leadDecisions.createdAt), asc(leadDecisions.id));
-  const decisions = rows.map((d) => ({
-    id: d.id,
-    decided_on: d.decidedOn,
-    ...(d.body as OwnerDecision),
-  }));
+  const [manifest] = await tx
+    .select()
+    .from(profileManifests)
+    .where(
+      and(
+        eq(profileManifests.tenantId, h.tenantId),
+        eq(profileManifests.userId, userId),
+        eq(profileManifests.id, row.manifestId),
+      ),
+    );
+  // A decision lasts into later evaluations while the evidence, the approved profile and the rules
+  // are the same. When any of them changes, the owner is asked again.
+  const decisions = rows
+    .filter(({ e, m }) => e.id === row.id || basis(e, m) === basis(row, manifest!))
+    .map(({ d }) => ({ id: d.id, decided_on: d.decidedOn, ...(d.body as OwnerDecision) }));
   const result = row.result as EvaluationResult;
   return {
     id: row.id,
