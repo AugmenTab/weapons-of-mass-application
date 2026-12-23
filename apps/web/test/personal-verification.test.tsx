@@ -1,0 +1,226 @@
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Check, type Decision } from '@wma/shared/verification';
+import type { Lead } from '../src/personal/leads/api';
+import { found, TOPICS, type Verification } from '../src/personal/leads/verification';
+import { VerificationPanel } from '../src/personal/leads/VerificationPanel';
+import { server } from './server';
+
+const u = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const [SRC, SITE, OBS, PAGE, ORG, OPEN, CHECK] = [1, 2, 3, 4, 5, 6, 7].map(u) as [
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+];
+const BOARD = 'https://boards.greenhouse.io/juniper/jobs/42';
+const look = (id: string, text: string) => [
+  {
+    id,
+    kind: 'capture' as const,
+    observed_at: '2026-12-20T00:00:00Z',
+    text,
+    sha256: 'a'.repeat(64),
+    outcome: null,
+    extraction: null,
+  },
+];
+const lead = {
+  id: u(9),
+  label: 'x',
+  version: 1,
+  context: { type: 'employment', variant: 'primary', engagement: 'employee', channel: 'direct' },
+  sources: [
+    {
+      id: SRC,
+      role: 'self_hiring_employer',
+      purpose: 'listing',
+      url: BOARD,
+      observations: look(OBS, 'Tools Engineer'),
+    },
+    {
+      id: SITE,
+      role: 'unknown',
+      purpose: 'evidence',
+      url: 'https://juniper.example/careers',
+      observations: look(PAGE, 'Jobs: https://boards.greenhouse.io/juniper'),
+    },
+  ],
+  evaluations: [],
+} as Lead;
+const finding = {
+  topic: 'conduct',
+  code: 'no_longer_current',
+  effect: 'owner_choice',
+  subject: 'glass_trade',
+  check_ids: [CHECK],
+  profile_ids: [],
+  question_key: 'a'.repeat(64),
+};
+const decision = {
+  schema: 'woma.decision/1',
+  ruleset: 'verification/1',
+  as_of: '2026-12-21',
+  outcome: 'review',
+  review: 'owner_choice',
+  source_id: SRC,
+  opening_id: OPEN,
+  organization_id: ORG,
+  destination: null,
+  duplicate: { kind: 'submitted', reference: 'history' },
+  valid_until: '2026-12-23',
+  permission_to_contact: false,
+  sources: [
+    {
+      source_id: SRC,
+      outcome: 'review',
+      review: 'owner_choice',
+      submit_here: false,
+      states: { vacancy: 'stale' },
+      findings: [finding],
+      skipped: [],
+    },
+  ],
+} as unknown as Decision;
+let v: Verification;
+let sent: { path: string; body: any }[]; // eslint-disable-line @typescript-eslint/no-explicit-any
+beforeEach(() => {
+  sent = [];
+  v = {
+    organizations: [{ id: ORG, name: 'Juniper Example', domain: 'juniper.example', version: 1 }],
+    openings: [
+      {
+        id: OPEN,
+        organization_id: ORG,
+        title: 'Tools Engineer',
+        requisition: 'R-42',
+        division: null,
+      },
+    ],
+    relations: [],
+    links: [{ source_id: SRC, opening_id: OPEN, reason: 'x', at: '2026-12-21T00:00:00Z' }],
+    suggestions: [],
+    checks: [],
+    decisions: [],
+    evidence: { kept: 2, failed_looks: 0, damaged: [], unfinished_reads: 0 },
+  };
+  server.use(
+    http.get('/api/verification/leads/:id', () => HttpResponse.json(v)),
+    http.post('/api/verification/:what', async ({ request }) => {
+      sent.push({ path: new URL(request.url).pathname, body: await request.json() });
+      return HttpResponse.json({ id: u(99) }, { status: 201 });
+    }),
+  );
+});
+const open = async () => {
+  render(<VerificationPanel lead={lead} onChange={vi.fn(async () => undefined)} />);
+  await screen.findByRole('region', { name: 'Verification' });
+  return userEvent.setup();
+};
+const common = {
+  evidence: [{ observation_id: OBS, quote: 'Tools' }],
+  confidence: 'high',
+  effective_from: null,
+  effective_until: null,
+  expires_on: '2027-01-01',
+  note: null,
+};
+
+describe('verification panel', () => {
+  it('has a working form for every check the contract knows', () => {
+    const filler: Record<string, unknown> = {
+      tenant: 'greenhouse:juniper',
+      url: BOARD,
+      category: 'glass_trade',
+    };
+    for (const option of Check.options) {
+      const topic = option.shape.topic.value;
+      const form = TOPICS[topic];
+      const body: Record<string, unknown> = { ...common, topic, ...form.blank, [form.scope]: ORG };
+      for (const f of form.fields) if (f.key in filler) body[f.key] = filler[f.key];
+      expect([topic, Check.safeParse(body).error?.issues]).toEqual([topic, undefined]);
+      for (const f of form.fields.filter((q) => q.type === 'choice')) {
+        for (const o of f.options!)
+          expect([topic, o, Check.safeParse({ ...body, [f.key]: o }).success]).toEqual([
+            topic,
+            o,
+            true,
+          ]);
+        const all = (option.shape as Record<string, { options?: unknown[] }>)[f.key]?.options;
+        if (all?.every((x) => typeof x === 'string'))
+          expect([...f.options!].sort()).toEqual([...all].sort());
+      }
+    }
+  });
+
+  it('records a check with its words and proposes the listing’s own board', async () => {
+    const user = await open();
+    const form = within(screen.getByRole('form', { name: 'Check' }));
+    await user.selectOptions(form.getByLabelText('Check'), 'board');
+    expect(form.getByLabelText('Board')).toHaveValue('greenhouse:juniper');
+    await user.selectOptions(form.getByLabelText('Quoted from'), PAGE);
+    expect(form.getByRole('button', { name: 'Record check' })).toBeDisabled();
+    await user.type(
+      form.getByLabelText('Exact words'),
+      'Jobs: https://boards.greenhouse.io/juniper',
+    );
+    await user.click(form.getByRole('button', { name: 'Record check' }));
+    expect(await screen.findByText(/Check recorded/)).toBeInTheDocument();
+    expect(Check.parse(sent[0]!.body)).toMatchObject({
+      topic: 'board',
+      organization_id: ORG,
+      says: 'endorsed',
+      evidence: [{ observation_id: PAGE }],
+    });
+  });
+
+  it('shows what stands today, the words behind it, and asks the owner once with a reason', async () => {
+    v.checks = [
+      {
+        id: CHECK,
+        recorded_at: '',
+        check: Check.parse({
+          ...common,
+          topic: 'conduct',
+          organization_id: ORG,
+          division: null,
+          category: 'glass_trade',
+          relation: 'own_activity',
+          period: 'historical',
+          role_contributes: 'no',
+        }),
+      },
+    ];
+    v.decisions = [{ id: u(50), number: 1, result: decision, standing: 'recheck' }];
+    const user = await open();
+    const card = within(screen.getByRole('group', { name: 'Decision 1' }));
+    expect(card.getByRole('heading', { name: 'Out of date: check again' })).toBeInTheDocument();
+    expect(card.getByText(/You already applied to this opening/)).toBeInTheDocument();
+    expect(card.getByText(/Do not apply through here/)).toBeInTheDocument();
+    expect(card.getByText('Nowhere verified')).toBeInTheDocument();
+    expect(card.getByText('The vacancy is open: Too old')).toBeInTheDocument();
+    expect(card.getByText(/This is in the past \(glass trade\)/)).toBeInTheDocument();
+    expect(card.getByText('“Tools”')).toBeInTheDocument();
+    expect(card.getByRole('button', { name: 'Accept' })).toBeDisabled();
+    await user.type(card.getByLabelText('Why you decide so'), 'Long ago');
+    await user.click(card.getByRole('button', { name: 'Accept' }));
+    expect(sent[0]).toMatchObject({
+      path: '/api/verification/answers',
+      body: { answer: 'accept', rationale: 'Long ago', question_key: 'a'.repeat(64) },
+    });
+  });
+
+  it('says when saved text is damaged, and names every generic state in plain words', async () => {
+    v.evidence = { kept: 1, failed_looks: 1, damaged: ['x'], unfinished_reads: 1 };
+    await open();
+    expect(screen.getByText(/1 saved texts are damaged/)).toBeInTheDocument();
+    for (const t of Object.keys(TOPICS)) {
+      expect(found({ topic: t, code: `${t}_stale`, subject: null })).not.toContain('_');
+    }
+  });
+});

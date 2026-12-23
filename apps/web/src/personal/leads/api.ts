@@ -23,6 +23,7 @@ export interface Observation {
 }
 export interface LeadSource {
   id: string;
+  purpose?: 'listing' | 'evidence';
   role: string;
   url: string | null;
   observations: Observation[];
@@ -77,8 +78,12 @@ export const leadsApi = {
     request<{ version: number }>('PUT', `${L}/${id}/context`, {
       json: { expected_version, context },
     }),
-  addSource: (id: string, role: string, url: string | null) =>
-    post<{ id: string }>(`/${id}/sources`, { role, url }),
+  addSource: (
+    id: string,
+    role: string,
+    url: string | null,
+    purpose: 'listing' | 'evidence' = 'listing',
+  ) => post<{ id: string }>(`/${id}/sources`, { role, url, purpose }),
   observe: (
     sourceId: string,
     body: { request_key: string; method: 'manual'; text?: string; outcome?: string },
