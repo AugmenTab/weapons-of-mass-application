@@ -81,6 +81,7 @@ export const REASON: Record<string, string> = {
   own_restriction: 'You recorded a restriction that may apply',
   below_minimum: 'Pays less than your minimum',
   reaches_minimum: 'Reaches your minimum',
+  minimums_conflict: 'Two of your own minimums cover this, so pay was not checked',
   pay_not_comparable: 'Pay is missing or in other units than your minimum',
   sources_differ_on_pay: 'Listings give different pay',
   decision_allow: 'You decided to allow this organization',

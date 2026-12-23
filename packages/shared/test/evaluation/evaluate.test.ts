@@ -372,6 +372,28 @@ describe('workload, presence and pay', () => {
     expect(via('agency', 'target')).toMatchObject({ action: 'review', review: 'owner_choice' });
   });
 
+  it('two minimums for one scope leave pay to verify, in either order, instead of skipping it', () => {
+    const floor = (id: string, amount: string) => ({
+      id,
+      kind: 'compensation',
+      state: 'stated',
+      confidence: 'documented',
+      channel: 'any',
+      arrangement: 'any',
+      employer: null,
+      minimum: { amount, currency: 'USD' },
+      basis: 'base',
+      period: 'year',
+    });
+    const two = [floor('low', '50000'), floor('high', '150000')];
+    for (const pair of [two, [...two].reverse()]) {
+      const items = profile({ preferences: [...profile().preferences, ...pair] });
+      const r = run(post(['Pay to $100,000.', fact.pay(null, '100000', 'maximum')]), { items });
+      const pay = r.sources[0]!.findings.filter((f) => f.dimension === 'compensation');
+      expect(pay.map((f) => [f.code, f.effect])).toEqual([['minimums_conflict', 'verify']]);
+    }
+  });
+
   it('changing pay changes nothing else', () => {
     const base = ['5+ years of Python.', fact.need(fact.years('Python', 60))] as Line;
     const acts = ['1', '90000', '9000000'].map((p) => run(post(base, ['Pay.', fact.pay(p, p)])));

@@ -372,6 +372,11 @@ function readPay(r: Reader, employer: string | null) {
     arrangement: lead.engagement === 'employee' ? 'employee' : 'contract',
     employer,
   });
+  // Approval refuses two minimums for one scope; an older approved profile may still hold them.
+  if (rule.precedence === 'conflict') {
+    r.add('compensation', 'minimums_conflict', 'verify', r.all('pay'), { scope: 'source' });
+    return;
+  }
   const item = rule.item;
   if (!item?.minimum) return;
   const more = { subject: rule.precedence, profile_ids: [item.id], scope: 'source' as const };
