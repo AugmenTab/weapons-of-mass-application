@@ -17,7 +17,6 @@ real tenants keep using Gmail and Google Calendar.
    | ----------------------------- | --------------------------------------------------------------------------------- |
    | `VAULT_MASTER_KEY`            | `openssl rand -base64 32`                                                         |
    | `SESSION_SECRET`              | any long random string                                                           |
-   | `ANTHROPIC_API_KEY`           | needed by the inbox sync, which classifies the recruiter's mail                  |
    | `DEMO_LOGIN_TOKEN`            | any secret string; enables `POST /auth/demo` (never in production)               |
    | `DEMO_FORMS_PORT`             | `4310`; makes the worker serve the fixture forms and poll the simulated recruiter |
    | `SIMULATED_RECRUITER_DELAY_S` | optional; seconds before the recruiter answers (default 60)                       |

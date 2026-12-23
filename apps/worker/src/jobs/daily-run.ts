@@ -1,6 +1,6 @@
 import type { PgBoss } from 'pg-boss';
 import { deleteRunsBefore, type Db } from '@wma/db';
-import { createLlmClient, parseBackend, type StructuredLlm } from '@wma/llm';
+import { createLlmClient, type StructuredLlm } from '@wma/llm';
 import { bossSubmitQueue, type SubmitQueue } from '../discovery/handoff';
 import type { Http } from '@wma/discovery';
 import { DEFAULT_JUDGE_CAP, executeDailyRun, type DailyRunDeps } from '../discovery/run';
@@ -140,7 +140,7 @@ export interface DailyRunRegistration {
 
 /**
  * Registers the daily-run worker, the hourly scheduler tick and the nightly cleanup. The LLM
- * client is created on first run so a worker without an API key can still start.
+ * client is created on first run, so jobs that need no model still start without one.
  */
 export async function registerDailyRun(
   boss: PgBoss,
@@ -163,7 +163,7 @@ export async function registerDailyRun(
     llm: (llm ??= createLlmClient()),
     judgeLlm: separateJudge
       ? (judgeLlm ??= createLlmClient({
-          ...(judgeBackend ? { backend: parseBackend(judgeBackend) } : {}),
+          ...(judgeBackend ? { backend: judgeBackend } : {}),
           ...(judgeModel ? { model: judgeModel } : {}),
         }))
       : judgeLlm,

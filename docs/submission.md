@@ -92,7 +92,7 @@ The row records the resolving stage and the attempt count per stage; both appear
 
 ## Configuration
 
-`WEB_ORIGIN` (links in the CAPTCHA email), `FILE_STORE_DIR` (images, resumes, screenshots), `VAULT_MASTER_KEY`, `ANTHROPIC_API_KEY`, and the user's Google connection with Gmail read and send access.
+`WEB_ORIGIN` (links in the CAPTCHA email), `FILE_STORE_DIR` (images, resumes, screenshots), `VAULT_MASTER_KEY`, and the user's Google connection with Gmail read and send access.
 
 ## Tests
 

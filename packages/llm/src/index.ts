@@ -1,6 +1,6 @@
 export * from './types';
-export * from './client';
-export * from './cli';
+// Raw execution and the injectable gate stay inside this package (see client.ts).
+export { createLlmClient, type LlmClientOptions } from './client';
 export * from './fake';
 export * from './prompts';
 export * from './schema';

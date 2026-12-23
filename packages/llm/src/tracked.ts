@@ -13,7 +13,8 @@ export interface TrackScope {
 
 /**
  * Wraps a `StructuredLlm` so every call that returns is recorded with its tokens and estimated
- * cost. A call that throws (transport or API error) reports no usage and is not recorded.
+ * cost. A call that throws reports no usage and is not recorded, and neither is one whose backend
+ * did not report usage: unknown is not zero. The operation record still counts it.
  * Recording failures are logged and swallowed: the ledger must never fail the job it measures.
  */
 export function trackLlm(llm: StructuredLlm, sink: LlmUsageSink, scope: TrackScope): StructuredLlm {
@@ -24,6 +25,7 @@ export function trackLlm(llm: StructuredLlm, sink: LlmUsageSink, scope: TrackSco
     async generateStructured<T>(request: StructuredRequest<T>): Promise<StructuredResponse> {
       const started = Date.now();
       const res = await llm.generateStructured(request);
+      if (!res.usage) return res;
       const model = res.model ?? llm.model;
       const record: LlmCallRecord = {
         purpose: scope.purpose,

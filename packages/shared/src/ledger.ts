@@ -364,3 +364,10 @@ export const EvidenceMediaType = z.enum(EVIDENCE_MEDIA_TYPES);
 export type EvidenceMediaType = z.infer<typeof EvidenceMediaType>;
 
 export const DEFAULT_EVIDENCE_MAX_BYTES = 15 * 1024 * 1024;
+
+export const UsState = z.enum(
+  (
+    'AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ ' +
+    'NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY'
+  ).split(' '),
+);

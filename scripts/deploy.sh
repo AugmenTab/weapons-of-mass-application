@@ -5,7 +5,7 @@
 # First time:   scripts/deploy.sh --create
 # Afterwards:   scripts/deploy.sh            (finds the droplet by name)
 #
-# Reads from ~/.config/agentforge: jobs-anthropic_key, jobs-google_client_id,
+# Reads from ~/.config/agentforge: jobs-google_client_id and
 # jobs-google_client_secret. Generated secrets (database passwords, vault key, session secret)
 # are written once to /opt/wma/.env on the host and mirrored to
 # ~/.config/agentforge/jobs-droplet-credentials (mode 0600). Losing VAULT_MASTER_KEY makes every
@@ -59,7 +59,7 @@ cd "$(dirname "$0")/.."
 log() { printf '[deploy %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 need() { command -v "$1" >/dev/null || { echo "missing: $1" >&2; exit 1; }; }
 need doctl; need ssh; need git; need openssl
-for f in jobs-anthropic_key jobs-google_client_id jobs-google_client_secret; do
+for f in jobs-google_client_id jobs-google_client_secret; do
   [[ -s "$SECRETS_DIR/$f" ]] || { echo "missing secret file: $SECRETS_DIR/$f" >&2; exit 1; }
 done
 
@@ -117,7 +117,6 @@ NODE_ENV=production
 SITE_HOST=$SITE_HOST
 WEB_ORIGIN=https://$SITE_HOST
 GOOGLE_REDIRECT_URI=https://$SITE_HOST/auth/google/callback
-ANTHROPIC_API_KEY=$(tr -d '\n' < "$SECRETS_DIR/jobs-anthropic_key")
 GOOGLE_CLIENT_ID=$(tr -d '\n' < "$SECRETS_DIR/jobs-google_client_id")
 GOOGLE_CLIENT_SECRET=$(tr -d '\n' < "$SECRETS_DIR/jobs-google_client_secret")
 POSTGRES_PASSWORD=$(gen 24)

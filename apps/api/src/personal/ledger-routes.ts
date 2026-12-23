@@ -64,7 +64,7 @@ export class BadRequestError extends Error {
   }
 }
 
-async function jsonBody(c: Context<PersonalEnv>): Promise<unknown> {
+export async function jsonBody(c: Context<PersonalEnv>): Promise<unknown> {
   if (!(c.req.header('content-type') ?? '').toLowerCase().startsWith('application/json')) {
     throw new BadRequestError('Send JSON (application/json).');
   }

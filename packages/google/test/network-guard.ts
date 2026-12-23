@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll } from 'vitest';
  * sockets (the Postgres socket) and 127.0.0.1 / localhost / ::1 are allowed. Requests that a
  * test's own msw handlers answer never open a socket, so they are unaffected. The error is also
  * recorded and rethrown after the test, so code that swallows network errors cannot hide it.
- * RUN_LLM_SMOKE=1 (the explicit opt-in for the real-API smoke tests) lifts the guard.
+ * Nothing lifts the guard.
  */
 const LOCAL = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const blocked: string[] = [];
@@ -35,7 +35,7 @@ function install() {
 }
 
 beforeAll(() => {
-  if (process.env.RUN_LLM_SMOKE !== '1') install();
+  install();
 });
 afterAll(() => {
   proto.connect = realConnect;

@@ -12,7 +12,7 @@ import {
   SnapshotNotes,
 } from '@wma/shared';
 import type { PersonalEnv } from './app';
-import { BadRequestError, ledgerError } from './ledger-routes';
+import { BadRequestError, jsonBody, ledgerError } from './ledger-routes';
 import { exportReport, RenderError } from './reports/export';
 
 const UUID = z.uuid();
@@ -34,17 +34,6 @@ export function reportError(e: unknown, c: Context<PersonalEnv>): Response | nul
     return c.json({ code: e.code, message: e.message, detail: e.detail }, 409);
   }
   return ledgerError(e, c);
-}
-
-async function jsonBody(c: Context<PersonalEnv>): Promise<unknown> {
-  if (!(c.req.header('content-type') ?? '').toLowerCase().startsWith('application/json')) {
-    throw new BadRequestError('Send JSON (application/json).');
-  }
-  try {
-    return await c.req.json();
-  } catch {
-    throw new BadRequestError('The body is not valid JSON.');
-  }
 }
 
 const zoneOf = (c: Context<PersonalEnv>): string => {

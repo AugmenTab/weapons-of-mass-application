@@ -416,3 +416,119 @@ export const reportsSuite: PersonalSuite = async (ctx) => {
       one.revisions?.length === 2,
   );
 };
+
+const profileSeen: { digest?: string; manifest?: string; pinned?: string; pub?: string } = {};
+
+/** Every private profile row, by content. */
+async function profileFingerprint(home: string): Promise<{ digest: string; revisions: number }> {
+  const db = new pg.Client({
+    connectionString: ownerUrl(readPersonalConfig(personalPaths(home))!),
+  });
+  await db.connect();
+  try {
+    const rows: Record<string, string[]> = {};
+    for (const t of [
+      'profile_sources',
+      'profile_drafts',
+      'profile_revisions',
+      'profile_manifests',
+      'inference_operations',
+    ]) {
+      const r = await db.query<{ row: string }>(
+        `select to_jsonb(t)::text as row from ${t} t order by 1`,
+      );
+      rows[t] = r.rows.map((x) => x.row);
+    }
+    return {
+      digest: createHash('sha256').update(JSON.stringify(rows)).digest('hex'),
+      revisions: rows.profile_revisions!.length,
+    };
+  } finally {
+    await db.end();
+  }
+}
+
+/**
+ * 03: approved versions, a frozen manifest and the public view are the same after a restart and
+ * after an encrypted backup is restored somewhere else, and leave the ledger alone.
+ */
+export const profileSuite: PersonalSuite = async (ctx) => {
+  const { check } = ctx;
+  const P = '/api/owner-profile';
+  const day = { as_of: '2026-12-21' };
+  let call = api(ctx.url, await session(ctx.url, ctx.secretFile));
+  if (ctx.phase === 'original') {
+    const ledgerBefore = await ledgerFingerprint(ctx.home);
+    const source = (
+      (await call('POST', `${P}/sources`, { kind: 'document', label: 'Synthetic letter' }))
+        .body as unknown as { id: string }
+    ).id;
+    const view = (await call('GET', `${P}/sections/facts`)).body as unknown as {
+      draft: { version: number; items: unknown[] };
+      approved: { id: string } | null;
+    };
+    const saved = await call('PUT', `${P}/sections/facts/draft`, {
+      expected_version: view.draft.version,
+      items: [
+        ...view.draft.items,
+        {
+          id: 'suite-skill',
+          kind: 'experience',
+          state: 'stated',
+          confidence: 'documented',
+          sources: [{ source_id: source }],
+          competency: 'Synthetic Skill',
+          basis: 'paid_production',
+          authorship: 'independent',
+          periods: [{ start: '2020-01-01', end: '2021-01-01' }],
+          approved_wording: 'A synthetic claim.',
+          disclosure: 'public',
+          private_note: 'SENTINEL-PRIVATE',
+        },
+      ],
+    });
+    const approved = await call('POST', `${P}/sections/facts/approve`, {
+      expected_version: view.draft.version + 1,
+      expected_revision_id: view.approved?.id ?? null,
+      item_ids: ['suite-skill'],
+    });
+    const manifest = await call('POST', `${P}/manifests`, day);
+    profileSeen.manifest = (manifest.body as unknown as { id: string }).id;
+    const pub = await call('POST', `${P}/public-view`, day);
+    check(
+      '03-A',
+      'a fact is approved and only its approved wording is public',
+      saved.status === 200 &&
+        approved.status === 201 &&
+        pub.text.includes('A synthetic claim.') &&
+        !pub.text.includes('SENTINEL'),
+      `save ${saved.status}, approve ${approved.status}`,
+    );
+    profileSeen.pinned = (await call('GET', `${P}/manifests/${profileSeen.manifest}`)).text;
+    profileSeen.pub = pub.text;
+    const before = await profileFingerprint(ctx.home);
+    const url = await ctx.restart();
+    call = api(url, await session(url, ctx.secretFile));
+    const after = await profileFingerprint(ctx.home);
+    profileSeen.digest = after.digest;
+    check(
+      '03-F',
+      'the profile is unchanged across a restart, and the ledger was never touched',
+      before.digest === after.digest &&
+        (await ledgerFingerprint(ctx.home)).digest === ledgerBefore.digest,
+      `${after.revisions} approved versions`,
+    );
+    return;
+  }
+  const fp = await profileFingerprint(ctx.home);
+  const pinned = await call('GET', `${P}/manifests/${profileSeen.manifest}`);
+  const pub = await call('POST', `${P}/public-view`, day);
+  check(
+    '03-F',
+    'restored profile matches: sources, drafts, versions, manifest and public view',
+    fp.digest === profileSeen.digest &&
+      pinned.text === profileSeen.pinned &&
+      pub.text === profileSeen.pub,
+    `${fp.revisions} approved versions`,
+  );
+};

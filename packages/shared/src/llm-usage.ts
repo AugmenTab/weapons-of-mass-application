@@ -103,7 +103,7 @@ export interface LlmUsagePace {
 }
 
 export interface LlmUsageResponse {
-  /** Which backend serves the model calls (`LLM_BACKEND`): `anthropic` is billed per token, the rest use a subscription. */
+  /** `codex` (the only backend allowed), or `disabled` when the configuration asks for another. */
   backend: string;
   pace: LlmUsagePace;
   /** Start of the window the totals cover (ISO), or null for all time. */

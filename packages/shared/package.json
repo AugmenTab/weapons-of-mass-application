@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./screening": "./src/screening/index.ts"
+    "./screening": "./src/screening/index.ts",
+    "./owner-profile": "./src/owner-profile/index.ts",
+    "./evaluation": "./src/evaluation.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",
