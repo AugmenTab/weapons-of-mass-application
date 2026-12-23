@@ -26,7 +26,7 @@ const Labeled = ({
   );
 };
 
-const Choice = ({
+export const Choice = ({
   label,
   value,
   options,
@@ -53,7 +53,7 @@ const Choice = ({
   </Labeled>
 );
 
-const Text = ({
+export const Text = ({
   label,
   value,
   onChange,
@@ -140,7 +140,7 @@ function Rows<T>({
   );
 }
 
-function FieldInput({
+export function FieldInput({
   field: f,
   value,
   onChange,

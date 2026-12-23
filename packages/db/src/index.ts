@@ -46,3 +46,4 @@ export * from './repos/inference_operations';
 export * as ledger from './ledger';
 export * as reports from './reports';
 export * as ownerProfile from './owner-profile';
+export * as leads from './leads';
