@@ -3,7 +3,8 @@ import { isPronounsLabel, isSelfIdentificationLabel } from '../self-identificati
 import { UsState } from '../ledger';
 
 export { UsState };
-import { DayDate, PartialDate, Period } from './dates';
+import { cannotFitWithin, DayDate, PartialDate, Period } from './dates';
+import { nameKey } from './rules';
 
 /**
  * The owner's private profile: six sections, versioned and approved on their own. Each is a list
@@ -27,12 +28,26 @@ const short = z.string().trim().min(1).max(200);
 const long = z.string().trim().min(1).max(4000);
 export const ItemId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, 'Not a valid item id.');
 
-export const SourceRef = z.strictObject({
-  source_id: z.uuid(),
-  /** UTF-16 range of the stored text this came from, when it came from one. */
-  start: z.number().int().min(0).nullable().default(null),
-  end: z.number().int().min(1).nullable().default(null),
-});
+export const SourceRef = z
+  .strictObject({
+    source_id: z.uuid(),
+    /** UTF-16 range of the stored text this came from, when it came from one. */
+    start: z.number().int().min(0).nullable().default(null),
+    end: z.number().int().min(1).nullable().default(null),
+  })
+  .refine(
+    (s) => (s.start === null ? s.end === null : s.end !== null && s.start < s.end),
+    'A range needs a start and a later end, or neither.',
+  );
+
+/** Whether the range selects whole characters inside `body`, counted as JavaScript counts them. */
+export function rangeFits(s: z.infer<typeof SourceRef>, body: string | null): boolean {
+  if (s.start === null || s.end === null) return true;
+  if (body === null || s.end > body.length) return false;
+  const splits = (at: number) =>
+    /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(body.slice(at - 1, at + 1));
+  return !(s.start > 0 && splits(s.start)) && !splits(s.end);
+}
 
 const base = {
   id: ItemId,
@@ -382,13 +397,17 @@ export interface ProfileIssue {
 export const parseItems = <S extends SectionName>(section: S, items: unknown): SectionItems[S] =>
   z.array(SECTION_ITEM[section]).max(500).parse(items) as SectionItems[S];
 
-/** Problems a single item's shape cannot show. `strict` adds what an approved item must satisfy. */
+/**
+ * Problems a single item's shape cannot show. `approvedOn`, the day of approval, adds what an
+ * approved item must satisfy.
+ */
 export function checkItems(
   section: SectionName,
   items: readonly ProfileItem[],
-  strict = false,
+  approvedOn: string | null = null,
 ): ProfileIssue[] {
   const issues: ProfileIssue[] = [];
+  const strict = approvedOn !== null;
   const add = (i: number, field: string, code: string, message: string) =>
     issues.push({ field: `items.${i}.${field}`, code, message });
   const ids = new Set<string>();
@@ -400,6 +419,19 @@ export function checkItems(
     }
     if (strict && item.state === 'stated' && !item.sources.length && section === 'facts') {
       add(i, 'sources', 'source_required', 'Say where this comes from before approving it.');
+    }
+    if (
+      strict &&
+      item.kind === 'employment' &&
+      item.state === 'stated' &&
+      item.active?.some((a) => cannotFitWithin(a, item.employed, approvedOn))
+    ) {
+      add(
+        i,
+        'active',
+        'active_outside_employment',
+        'Some active work falls outside the employment dates. Correct either before approving.',
+      );
     }
     if ('disclosure' in item && item.disclosure === 'public' && item.state !== 'stated') {
       add(i, 'disclosure', 'not_a_claim', 'Only a stated fact can be public.');
@@ -419,6 +451,15 @@ export function checkItems(
       const all = items.flatMap((x, i) => (x.kind === kind ? [i] : []));
       if (all.length > 1) add(all[1]!, 'kind', 'only_one', 'Only one of these can exist.');
     }
+    const scopes = new Set<string>();
+    items.forEach((x, i) => {
+      if (x.kind !== 'compensation' || x.state !== 'stated') return;
+      const scope = JSON.stringify([x.employer && nameKey(x.employer), x.channel, x.arrangement]);
+      if (scopes.has(scope)) {
+        add(i, 'kind', 'same_scope', 'Another minimum already covers exactly this. Keep one.');
+      }
+      scopes.add(scope);
+    });
   }
   return issues;
 }

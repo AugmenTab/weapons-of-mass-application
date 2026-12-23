@@ -3,7 +3,7 @@
  * runs under the owner's lock and names the version it was made from, so a second tab cannot
  * overwrite the first. Errors name fields and codes, never the values.
  */
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import {
   checkItems,
   compareImport,
@@ -11,6 +11,7 @@ import {
   parseItems,
   previewImport,
   PROFILE_SCHEMA,
+  rangeFits,
   publicProfile,
   publicProposal,
   SECTIONS,
@@ -107,22 +108,22 @@ async function checkSources(
   const ids = [...new Set(items.flatMap((i) => i.sources.map((s) => s.source_id)))];
   if (!ids.length) return [];
   const rows = await tx
-    .select({ id: sources.id, size: sql<number>`coalesce(length(${sources.body}), 0)` })
+    .select({ id: sources.id, body: sources.body })
     .from(sources)
     .where(and(mine(sources, h, userId), inArray(sources.id, ids)));
-  const known = new Set(rows.map((r) => r.id));
+  // Ranges are checked here, not in SQL: the database counts characters, not UTF-16 units.
+  const bodies = new Map(rows.map((r) => [r.id, r.body]));
   return items.flatMap((item, i) =>
-    item.sources.flatMap((s, j) =>
-      known.has(s.source_id)
+    item.sources.flatMap((s, j) => {
+      const field = `items.${i}.sources.${j}`;
+      const body = bodies.get(s.source_id);
+      if (body === undefined) {
+        return [{ field, code: 'unknown_source', message: 'That source does not exist.' }];
+      }
+      return rangeFits(s, body)
         ? []
-        : [
-            {
-              field: `items.${i}.sources.${j}`,
-              code: 'unknown_source',
-              message: 'That source does not exist.',
-            },
-          ],
-    ),
+        : [{ field, code: 'invalid_range', message: 'That is not a range of the source text.' }];
+    }),
   );
 }
 
@@ -282,7 +283,7 @@ export async function approve<S extends SectionName>(
         ),
       ];
       const parsed = parseItems(section, items);
-      fail(checkItems(section, parsed, true));
+      fail(checkItems(section, parsed, deps.now().toISOString().slice(0, 10)));
       fail(await checkSources(tx, h, userId, parsed));
       if (section === 'commercial') {
         const facts = (await current(tx, h, userId, 'facts')).approved?.items as

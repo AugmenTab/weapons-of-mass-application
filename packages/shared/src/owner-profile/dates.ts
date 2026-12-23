@@ -60,6 +60,26 @@ function latest(d: PartialDate): Day {
 
 type Range = [Day, Day];
 
+/**
+ * Whether no reading of the two periods puts `inner` inside `outer`. Unknown and partial dates get
+ * the benefit of the doubt; "still going on" contradicts an end that has passed by `asOf`.
+ */
+export function cannotFitWithin(inner: Period, outer: Period, asOf: string): boolean {
+  if (outer.start !== 'unknown') {
+    const from = earliest(outer.start);
+    const lastStart = (d: PartialDate) => (d.length === 10 ? dayOf(d) : latest(d) - 1);
+    if (inner.start !== 'unknown' && lastStart(inner.start) < from) return true;
+    if (inner.end !== null && inner.end !== 'unknown' && latest(inner.end) <= from) return true;
+  }
+  if (outer.end !== null && outer.end !== 'unknown') {
+    const to = latest(outer.end);
+    if (inner.start !== 'unknown' && earliest(inner.start) >= to) return true;
+    if (inner.end === null) return to < dayOf(asOf);
+    if (inner.end !== 'unknown' && earliest(inner.end) > to) return true;
+  }
+  return false;
+}
+
 const merge = (ranges: Range[]): Range[] => {
   const out: Range[] = [];
   for (const [a, b] of ranges.filter(([a, b]) => a < b).sort((x, y) => x[0] - y[0])) {
@@ -78,6 +98,9 @@ const subtract = (from: Range[], cuts: Range[]): Range[] =>
       ),
     merge(from),
   );
+
+const intersect = (a: Range[], b: Range[]): Range[] =>
+  merge(a.flatMap(([s, e]) => b.map(([c, d]): Range => [Math.max(s, c), Math.min(e, d)])));
 
 /** Complete months from `a` to `b`. A missing day (Jan 31 + 1 month) counts from the next one. */
 function fullMonths(a: Day, b: Day, generous: boolean): { months: number; rest: number } {
@@ -104,12 +127,14 @@ export interface Work {
   worked: readonly Period[];
   /** Time off from this work only. It never cancels other work done at the same time. */
   away?: readonly Period[];
+  /** The formal bounds of this work. Time outside them does not count. */
+  within?: Period;
 }
 
 /**
  * Distinct time covered by all of `work`, up to `asOf`. Overlapping and adjacent periods count
  * once. The proven figure uses the shortest reading of every work date and the longest of every
- * absence; the possible figure the reverse.
+ * absence; the possible figure the reverse. Formal bounds are read the same way as the work.
  */
 export function tenure(work: readonly Work[], asOf: string): Tenure {
   const limit = dayOf(DayDate.parse(asOf));
@@ -124,12 +149,15 @@ export function tenure(work: readonly Work[], asOf: string): Tenure {
       p.end === null || p.end === 'unknown' ? limit : latest(p.end),
     ),
   ];
-  const proven = merge(
-    work.flatMap((w) => subtract(w.worked.flatMap(shortest), (w.away ?? []).flatMap(longest))),
-  );
-  const possible = merge(
-    work.flatMap((w) => subtract(w.worked.flatMap(longest), (w.away ?? []).flatMap(shortest))),
-  );
+  const counted = (w: Work, read: (p: Period) => Range[], readAway: (p: Period) => Range[]) => {
+    const worked = merge(w.worked.flatMap(read));
+    return subtract(
+      w.within ? intersect(worked, read(w.within)) : worked,
+      (w.away ?? []).flatMap(readAway),
+    );
+  };
+  const proven = merge(work.flatMap((w) => counted(w, shortest, longest)));
+  const possible = merge(work.flatMap((w) => counted(w, longest, shortest)));
   const loose = possible.map(([a, b]) => fullMonths(a, b, true));
   return {
     proven_months: proven.reduce((n, [a, b]) => n + fullMonths(a, b, false).months, 0),

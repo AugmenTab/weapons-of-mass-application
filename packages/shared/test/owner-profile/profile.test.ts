@@ -3,6 +3,7 @@ import {
   checkItems,
   compareImport,
   compensationRule,
+  SourceRef,
   competencyTenure,
   engineeringTenure,
   independentProficiency,
@@ -132,6 +133,73 @@ describe('what counts as experience', () => {
       proven_months: 0,
       possible_months: 24,
     });
+  });
+
+  it('active work proves nothing outside formal employment', () => {
+    const long = job({
+      employed: p('2020-01-01', '2021-01-01'),
+      active: [p('2020-01-01', '2025-01-01')],
+    });
+    expect(engineeringTenure([long], asOf)).toMatchObject({
+      proven_months: 12,
+      possible_months: 12,
+    });
+    // Another job's formal dates do not vouch for this one.
+    const later = job({ id: 'f2', employed: p('2023-01-01', '2024-01-01'), active: [] });
+    expect(engineeringTenure([long, later], asOf).proven_months).toBe(12);
+  });
+
+  it('partial or unknown formal dates leave the difference uncertain', () => {
+    const at = (employed: ReturnType<typeof p>) => {
+      const t = engineeringTenure(
+        [job({ employed, active: [p('2020-01-01', '2021-01-01')] })],
+        asOf,
+      );
+      return [t.proven_months, t.possible_months];
+    };
+    expect(at(p('2020-01', '2021-01'))).toEqual([11, 12]);
+    expect(at(p('2020', '2021'))).toEqual([0, 12]);
+    expect(at(p('unknown', '2021-01-01'))).toEqual([0, 12]);
+    expect(at(p('2020-01-01', 'unknown'))).toEqual([0, 12]);
+    expect(at(p('2020-01-01', null))).toEqual([12, 12]);
+  });
+
+  it.each<[string, ReturnType<typeof p>, ReturnType<typeof p>, boolean]>([
+    ['ends later', p('2020-01-01', '2021-01-01'), p('2020-01-01', '2025-01-01'), true],
+    ['starts earlier', p('2020-01-01', '2021-01-01'), p('2019-12-31', '2020-06-01'), true],
+    ['still going on after a formal end', p('2020', '2021'), p('2020', null), true],
+    ['wholly after, end unknown', p('2020', '2021-03'), p('2021-04-01', 'unknown'), true],
+    ['wholly before, start unknown', p('2020-05-01', null), p('unknown', '2020-05-01'), true],
+    ['still going on before a future formal end', p('2020', '2027'), p('2020', null), false],
+    ['starts in an earlier year', p('2020-01-01', null), p('2019', '2021'), true],
+    ['the same dates', p('2020-01-01', '2021-01-01'), p('2020-01-01', '2021-01-01'), false],
+    ['inside a partial month', p('2020-01', '2021-01'), p('2020-01-01', '2021-02-01'), false],
+    ['past a partial month', p('2020-01', '2021-01'), p('2020-01-01', '2021-02-02'), true],
+    ['a partial date that may fit', p('2020-06-15', '2021-01-01'), p('2020-06', '2021'), false],
+    ['unknown formal dates', p('unknown', 'unknown'), p('1999', '2025'), false],
+  ])(
+    'active work that %s is flagged before approval only if no reading fits',
+    (_n, employed, active, bad) => {
+      const item = job({ employed, active: [active] });
+      expect(checkItems('facts', [item], asOf).map((i) => [i.field, i.code])).toEqual(
+        bad ? [['items.0.active', 'active_outside_employment']] : [],
+      );
+      // A draft may hold it while the owner sorts it out.
+      expect(checkItems('facts', [item])).toEqual([]);
+    },
+  );
+
+  it('a source range needs both ends and at least one character', () => {
+    const at = (start: number | null, end: number | null) =>
+      SourceRef.safeParse({ source_id: SRC, start, end }).success;
+    expect([at(null, null), at(0, 1), at(10, 2), at(3, 3), at(1, null), at(null, 4)]).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
   });
 
   it('fellowships, internships and other work are not salaried engineering', () => {
@@ -279,6 +347,62 @@ describe('preferences and answers', () => {
     expect(rule('direct', 'employee')).toEqual([null, 'none']);
   });
 
+  it('ranks rules by scope, whatever order they were written in', () => {
+    const hourly = { arrangement: 'contract', basis: 'contract', period: 'hour' };
+    const all = [
+      c('general', {}),
+      c('contract', hourly),
+      c('direct', { channel: 'direct' }),
+      c('direct-contract', { channel: 'direct', ...hourly }),
+      c('mill', { employer: 'Example Mill' }),
+      c('mill-contract', { employer: 'Example  mill', ...hourly }),
+      c('mill-direct', { employer: 'Example Mill', channel: 'direct' }),
+    ];
+    const pick = (ids: string[], employer: string | null = null) => {
+      const list = ids.map((id) => all.find((x) => x.id === id));
+      return [list, [...list].reverse()].map((l) => {
+        const r = compensationRule(parseItems('preferences', l), {
+          channel: 'direct',
+          arrangement: 'contract',
+          employer,
+        });
+        return `${r.item?.id} ${r.precedence}`;
+      });
+    };
+    const both = (s: string) => [s, s];
+    expect(pick(['general', 'contract'])).toEqual(both('contract arrangement'));
+    expect(pick(['general'])).toEqual(both('general general'));
+    expect(pick(['general', 'contract', 'direct'])).toEqual(both('direct channel'));
+    expect(pick(['direct', 'direct-contract', 'contract'])).toEqual(
+      both('direct-contract channel_and_arrangement'),
+    );
+    expect(pick(['mill', 'mill-contract', 'direct-contract'], 'Example Mill')).toEqual(
+      both('mill-contract employer_exception'),
+    );
+    expect(pick(['mill-direct', 'mill-contract', 'mill'], 'Example Mill')).toEqual(
+      both('mill-direct employer_exception'),
+    );
+  });
+
+  it('two minimums for the same scope are refused, and never settled by order', () => {
+    const check = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+      checkItems('preferences', parseItems('preferences', [c('a', a), c('b', b)])).map((i) => [
+        i.field,
+        i.code,
+      ]);
+    const clash = [['items.1.kind', 'same_scope']];
+    expect(check({}, { period: 'hour' })).toEqual(clash);
+    expect(check({ employer: 'Example Mill' }, { employer: 'example  mill' })).toEqual(clash);
+    expect(check({}, { channel: 'agency' })).toEqual([]);
+    expect(check({ employer: 'Example Mill' }, {})).toEqual([]);
+    expect(check({}, { state: 'unknown' })).toEqual([]);
+    const lead = { channel: 'direct', arrangement: 'employee', employer: null } as const;
+    const two = parseItems('preferences', [c('a', {}), c('b', { period: 'hour' })]);
+    for (const l of [two, [...two].reverse()]) {
+      expect(compensationRule(l, lead)).toEqual({ item: null, precedence: 'conflict' });
+    }
+  });
+
   it('gives the early screen its policy, or says what is missing', () => {
     expect(screeningPolicy(prefs, 'r1')).toEqual({
       ok: false,
@@ -337,10 +461,10 @@ describe('preferences and answers', () => {
   });
 
   it('will not approve a disputed or unsourced fact', () => {
-    expect(checkItems('facts', [skill({ state: 'disputed' })], true).map((i) => i.code)).toEqual([
-      'disputed',
-    ]);
-    expect(checkItems('facts', [skill({ sources: [] })], true).map((i) => i.code)).toEqual([
+    expect(
+      checkItems('facts', [skill({ state: 'disputed' })], '2026-01-01').map((i) => i.code),
+    ).toEqual(['disputed']);
+    expect(checkItems('facts', [skill({ sources: [] })], '2026-01-01').map((i) => i.code)).toEqual([
       'source_required',
     ]);
     expect(checkItems('facts', [skill(), skill()]).map((i) => i.code)).toEqual(['duplicate_id']);

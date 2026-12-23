@@ -26,7 +26,8 @@ source, and a disputed one must be settled, before you can approve it.
 - **Time worked** counts complete months, once per overlap, and never rounds up. A period ends on
   the first day after it. "2020-01" does not say which day, so you see a proven and a possible
   figure. Engineering time uses the dates you were actually working. With only paper employment
-  dates, nothing is proven. Furlough and leave come off. Fellowships, training and projects do not
+  dates, nothing is proven. Active work outside a job's employment dates never counts, and dates
+  that cannot agree must be corrected before you approve them, also after an import. Furlough and leave come off. Fellowships, training and projects do not
   count as paid engineering.
 - Work an agent wrote does not show that you can do it alone. One skill never implies another.
 
@@ -39,7 +40,8 @@ minimums, costs, sources and gaps are never in it. A hobby project cannot be a c
 ## Pay, answers and demographic questions
 
 The most specific minimum applies: an employer exception, then channel and arrangement, then
-channel. An agency minimum does not apply elsewhere, and there is no general floor unless you
+channel, then arrangement, then one for everything. The same order settles several exceptions for
+one employer. Two minimums for exactly the same scope are refused. An agency minimum does not apply elsewhere, and there is no general floor unless you
 write one. An answer that is unknown, missing or contradictory goes to you. Demographic questions
 follow the fixed refusal policy, so the profile will not store answers to them.
 

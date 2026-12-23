@@ -2,7 +2,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { competencyTenure, screeningPolicy } from '@wma/shared/owner-profile';
+import {
+  compensationRule,
+  competencyTenure,
+  engineeringTenure,
+  screeningPolicy,
+} from '@wma/shared/owner-profile';
 import { ledger, ownerProfile as op, reports } from '../src';
 import { setupEnv, type TestEnv } from './helpers';
 import { approveAll, base, CV, sampleSections } from './profile-fixture';
@@ -233,6 +238,102 @@ describe('what may leave, and who may look', () => {
   });
 });
 
+describe('ranges in a source', () => {
+  it('must select whole characters inside the stored text, counted as JavaScript does', async () => {
+    const o = await env.makeTenant();
+    const text = 'Skills\nHaskell 😀😀, SQL';
+    const p = await op.importPreview(o.handle, o.userId, text);
+    const { source_id, version } = await op.importResume(
+      o.handle,
+      o.userId,
+      {
+        text,
+        label: 'CV',
+        expected_version: 0,
+        choices: p.suggestions.slice(0, 1).map((s) => ({ id: s.item.id, action: 'add' })),
+      },
+      deps,
+    );
+    const paper = (await op.addSource(o.handle, o.userId, { kind: 'document', label: 'Paper' })).id;
+    const skill = { ...sampleSections(source_id).facts![1]!, id: 'ranged' };
+    const save = (start: number | null, end: number | null, id = source_id) =>
+      op.saveDraft(
+        o.handle,
+        o.userId,
+        'facts',
+        {
+          expected_version: version,
+          items: [{ ...skill, sources: [{ source_id: id, start, end }] }],
+        },
+        deps,
+      );
+    const emoji = text.indexOf('😀');
+    for (const [start, end] of [
+      [10, 2],
+      [3, 3],
+      [1, null],
+      [null, 4],
+    ] as const) {
+      await expect(save(start, end)).rejects.toThrow();
+    }
+    const refused = { issues: [{ field: 'items.0.sources.0', code: 'invalid_range' }] };
+    await expect(save(0, text.length + 1)).rejects.toMatchObject(refused);
+    await expect(save(emoji + 1, emoji + 4)).rejects.toMatchObject(refused);
+    await expect(save(0, emoji + 3)).rejects.toMatchObject(refused);
+    await expect(save(0, 1, paper)).rejects.toMatchObject(refused);
+    // Past the emoji, and up to the last character: the database counts this text shorter.
+    const sql = text.indexOf('SQL');
+    expect(await save(sql, sql + 3)).toEqual({ version: version + 1 });
+  });
+});
+
+describe('minimum pay', () => {
+  it('a second minimum for a scope cannot be approved on top of the first', async () => {
+    const o = await env.makeTenant();
+    const pay = (id: string, over = {}) => ({
+      id,
+      kind: 'compensation',
+      state: 'stated',
+      confidence: 'documented',
+      channel: 'any',
+      arrangement: 'any',
+      employer: null,
+      minimum: { amount: '1', currency: 'USD' },
+      basis: 'base',
+      period: 'year',
+      ...over,
+    });
+    let version = 0;
+    let revision: string | null = null;
+    const step = async (item: ReturnType<typeof pay>) => {
+      await op.saveDraft(
+        o.handle,
+        o.userId,
+        'preferences',
+        { expected_version: version, items: [item] },
+        deps,
+      );
+      version += 1;
+      const r = await op.approve(
+        o.handle,
+        o.userId,
+        'preferences',
+        { expected_version: version, expected_revision_id: revision, item_ids: [item.id] },
+        deps,
+      );
+      revision = r.id;
+      return r;
+    };
+    await step(pay('general'));
+    const two = await step(pay('contract', { arrangement: 'contract', period: 'hour' }));
+    const lead = { channel: 'direct', arrangement: 'contract', employer: null } as const;
+    expect(compensationRule(two.items, lead).item?.id).toBe('contract');
+    await expect(step(pay('other', { period: 'hour' }))).rejects.toMatchObject({
+      issues: [{ code: 'same_scope' }],
+    });
+  });
+});
+
 describe('résumé import', () => {
   const run = async (
     o: Awaited<ReturnType<TestEnv['makeTenant']>>,
@@ -311,6 +412,50 @@ describe('résumé import', () => {
       deps,
     );
     expect(v1.items).toHaveLength(1);
+  });
+
+  it('a shortened job keeps its active dates, but cannot be approved until they fit', async () => {
+    const o = await env.makeTenant();
+    await run(o, CV);
+    let s = await op.getSection(o.handle, o.userId, 'facts');
+    const mill = s.draft.items.find(
+      (i) => i.kind === 'employment' && i.organization === 'Example Mill',
+    )!;
+    const edit = async (over: object) => {
+      s = await op.getSection(o.handle, o.userId, 'facts');
+      const items = s.draft.items.map((i) => (i.id === mill.id ? { ...i, ...over } : i));
+      await op.saveDraft(
+        o.handle,
+        o.userId,
+        'facts',
+        { expected_version: s.draft.version, items },
+        deps,
+      );
+    };
+    const approve = async () => {
+      s = await op.getSection(o.handle, o.userId, 'facts');
+      return op.approve(
+        o.handle,
+        o.userId,
+        'facts',
+        {
+          expected_version: s.draft.version,
+          expected_revision_id: s.approved?.id ?? null,
+          item_ids: [mill.id],
+        },
+        deps,
+      );
+    };
+    const active = [{ start: '2020-02-01', end: '2022-03-01' }];
+    await edit({ arrangement: 'salaried', engineering: true, active });
+    await approve();
+    await run(o, CV.replace('Mar 2022', 'Mar 2021'), 'replace');
+    await expect(approve()).rejects.toMatchObject({
+      issues: [{ code: 'active_outside_employment' }],
+    });
+    await edit({ active: [{ start: '2020-02-01', end: '2021-03-01' }] });
+    const v2 = await approve();
+    expect(engineeringTenure(v2.items, '2026-01-01').proven_months).toBe(13);
   });
 
   it('refuses an import made from an old preview', async () => {

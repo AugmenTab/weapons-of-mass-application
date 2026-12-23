@@ -124,6 +124,7 @@ export const UNBOUNDED_MONTHS = 1200;
 /**
  * Time actually spent engineering for pay. Uses active work, not formal employment: when the
  * active dates are missing, nothing is proven and the formal dates only bound what is possible.
+ * Active time outside a job's own formal dates never counts.
  * Fellowships, internships, training and projects are not salaried or contract tenure.
  */
 export function engineeringTenure(facts: readonly FactItem[], asOf: string): CompetencyEvidence {
@@ -135,7 +136,11 @@ export function engineeringTenure(facts: readonly FactItem[], asOf: string): Com
   );
   const worked = (use: (f: Of<FactItem, 'employment'>) => Period[]) =>
     tenure(
-      jobs.map((f) => ({ worked: use(f), away: f.away.map((a) => a.period) })),
+      jobs.map((f) => ({
+        worked: use(f),
+        within: f.employed,
+        away: f.away.map((a) => a.period),
+      })),
       asOf,
     );
   return {
@@ -174,11 +179,25 @@ export function independentProficiency(
 
 export interface CompensationRule {
   item: Of<PreferenceItem, 'compensation'> | null;
-  /** Why this one: the most specific rule that applies wins. */
-  precedence: 'employer_exception' | 'channel_and_arrangement' | 'channel' | 'none';
+  /**
+   * Why this one: the most specific rule that applies wins. `conflict` means two rules of the same
+   * scope disagree, so there is no answer until the owner removes one.
+   */
+  precedence:
+    | 'employer_exception'
+    | 'channel_and_arrangement'
+    | 'channel'
+    | 'arrangement'
+    | 'general'
+    | 'none'
+    | 'conflict';
 }
 
-/** The minimum that applies to one lead. There is no general floor unless the owner wrote one. */
+/**
+ * The minimum that applies to one lead, whatever order the rules were written in: an employer
+ * exception first, then a named channel, then a named arrangement. There is no general floor
+ * unless the owner wrote one.
+ */
 export function compensationRule(
   prefs: readonly PreferenceItem[],
   lead: {
@@ -187,21 +206,21 @@ export function compensationRule(
     employer: string | null;
   },
 ): CompensationRule {
-  const rules = only(prefs, 'compensation').filter((r) => r.state === 'stated');
-  const fits = (r: (typeof rules)[number]) =>
-    (r.channel === lead.channel || r.channel === 'any') &&
-    (r.arrangement === lead.arrangement || r.arrangement === 'any');
-  const exception =
-    lead.employer !== null &&
-    rules.find((r) => r.employer && nameKey(r.employer) === nameKey(lead.employer!) && fits(r));
-  if (exception) return { item: exception, precedence: 'employer_exception' };
-  const general = rules.filter((r) => !r.employer && fits(r));
-  const both = general.find(
-    (r) => r.channel === lead.channel && r.arrangement === lead.arrangement,
+  const rank = (r: Of<PreferenceItem, 'compensation'>) =>
+    (r.employer ? 4 : 0) + (r.channel !== 'any' ? 2 : 0) + (r.arrangement !== 'any' ? 1 : 0);
+  const fits = only(prefs, 'compensation').filter(
+    (r) =>
+      r.state === 'stated' &&
+      (r.channel === lead.channel || r.channel === 'any') &&
+      (r.arrangement === lead.arrangement || r.arrangement === 'any') &&
+      (!r.employer || (lead.employer !== null && nameKey(r.employer) === nameKey(lead.employer))),
   );
-  if (both) return { item: both, precedence: 'channel_and_arrangement' };
-  const channel = general.find((r) => r.channel === lead.channel) ?? general[0];
-  return channel ? { item: channel, precedence: 'channel' } : { item: null, precedence: 'none' };
+  const top = Math.max(...fits.map(rank));
+  const [item, rival] = fits.filter((r) => rank(r) === top);
+  if (!item) return { item: null, precedence: 'none' };
+  if (rival) return { item: null, precedence: 'conflict' };
+  const general = ['general', 'arrangement', 'channel', 'channel_and_arrangement'] as const;
+  return { item, precedence: general[top] ?? 'employer_exception' };
 }
 
 /** The early screen's policy from approved preferences, or what is still missing for one. */
