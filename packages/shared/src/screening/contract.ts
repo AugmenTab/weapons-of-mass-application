@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import { checkContext, OpportunityType, OpportunityVariant } from '../ledger';
+import { checkContext, OpportunityType, OpportunityVariant, UsState } from '../ledger';
 
 /**
  * The input boundary of the early screen: supplied observations of a vacancy, each tied to the
@@ -13,18 +13,13 @@ import { checkContext, OpportunityType, OpportunityVariant } from '../ledger';
  * never splits a surrogate pair. `sha256` is the lowercase hex SHA-256 of `text` encoded as UTF-8.
  */
 
+export { UsState };
+
 export const SCREENING_SCHEMA = 'woma.screening/1';
 export const SCREENING_RULESET = 'early-screen/1';
 
 // Ids reach results and logs, so they are opaque tokens that cannot carry listing text.
 const Id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/);
-
-export const UsState = z.enum(
-  (
-    'AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ ' +
-    'NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY'
-  ).split(' '),
-);
 
 /** Every switch is explicit: there is no default policy and no partial one. */
 export const ScreeningPolicy = z.strictObject({

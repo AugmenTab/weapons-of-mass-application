@@ -16,6 +16,7 @@ export const LOCAL_CAPABILITIES = [
   'session_info',
   'local_evidence',
   'local_reports',
+  'local_profile',
 ] as const;
 
 export const EXTERNAL_CAPABILITIES = [
