@@ -5,6 +5,7 @@ import type { AppEnv } from '../middleware/session';
 import { hostGuard, legacyDenial, maintenanceGuard, originGuard, securityHeaders } from './guards';
 import { localAuthRoutes, requireOwnerSession } from './auth';
 import { ledgerRoutes } from './ledger-routes';
+import { ownerProfileRoutes } from './owner-profile-routes';
 import { reportError, reportRoutes } from './report-routes';
 import { localStatusRoutes, sessionRoutes } from './session-routes';
 import { staticSite } from './static';
@@ -105,4 +106,5 @@ export type PersonalApp = Hono<PersonalEnv>;
 function mountPersonalRoutes(app: PersonalApp, opts: PersonalAppOptions): void {
   app.route('/api/ledger', ledgerRoutes(opts.filesDir));
   app.route('/api/reports', reportRoutes(opts.filesDir));
+  app.route('/api/owner-profile', ownerProfileRoutes());
 }

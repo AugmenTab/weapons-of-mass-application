@@ -1695,3 +1695,121 @@ export const reportReminders = pgTable(
     ),
   ],
 );
+
+// ---------------------------------------------------------------------------------------------
+// Owner profile (phase 03). Private: nothing here is read by reports or by the ledger.
+// ---------------------------------------------------------------------------------------------
+
+/** Text or documents the owner's facts refer to. Never rewritten. */
+export const profileSources = pgTable(
+  'profile_sources',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    kind: text('kind').notNull(),
+    label: text('label').notNull(),
+    /** The pasted text, when there is one. */
+    body: text('body'),
+    sha256: text('sha256').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('profile_sources_tenant_id_key').on(t.tenantId, t.id),
+    unique('profile_sources_content_key').on(t.tenantId, t.userId, t.kind, t.sha256),
+    check('profile_sources_kind_check', sql`${t.kind} in ('resume','document','statement')`),
+  ],
+);
+
+/** The one editable copy of a section. `version` rejects a save made from an old copy. */
+export const profileDrafts = pgTable(
+  'profile_drafts',
+  {
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    section: text('section').notNull(),
+    version: integer('version').notNull(),
+    items: jsonb('items').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    userRef(t),
+    primaryKey({ columns: [t.tenantId, t.userId, t.section] }),
+    check(
+      'profile_drafts_section_check',
+      sql`${t.section} in ('facts','preferences','answers','principles','employers','commercial')`,
+    ),
+  ],
+);
+
+/** An approved section, frozen. Only its revocation can be added later. */
+export const profileRevisions = pgTable(
+  'profile_revisions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    section: text('section').notNull(),
+    number: integer('number').notNull(),
+    schemaVersion: text('schema_version').notNull(),
+    items: jsonb('items').notNull(),
+    sha256: text('sha256').notNull(),
+    supersedesId: uuid('supersedes_id'),
+    approvedAt: timestamp('approved_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revokeReason: text('revoke_reason'),
+  },
+  (t) => [
+    userRef(t),
+    unique('profile_revisions_tenant_id_key').on(t.tenantId, t.id),
+    unique('profile_revisions_number_key').on(t.tenantId, t.userId, t.section, t.number),
+    foreignKey({
+      columns: [t.tenantId, t.supersedesId],
+      foreignColumns: [t.tenantId, t.id],
+    }),
+    check(
+      'profile_revisions_section_check',
+      sql`${t.section} in ('facts','preferences','answers','principles','employers','commercial')`,
+    ),
+  ],
+);
+
+/** Which revision of each section a decision used, and as of which day. Frozen. */
+export const profileManifests = pgTable(
+  'profile_manifests',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    asOf: date('as_of').notNull(),
+    factsId: uuid('facts_id'),
+    preferencesId: uuid('preferences_id'),
+    answersId: uuid('answers_id'),
+    principlesId: uuid('principles_id'),
+    employersId: uuid('employers_id'),
+    commercialId: uuid('commercial_id'),
+    sha256: text('sha256').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('profile_manifests_tenant_id_key').on(t.tenantId, t.id),
+    unique('profile_manifests_content_key').on(t.tenantId, t.userId, t.sha256),
+    ...[t.factsId, t.preferencesId, t.answersId, t.principlesId, t.employersId, t.commercialId].map(
+      (column) =>
+        foreignKey({
+          columns: [t.tenantId, column],
+          foreignColumns: [profileRevisions.tenantId, profileRevisions.id],
+        }),
+    ),
+  ],
+);
