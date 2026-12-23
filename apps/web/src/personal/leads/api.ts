@@ -1,0 +1,92 @@
+import type {
+  DatedDecision,
+  Effective,
+  EvaluationResult,
+  Extraction,
+  LeadContext,
+  OwnerDecision,
+  PilotInput,
+  PilotOutcome,
+} from '@wma/shared/evaluation';
+import { request } from '../../api';
+
+const L = '/api/leads';
+
+export interface Observation {
+  id: string;
+  kind: 'capture' | 'failure';
+  observed_at: string;
+  text: string | null;
+  outcome: string | null;
+  extraction: { revision: number; body: Extraction } | null;
+}
+export interface LeadSource {
+  id: string;
+  role: string;
+  url: string | null;
+  observations: Observation[];
+}
+export interface Evaluation {
+  id: string;
+  number: number;
+  created_at: string;
+  as_of: string;
+  result: EvaluationResult;
+  decisions: (DatedDecision & { id: string })[];
+  effective: Effective;
+}
+export interface Lead {
+  id: string;
+  label: string;
+  context: LeadContext;
+  version: number;
+  sources: LeadSource[];
+  evaluations: Evaluation[];
+}
+export interface LeadSummary {
+  id: string;
+  label: string;
+  context: LeadContext;
+  created_at: string;
+  latest: {
+    id: string;
+    effective: Effective;
+    duplicate: EvaluationResult['duplicate'];
+    priority: EvaluationResult['priority'];
+  } | null;
+}
+
+const post = <T>(path: string, json: unknown) => request<T>('POST', `${L}${path}`, { json });
+
+export const leadsApi = {
+  list: () => request<{ leads: LeadSummary[] }>('GET', L),
+  get: (id: string) => request<Lead>('GET', `${L}/${id}`),
+  create: (body: {
+    request_key: string;
+    label: string;
+    context: LeadContext;
+    source: { role: string; url: string | null };
+    text?: string;
+  }) => post<{ id: string }>('', body),
+  setContext: (id: string, expected_version: number, context: LeadContext) =>
+    request<{ version: number }>('PUT', `${L}/${id}/context`, {
+      json: { expected_version, context },
+    }),
+  addSource: (id: string, role: string, url: string | null) =>
+    post<{ id: string }>(`/${id}/sources`, { role, url }),
+  observe: (
+    sourceId: string,
+    body: { request_key: string; method: 'manual'; text?: string; outcome?: string },
+  ) => post<{ id: string }>(`/sources/${sourceId}/observations`, body),
+  suggestion: (id: string) => request<Extraction>('GET', `${L}/observations/${id}/suggestion`),
+  saveFacts: (id: string, expected_revision: number, extraction: Extraction) =>
+    post<{ revision: number }>(`/observations/${id}/extractions`, {
+      expected_revision,
+      extraction,
+    }),
+  evaluate: (id: string, as_of: string) => post<Evaluation>(`/${id}/evaluate`, { as_of }),
+  reproduce: (id: string) => post<{ matches: boolean }>(`/evaluations/${id}/reproduce`, {}),
+  decide: (id: string, body: OwnerDecision) =>
+    post<Evaluation>(`/evaluations/${id}/decisions`, body),
+  pilot: (body: PilotInput) => post<{ outcomes: PilotOutcome[] }>('/pilot', body),
+};

@@ -1,0 +1,595 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import type { LeadContext, PilotOutcome, PilotScenario } from '@wma/shared/evaluation';
+import { ApiError, errorMessage } from '../../api';
+import { Loading } from '../../components/Loading';
+import { Choice } from '../profile/ItemForm';
+import { words } from '../profile/fields';
+import { leadsApi, type Lead, type LeadSummary } from './api';
+import { EvaluationPanel } from './EvaluationPanel';
+import { OUTCOME } from './explain';
+import { EMPTY, FactEditor } from './FactEditor';
+
+const today = () => new Date().toLocaleDateString('en-CA');
+const ROLES = [
+  'self_hiring_employer',
+  'recruiting_firm',
+  'staffing_supplier',
+  'job_board',
+  'aggregator',
+  'unknown',
+];
+const Problem = ({ text }: { text: string | null }) =>
+  text ? (
+    <p role="alert" className="banner error">
+      {text}
+    </p>
+  ) : null;
+const explain = (e: unknown) => {
+  const issues =
+    e instanceof ApiError
+      ? (e.details as { issues?: { message: string }[] } | undefined)?.issues
+      : undefined;
+  return issues?.length ? [...new Set(issues.map((i) => i.message))].join(' ') : errorMessage(e);
+};
+
+export function LeadListPage() {
+  const [leads, setLeads] = useState<LeadSummary[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    leadsApi.list().then(
+      (r) => setLeads(r.leads),
+      (e) => setError(errorMessage(e)),
+    );
+  }, []);
+  return (
+    <div className="stack">
+      <h1>Leads</h1>
+      <p className="muted">
+        Openings you supply, judged on this machine. Leads are not activities and never appear in
+        reports.
+      </p>
+      <div className="row">
+        <Link to="/leads/new" className="button primary">
+          Add a lead
+        </Link>
+        <Link to="/leads/pilot">Pilot calculator</Link>
+      </div>
+      <Problem text={error} />
+      {!leads && !error && <Loading />}
+      {leads && !leads.length && <p>No leads yet.</p>}
+      {leads && leads.length > 0 && (
+        <table className="plain ledger-table">
+          <thead>
+            <tr>
+              <th>Lead</th>
+              <th>Kind</th>
+              <th>Where it stands</th>
+              <th>Priority</th>
+            </tr>
+          </thead>
+          <tbody>
+            {leads.map((l) => (
+              <tr key={l.id}>
+                <td>
+                  <Link to={`/leads/${l.id}`}>{l.label}</Link>
+                </td>
+                <td>{words(l.context.type)}</td>
+                <td>
+                  {l.latest ? OUTCOME(l.latest.effective) : 'Not evaluated'}
+                  {l.latest?.duplicate && ' (repeat)'}
+                </td>
+                <td>
+                  {l.latest && l.latest.priority.level !== 'none'
+                    ? words(l.latest.priority.level)
+                    : ''}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+const VARIANTS: Record<string, string[]> = {
+  employment: ['primary', 'supplemental'],
+  deliverable: ['piecework', 'batch'],
+};
+
+function ContextFields({
+  value,
+  onChange,
+}: {
+  value: LeadContext;
+  onChange: (c: LeadContext) => void;
+}) {
+  const variants = VARIANTS[value.type];
+  return (
+    <>
+      <Choice
+        label="Kind of work"
+        value={value.type}
+        options={[
+          'employment',
+          'consulting',
+          'deliverable',
+          'managed_service',
+          'business_idea',
+          'unclear',
+        ]}
+        onChange={(type) =>
+          onChange({
+            ...value,
+            type: type as LeadContext['type'],
+            variant: (VARIANTS[type]?.[0] ?? null) as LeadContext['variant'],
+          })
+        }
+      />
+      {variants && (
+        <Choice
+          label="Which"
+          value={value.variant ?? ''}
+          options={variants}
+          onChange={(v) => onChange({ ...value, variant: v as LeadContext['variant'] })}
+        />
+      )}
+      <Choice
+        label="Engaged as"
+        value={value.engagement}
+        options={['employee', 'staff_placement', 'scoped_work', 'unclear']}
+        onChange={(v) => onChange({ ...value, engagement: v as LeadContext['engagement'] })}
+      />
+      <Choice
+        label="Came through"
+        value={value.channel}
+        options={['direct', 'agency', 'board', 'referral']}
+        onChange={(v) => onChange({ ...value, channel: v as LeadContext['channel'] })}
+      />
+    </>
+  );
+}
+
+export function NewLeadPage() {
+  const navigate = useNavigate();
+  const [context, setContext] = useState<LeadContext>({
+    type: 'employment',
+    variant: 'primary',
+    engagement: 'employee',
+    channel: 'direct',
+  });
+  const [label, setLabel] = useState('');
+  const [url, setUrl] = useState('');
+  const [role, setRole] = useState('unknown');
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  // One key per filled form, so a double click or a retry makes one lead.
+  const key = useRef(crypto.randomUUID());
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    try {
+      const { id } = await leadsApi.create({
+        request_key: key.current,
+        label,
+        context,
+        source: { role, url: url.trim() || null },
+        ...(text ? { text } : {}),
+      });
+      navigate(`/leads/${id}`);
+    } catch (err) {
+      key.current = crypto.randomUUID();
+      setError(explain(err));
+    }
+  }
+  return (
+    <form className="stack" onSubmit={(e) => void submit(e)}>
+      <h1>Add a lead</h1>
+      <Problem text={error} />
+      <div className="field">
+        <label htmlFor="label">Name for your list</label>
+        <input id="label" value={label} onChange={(e) => setLabel(e.target.value)} required />
+      </div>
+      <ContextFields value={context} onChange={setContext} />
+      <div className="field">
+        <label htmlFor="url">Address (optional)</label>
+        <input id="url" value={url} onChange={(e) => setUrl(e.target.value)} />
+        <span className="muted small">Kept as a reference. WoMA never opens it.</span>
+      </div>
+      <Choice label="Who published it" value={role} options={ROLES} onChange={setRole} />
+      <div className="field">
+        <label htmlFor="text">Full text</label>
+        <textarea id="text" rows={14} value={text} onChange={(e) => setText(e.target.value)} />
+        <span className="muted small">Paste all of it. An address alone cannot be judged.</span>
+      </div>
+      <button type="submit" className="primary">
+        Save lead
+      </button>
+    </form>
+  );
+}
+
+export function LeadPage() {
+  const { id } = useParams();
+  const [lead, setLead] = useState<Lead | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [compare, setCompare] = useState<string | null>(null);
+  const [paste, setPaste] = useState<Record<string, string>>({});
+  const [more, setMore] = useState({ url: '', role: 'unknown' });
+
+  const load = useCallback(async () => setLead(await leadsApi.get(id!)), [id]);
+  useEffect(() => {
+    load().catch((e) => setError(errorMessage(e)));
+  }, [load]);
+  async function act(work: () => Promise<string | void>): Promise<boolean> {
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    try {
+      const message = await work();
+      await load();
+      if (message) setDone(message);
+      return true;
+    } catch (e) {
+      setError(explain(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!lead) return error ? <Problem text={error} /> : <Loading pad />;
+  const latest = lead.evaluations[0];
+  const older = lead.evaluations.find((e) => e.id === compare);
+  const hasText = lead.sources.some((s) => s.observations.some((o) => o.text !== null));
+  return (
+    <div className="stack">
+      <h1>{lead.label}</h1>
+      <Problem text={error} />
+      {done && <p role="status">{done}</p>}
+      <div className="row">
+        <button
+          type="button"
+          className="primary"
+          disabled={busy || !hasText}
+          onClick={() => void act(async () => void (await leadsApi.evaluate(lead.id, today())))}
+        >
+          Evaluate
+        </button>
+        {!hasText && <span>Paste the text first. An address alone cannot be judged.</span>}
+      </div>
+      {latest && (
+        <EvaluationPanel
+          key={latest.id}
+          lead={lead}
+          evaluation={latest}
+          onDecide={(d) => act(async () => void (await leadsApi.decide(latest.id, d)))}
+        />
+      )}
+      {latest && (
+        <section className="row" aria-label="Earlier evaluations">
+          {lead.evaluations.length > 1 && (
+            <div className="field">
+              <label htmlFor="compare">Compare with</label>
+              <select
+                id="compare"
+                value={compare ?? ''}
+                onChange={(e) => setCompare(e.target.value || null)}
+              >
+                <option value="">Nothing</option>
+                {lead.evaluations.slice(1).map((e) => (
+                  <option key={e.id} value={e.id}>
+                    Evaluation {e.number}, {e.as_of}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <button
+            type="button"
+            className="link"
+            onClick={() =>
+              void act(async () => {
+                const e = older ?? latest;
+                const { matches } = await leadsApi.reproduce(e.id);
+                return matches
+                  ? `Evaluation ${e.number} gives the same result when computed again.`
+                  : `Evaluation ${e.number} gives a different result with this version of WoMA. The stored one is kept.`;
+              })
+            }
+          >
+            Compute evaluation {(older ?? latest).number} again
+          </button>
+        </section>
+      )}
+      {older && <EvaluationPanel lead={lead} evaluation={older} />}
+
+      <details className="card">
+        <summary>Kind of work: {words(lead.context.type)}</summary>
+        <ContextEditor
+          key={lead.version}
+          value={lead.context}
+          onSave={(c) =>
+            void act(async () => {
+              await leadsApi.setContext(lead.id, lead.version, c);
+              return 'Saved. Evaluate again to use it.';
+            })
+          }
+        />
+      </details>
+
+      <h2>Sources</h2>
+      {lead.sources.map((s, i) => {
+        const text = [...s.observations].reverse().find((o) => o.text !== null);
+        const last = s.observations.at(-1);
+        return (
+          <section key={s.id} className="card stack" aria-label={`Source ${i + 1}`}>
+            <h3>{s.url ?? `Pasted source ${i + 1}`}</h3>
+            <p className="muted small">
+              {words(s.role)}. {s.observations.length}{' '}
+              {s.observations.length === 1 ? 'look' : 'looks'} recorded.
+              {last?.outcome && ` The last one failed: ${words(last.outcome).toLowerCase()}.`}
+            </p>
+            {text && (
+              <FactEditor
+                key={`${text.id}-${text.extraction?.revision ?? 0}`}
+                text={text.text!}
+                initial={text.extraction?.body ?? EMPTY}
+                busy={busy}
+                onSuggest={async () => {
+                  try {
+                    return await leadsApi.suggestion(text.id);
+                  } catch (e) {
+                    setError(explain(e));
+                    return null;
+                  }
+                }}
+                onSave={(x) =>
+                  void act(async () => {
+                    await leadsApi.saveFacts(text.id, text.extraction?.revision ?? 0, x);
+                    return 'Facts saved. Evaluate again to use them.';
+                  })
+                }
+              />
+            )}
+            <details>
+              <summary>Record another look</summary>
+              <div className="stack">
+                <div className="field">
+                  <label htmlFor={`paste-${s.id}`}>Newer text</label>
+                  <textarea
+                    id={`paste-${s.id}`}
+                    rows={6}
+                    value={paste[s.id] ?? ''}
+                    onChange={(e) => setPaste({ ...paste, [s.id]: e.target.value })}
+                  />
+                </div>
+                <div className="row">
+                  <button
+                    type="button"
+                    disabled={busy || !paste[s.id]?.trim()}
+                    onClick={() =>
+                      void act(async () => {
+                        await leadsApi.observe(s.id, {
+                          request_key: crypto.randomUUID(),
+                          method: 'manual',
+                          text: paste[s.id],
+                        });
+                        setPaste({ ...paste, [s.id]: '' });
+                        return 'Text saved. The earlier text is kept.';
+                      })
+                    }
+                  >
+                    Save newer text
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void act(async () => {
+                        await leadsApi.observe(s.id, {
+                          request_key: crypto.randomUUID(),
+                          method: 'manual',
+                          outcome: 'not_found',
+                        });
+                        return 'Recorded. The earlier text is kept.';
+                      })
+                    }
+                  >
+                    I could not open it
+                  </button>
+                </div>
+              </div>
+            </details>
+          </section>
+        );
+      })}
+      <form
+        className="card stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void act(async () => {
+            await leadsApi.addSource(lead.id, more.role, more.url.trim() || null);
+            setMore({ url: '', role: 'unknown' });
+            return 'Source added.';
+          });
+        }}
+      >
+        <h3>Another listing of the same job</h3>
+        <div className="field">
+          <label htmlFor="more-url">Address (optional)</label>
+          <input
+            id="more-url"
+            value={more.url}
+            onChange={(e) => setMore({ ...more, url: e.target.value })}
+          />
+        </div>
+        <Choice
+          label="Who published this one"
+          value={more.role}
+          options={ROLES}
+          onChange={(role) => setMore({ ...more, role })}
+        />
+        <button type="submit" disabled={busy}>
+          Add source
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function ContextEditor({
+  value,
+  onSave,
+}: {
+  value: LeadContext;
+  onSave: (c: LeadContext) => void;
+}) {
+  const [c, setC] = useState(value);
+  return (
+    <div className="stack">
+      <ContextFields value={c} onChange={setC} />
+      <button type="button" onClick={() => onSave(c)}>
+        Save kind of work
+      </button>
+    </div>
+  );
+}
+
+const ROWS: [string, string][] = [
+  ['attempted', 'Units sent'],
+  ['accepted', 'Units accepted and paid'],
+  ['price_per_unit', 'Price per unit'],
+  ['compute_per_attempt', 'Compute per attempt'],
+  ['platform_fees', 'Platform fees'],
+  ['rework_cost', 'Rework cost'],
+  ['other_costs', 'Other costs'],
+  ['hours.review_per_attempt', 'Hours of review per attempt'],
+  ['hours.rework', 'Hours of rework'],
+  ['hours.acquisition', 'Hours finding clients'],
+  ['hours.support', 'Hours of support'],
+  ['hours.maintenance', 'Hours of maintenance'],
+  ['hours.setup', 'Hours to build it (first period)'],
+];
+const NAMES = ['Low', 'Base', 'High'];
+const PROBLEM: Record<PilotOutcome['problems'][number], string> = {
+  accepted_exceeds_attempted: 'More accepted than sent',
+  no_hours: 'No hours to divide by',
+  unknown_inputs: 'Some inputs are unknown',
+};
+
+export function PilotPage() {
+  const [currency, setCurrency] = useState('USD');
+  const [period, setPeriod] = useState('month');
+  const [cells, setCells] = useState<Record<string, string>>({});
+  const [outcomes, setOutcomes] = useState<PilotOutcome[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    const at = (n: string, k: string) => cells[`${n}.${k}`]?.trim() || null;
+    const scenarios = NAMES.filter((n) => ROWS.some(([k]) => at(n, k) !== null)).map((name) => {
+      const s: Record<string, unknown> = { name, hours: {} };
+      for (const [k] of ROWS) {
+        const [a, b] = k.split('.');
+        if (b) (s.hours as Record<string, unknown>)[b] = at(name, k);
+        else s[a!] = at(name, k);
+      }
+      return s as unknown as PilotScenario;
+    });
+    try {
+      setOutcomes((await leadsApi.pilot({ currency, period, scenarios })).outcomes);
+    } catch (err) {
+      setOutcomes(null);
+      setError(explain(err));
+    }
+  }
+  const money = (v: string | null) => (v === null ? 'Unknown' : `${v} ${currency}`);
+  return (
+    <form className="stack" onSubmit={(e) => void submit(e)}>
+      <h1>Pilot calculator</h1>
+      <p className="muted">
+        A projection before taxes and before paying for your time. It is not saved and never counts
+        as work or income. Leave a box empty when you do not know.
+      </p>
+      <Problem text={error} />
+      <div className="row">
+        <div className="field">
+          <label htmlFor="currency">Currency</label>
+          <input
+            id="currency"
+            value={currency}
+            onChange={(e) => setCurrency(e.target.value.toUpperCase())}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="period">One period is a</label>
+          <input id="period" value={period} onChange={(e) => setPeriod(e.target.value)} />
+        </div>
+      </div>
+      <table className="plain ledger-table">
+        <thead>
+          <tr>
+            <th>Per {period || 'period'}</th>
+            {NAMES.map((n) => (
+              <th key={n}>{n}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {ROWS.map(([k, label]) => (
+            <tr key={k}>
+              <td>{label}</td>
+              {NAMES.map((n) => (
+                <td key={n}>
+                  <input
+                    aria-label={`${label}, ${n}`}
+                    inputMode="decimal"
+                    value={cells[`${n}.${k}`] ?? ''}
+                    onChange={(e) => setCells({ ...cells, [`${n}.${k}`]: e.target.value })}
+                  />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <button type="submit" className="primary">
+        Calculate
+      </button>
+      {outcomes && (
+        <table className="plain ledger-table" aria-label="Projection">
+          <thead>
+            <tr>
+              <th>Projection</th>
+              {outcomes.map((o) => (
+                <th key={o.name}>{o.name}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {(
+              [
+                ['Left after costs', (o) => money(o.net)],
+                ['Per hour, first period', (o) => money(o.first_period.per_hour)],
+                ['Per hour, later periods', (o) => money(o.recurring.per_hour)],
+                ['Hours, first period', (o) => o.first_period.hours ?? 'Unknown'],
+                ['Hours, later periods', (o) => o.recurring.hours ?? 'Unknown'],
+                ['To check', (o) => o.problems.map((p) => PROBLEM[p]).join('. ') || 'Nothing'],
+              ] as [string, (o: PilotOutcome) => string][]
+            ).map(([label, f]) => (
+              <tr key={label}>
+                <td>{label}</td>
+                {outcomes.map((o) => (
+                  <td key={o.name}>{f(o)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </form>
+  );
+}
