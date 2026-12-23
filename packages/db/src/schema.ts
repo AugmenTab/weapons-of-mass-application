@@ -1853,6 +1853,8 @@ export const leadSources = pgTable(
     userId: uuid('user_id').notNull(),
     leadId: uuid('lead_id').notNull(),
     role: text('role').notNull(),
+    /** `listing`: the opening itself. `evidence`: a page that supports a check about it. */
+    purpose: text('purpose').notNull().default('listing'),
     locatorKind: text('locator_kind').notNull(),
     /** Address without credentials, tokens or fragment. */
     locator: text('locator').notNull(),
@@ -1863,6 +1865,7 @@ export const leadSources = pgTable(
     unique('lead_sources_tenant_id_key').on(t.tenantId, t.id),
     unique('lead_sources_locator_key').on(t.tenantId, t.leadId, t.locatorKind, t.locator),
     foreignKey({ columns: [t.tenantId, t.leadId], foreignColumns: [leads.tenantId, leads.id] }),
+    check('lead_sources_purpose_check', sql`${t.purpose} in ('listing','evidence')`),
     check('lead_sources_kind_check', sql`${t.locatorKind} in ('url','key')`),
   ],
 );
@@ -1889,6 +1892,8 @@ export const leadObservations = pgTable(
     body: text('body'),
     /** SHA-256 of the stored text as UTF-8. */
     sha256: text('sha256'),
+    /** Credentials taken out of the text before it was stored. */
+    removed: integer('removed').notNull().default(0),
     /** Why a look failed. */
     outcome: text('outcome'),
     createdAt: createdAt(),
@@ -1983,6 +1988,237 @@ export const leadDecisions = pgTable(
   },
   (t) => [
     userRef(t),
+    foreignKey({
+      columns: [t.tenantId, t.evaluationId],
+      foreignColumns: [leadEvaluations.tenantId, leadEvaluations.id],
+    }),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Verification (phase 05). Who is behind a lead, whether it is open, and where it could go.
+// ---------------------------------------------------------------------------------------------
+
+/** One try at reading a source through an injected reader. Kept apart from what it found. */
+export const leadAttempts = pgTable(
+  'lead_attempts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    sourceId: uuid('source_id').notNull(),
+    requestKey: text('request_key').notNull(),
+    status: text('status').notNull().default('started'),
+    tries: integer('tries').notNull().default(0),
+    outcome: text('outcome'),
+    observationId: uuid('observation_id'),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('lead_attempts_tenant_id_key').on(t.tenantId, t.id),
+    unique('lead_attempts_request_key').on(t.tenantId, t.userId, t.requestKey),
+    foreignKey({
+      columns: [t.tenantId, t.sourceId],
+      foreignColumns: [leadSources.tenantId, leadSources.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.observationId],
+      foreignColumns: [leadObservations.tenantId, leadObservations.id],
+    }),
+    check('lead_attempts_status_check', sql`${t.status} in ('started','succeeded','failed')`),
+  ],
+);
+
+/** An employer or client, kept apart from boards and agencies. */
+export const organizations = pgTable(
+  'organizations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    name: text('name').notNull(),
+    /** Its own web domain. */
+    domain: text('domain'),
+    version: integer('version').notNull().default(1),
+    createdAt: createdAt(),
+  },
+  (t) => [userRef(t), unique('organizations_tenant_id_key').on(t.tenantId, t.id)],
+);
+
+/** How two organizations relate, and when. A correction is a new row. */
+export const organizationRelations = pgTable(
+  'organization_relations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    fromId: uuid('from_id').notNull(),
+    toId: uuid('to_id').notNull(),
+    body: jsonb('body').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('organization_relations_tenant_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      columns: [t.tenantId, t.fromId],
+      foreignColumns: [organizations.tenantId, organizations.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.toId],
+      foreignColumns: [organizations.tenantId, organizations.id],
+    }),
+    check('organization_relations_two_check', sql`${t.fromId} <> ${t.toId}`),
+  ],
+);
+
+/** One vacancy or engagement, wherever it is listed. */
+export const openings = pgTable(
+  'openings',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    organizationId: uuid('organization_id').notNull(),
+    title: text('title').notNull(),
+    requisition: text('requisition'),
+    division: text('division'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('openings_tenant_id_key').on(t.tenantId, t.id),
+    unique('openings_requisition_key').on(t.tenantId, t.userId, t.organizationId, t.requisition),
+    foreignKey({
+      columns: [t.tenantId, t.organizationId],
+      foreignColumns: [organizations.tenantId, organizations.id],
+    }),
+  ],
+);
+
+/** Which opening a source was said to list, and when that was taken back. The newest row stands. */
+export const openingLinks = pgTable(
+  'opening_links',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    sourceId: uuid('source_id').notNull(),
+    sequence: integer('sequence').notNull(),
+    /** Null: no longer linked. */
+    openingId: uuid('opening_id'),
+    reason: text('reason').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('opening_links_tenant_id_key').on(t.tenantId, t.id),
+    unique('opening_links_sequence_key').on(t.tenantId, t.sourceId, t.sequence),
+    foreignKey({
+      columns: [t.tenantId, t.sourceId],
+      foreignColumns: [leadSources.tenantId, leadSources.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.openingId],
+      foreignColumns: [openings.tenantId, openings.id],
+    }),
+  ],
+);
+
+/** One statement the owner recorded, with the words that support it. Never edited. */
+export const verificationChecks = pgTable(
+  'verification_checks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    topic: text('topic').notNull(),
+    organizationId: uuid('organization_id'),
+    openingId: uuid('opening_id'),
+    sourceId: uuid('source_id'),
+    body: jsonb('body').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('verification_checks_tenant_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      columns: [t.tenantId, t.organizationId],
+      foreignColumns: [organizations.tenantId, organizations.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.openingId],
+      foreignColumns: [openings.tenantId, openings.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.sourceId],
+      foreignColumns: [leadSources.tenantId, leadSources.id],
+    }),
+    check(
+      'verification_checks_scope_check',
+      sql`num_nonnulls(${t.organizationId}, ${t.openingId}, ${t.sourceId}) = 1`,
+    ),
+  ],
+);
+
+/** The owner's answer to one exact question. New evidence makes a new question. */
+export const verificationAnswers = pgTable(
+  'verification_answers',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    questionKey: text('question_key').notNull(),
+    body: jsonb('body').notNull(),
+    decidedOn: date('decided_on').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('verification_answers_tenant_id_key').on(t.tenantId, t.id),
+    index('verification_answers_question_idx').on(t.tenantId, t.userId, t.questionKey),
+  ],
+);
+
+/** A frozen combined decision with everything it was computed from. */
+export const verificationDecisions = pgTable(
+  'verification_decisions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    evaluationId: uuid('evaluation_id').notNull(),
+    number: integer('number').notNull(),
+    input: jsonb('input').notNull(),
+    inputSha256: text('input_sha256').notNull(),
+    result: jsonb('result').notNull(),
+    resultSha256: text('result_sha256').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('verification_decisions_tenant_id_key').on(t.tenantId, t.id),
+    unique('verification_decisions_number_key').on(t.tenantId, t.leadId, t.number),
+    foreignKey({ columns: [t.tenantId, t.leadId], foreignColumns: [leads.tenantId, leads.id] }),
     foreignKey({
       columns: [t.tenantId, t.evaluationId],
       foreignColumns: [leadEvaluations.tenantId, leadEvaluations.id],

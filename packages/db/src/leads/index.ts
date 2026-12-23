@@ -25,6 +25,7 @@ import {
 import { toCapture } from '@wma/shared/evaluation/capture';
 import { evaluateLead, type EvaluateInput } from '@wma/shared/evaluation/engine';
 import type { Observation, ScreeningSource, SourceRole } from '@wma/shared/screening';
+import { cleanUrl, redact } from '@wma/shared/verification';
 import type { TenantHandle, Tx } from '../client';
 import { listLedgerSubmittedJobKeys } from '../ledger';
 import { LedgerConflictError, LedgerNotFoundError, LedgerValidationError } from '../ledger/errors';
@@ -56,25 +57,11 @@ const mine = (t: AnyLeadTable, h: TenantHandle, userId: string) =>
 const invalid = (field: string, code: string, message: string) =>
   new LedgerValidationError([{ field, code, message }]);
 
-const SECRET_PARAM =
-  /^(utm_\w+|gclid|fbclid|.*(token|auth|session|secret|password|passwd|signature|api_?key).*|sig|key|sid|code|state|email)$/i;
-
 /** The address without sign-in details, tracking or fragment. Refuses anything but http(s). */
 export function cleanAddress(raw: string): string {
-  let u: URL;
-  try {
-    u = new URL(raw.trim());
-  } catch {
-    throw invalid('url', 'invalid_url', 'That is not a web address.');
-  }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') {
-    throw invalid('url', 'invalid_url', 'Use an http or https address.');
-  }
-  u.username = '';
-  u.password = '';
-  u.hash = '';
-  for (const k of [...u.searchParams.keys()]) if (SECRET_PARAM.test(k)) u.searchParams.delete(k);
-  return u.toString();
+  const url = cleanUrl(raw);
+  if (!url) throw invalid('url', 'invalid_url', 'Use an http or https address.');
+  return url;
 }
 
 function checkContext(c: LeadContext): void {
@@ -109,6 +96,8 @@ export interface NewObservation {
 }
 export interface NewSource {
   role: SourceRole;
+  /** Defaults to a listing of the opening. */
+  purpose?: 'listing' | 'evidence';
   url?: string | null;
 }
 
@@ -119,6 +108,7 @@ async function insertSource(tx: Tx, h: TenantHandle, userId: string, leadId: str
     userId,
     leadId,
     role: s.role,
+    purpose: s.purpose ?? 'listing',
     locatorKind: locator ? 'url' : 'key',
     locator: locator ?? `pasted-${randomUUID()}`,
   };
@@ -134,10 +124,17 @@ async function insertSource(tx: Tx, h: TenantHandle, userId: string, leadId: str
         eq(leadSources.locator, values.locator),
       ),
     );
+  if (found!.purpose !== values.purpose) {
+    throw invalid(
+      'url',
+      'address_in_use',
+      'This address is already recorded on this lead for another purpose.',
+    );
+  }
   return found!;
 }
 
-async function insertObservation(
+export async function insertObservation(
   tx: Tx,
   h: TenantHandle,
   userId: string,
@@ -149,7 +146,7 @@ async function insertObservation(
     throw invalid('text', 'text_or_outcome', 'Give the text, or say why there is none.');
   }
   if (o.text !== undefined && !o.text.trim()) throw invalid('text', 'empty', 'The text is empty.');
-  if (o.text !== undefined && /\p{Surrogate}/u.test(o.text)) {
+  if (o.text !== undefined && (o.text.includes('\0') || /\p{Surrogate}/u.test(o.text))) {
     throw invalid('text', 'invalid_text', 'The text contains a broken character.');
   }
   const requestSha256 = sha256Hex(canonicalJson({ sourceId, ...o }));
@@ -167,6 +164,7 @@ async function insertObservation(
     .where(and(mine(leadObservations, h, userId), eq(leadObservations.sourceId, sourceId)))
     .orderBy(desc(leadObservations.sequence))
     .limit(1);
+  const kept = o.text === undefined ? null : redact(o.text);
   const now = deps.now();
   const observedAt = o.observed_at ? new Date(o.observed_at) : now;
   if (observedAt > now)
@@ -193,8 +191,9 @@ async function insertObservation(
       kind: o.text === undefined ? 'failure' : 'capture',
       method: o.method,
       observedAt,
-      body: o.text ?? null,
-      sha256: o.text === undefined ? null : sha256Hex(o.text),
+      body: kept?.text ?? null,
+      sha256: kept && sha256Hex(kept.text),
+      removed: kept?.removed ?? 0,
       outcome: o.outcome ?? null,
     })
     .returning();
@@ -538,7 +537,7 @@ async function assemble(
   });
 }
 
-async function findDuplicate(
+export async function findDuplicate(
   h: TenantHandle,
   userId: string,
   leadId: string,
@@ -555,6 +554,7 @@ async function findDuplicate(
       .where(
         and(
           mine(leadSources, h, userId),
+          eq(leadSources.purpose, 'listing'),
           eq(leadSources.locatorKind, 'url'),
           ne(leadSources.leadId, leadId),
         ),
@@ -679,7 +679,13 @@ export async function evaluate(
         const sources = await tx
           .select()
           .from(leadSources)
-          .where(and(mine(leadSources, h, userId), eq(leadSources.leadId, leadId)))
+          .where(
+            and(
+              mine(leadSources, h, userId),
+              eq(leadSources.leadId, leadId),
+              eq(leadSources.purpose, 'listing'),
+            ),
+          )
           .orderBy(asc(leadSources.createdAt), asc(leadSources.id));
         const ids = sources.map((s) => s.id);
         const obs = await tx
@@ -924,6 +930,7 @@ export async function getLead(h: TenantHandle, userId: string, leadId: string, d
       sources: sources.map((s) => ({
         id: s.id,
         role: s.role as SourceRole,
+        purpose: s.purpose as 'listing' | 'evidence',
         url: s.locatorKind === 'url' ? s.locator : null,
         observations: obs
           .filter((o) => o.sourceId === s.id)
@@ -935,6 +942,7 @@ export async function getLead(h: TenantHandle, userId: string, leadId: string, d
               observed_at: o.observedAt.toISOString(),
               text: o.body,
               sha256: o.sha256,
+              removed: o.removed,
               outcome: o.outcome,
               extraction: x ? { revision: x.revision, body: x.body as Extraction } : null,
             };

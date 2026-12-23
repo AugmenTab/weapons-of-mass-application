@@ -98,10 +98,38 @@ describe('upgrade from the pre-phase schema (00-F)', () => {
   });
 });
 
+const sortRows = (rows: Record<string, unknown>[]) =>
+  [...rows].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1));
+
+/** Rows as phase 04 wrote them, through SQL because today's code knows newer columns. */
+async function seedLead(pool: pg.Pool, o: { id: string; userId: string }) {
+  const id = async (sql: string, values: unknown[]) =>
+    (await pool.query<{ id: string }>(`${sql} returning id`, [o.id, o.userId, ...values])).rows[0]!
+      .id;
+  const lead = await id(
+    `insert into leads (tenant_id, user_id, request_key, request_sha256, label, context) values ($1,$2,'old-lead-1','x','Synthetic','{}')`,
+    [],
+  );
+  const source = await id(
+    `insert into lead_sources (tenant_id, user_id, lead_id, role, locator_kind, locator) values ($1,$2,$3,'unknown','url','https://juniper.example/1')`,
+    [lead],
+  );
+  await id(
+    `insert into lead_observations (tenant_id, user_id, source_id, sequence, request_key, request_sha256, kind, method, observed_at, body, sha256)
+     values ($1,$2,$3,1,'old-look-1','x','capture','manual',now(),'Old text.','x')`,
+    [source],
+  );
+}
+
 describe('upgrade of an instance already in use', () => {
   it.each<[string, string, string[]]>([
-    ['before phase 03', '0024_reports', ['inference_operations', 'profile_revisions', 'leads']],
-    ['before phase 04, with an approved profile', '0026_owner_profile', ['leads']],
+    [
+      'before phase 03',
+      '0024_reports',
+      ['inference_operations', 'profile_revisions', 'leads', 'openings'],
+    ],
+    ['before phase 04, with an approved profile', '0026_owner_profile', ['leads', 'openings']],
+    ['before phase 05, with an evaluated lead', '0027_leads', ['openings', 'verification_checks']],
   ])(
     '%s: adds tables only, and every earlier row keeps every byte',
     async (_n, tag, expected) => {
@@ -141,6 +169,7 @@ describe('upgrade of an instance already in use', () => {
           deps,
         );
         if (tag !== '0024_reports') await approveAll(o, deps.now);
+        if (tag === '0027_leads') await seedLead(pool, o);
         const everything = async () => {
           const { rows } = await pool.query<{ name: string }>(
             `select table_name as name from information_schema.tables
@@ -162,9 +191,18 @@ describe('upgrade of an instance already in use', () => {
         const added = Object.keys(after).filter((t) => !(t in before));
         expect(added.every((t) => after[t]!.length === 0)).toBe(true);
         expect(added).toEqual(expect.arrayContaining(expected));
-        expect(Object.fromEntries(Object.entries(after).filter(([t]) => t in before))).toEqual(
-          before,
-        );
+        // A column added since says its default. Apart from those, nothing may differ.
+        const ADDED: Record<string, Record<string, unknown>> = {
+          lead_sources: { purpose: 'listing' },
+          lead_observations: { removed: 0 },
+        };
+        for (const [t, rows] of Object.entries(before)) {
+          const parse = (list: string[], extra = {}) =>
+            sortRows(
+              list.map((r) => ({ ...(JSON.parse(r) as Record<string, unknown>), ...extra })),
+            );
+          expect([t, parse(after[t]!)]).toEqual([t, parse(rows, ADDED[t])]);
+        }
         await db.close();
       } finally {
         old.cleanup();
