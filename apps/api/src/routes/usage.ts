@@ -9,6 +9,7 @@ import {
   totalLlmUsage,
   type LlmUsageRow,
 } from '@wma/db';
+import { INFERENCE_BACKEND, inferenceConfigProblem } from '@wma/shared';
 import type { LlmPurpose, LlmUsageCall, LlmUsageResponse } from '@wma/shared';
 import type { AppEnv } from '../middleware/session';
 
@@ -69,7 +70,7 @@ usageRoutes.get('/', async (c) => {
   const companyById = new Map(companies.map((co) => [co.id, co]));
 
   const body: LlmUsageResponse = {
-    backend: (process.env.LLM_BACKEND ?? 'anthropic').trim().toLowerCase() || 'anthropic',
+    backend: inferenceConfigProblem(process.env) ? 'disabled' : INFERENCE_BACKEND,
     pace: { last_5h: last5h, last_24h: last24h },
     since: since ? since.toISOString() : null,
     total,

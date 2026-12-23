@@ -1,2 +1,1 @@
 deepeval==4.3.3
-anthropic

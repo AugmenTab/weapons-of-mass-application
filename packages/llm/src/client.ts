@@ -1,99 +1,184 @@
-import Anthropic from '@anthropic-ai/sdk';
-import { assertExternalCapability } from '@wma/shared';
-import { createCliLlm, parseBackend, type LlmBackend } from './cli';
-import { outputFormatFor } from './schema';
-import type { StructuredLlm, StructuredRequest, StructuredResponse } from './types';
+import { createHash } from 'node:crypto';
+import {
+  assertExternalCapability,
+  CapabilityDeniedError,
+  inferenceConfigProblem,
+  InferenceDeniedError,
+  selectorProblem,
+  type InferenceReason,
+} from '@wma/shared';
+import { executeCodex, spawnCodex, type CodexRunner } from './codex';
+import type {
+  OperationRecord,
+  OperationStore,
+  StructuredLlm,
+  StructuredRequest,
+  StructuredResponse,
+} from './types';
 
-export const DEFAULT_MODEL = 'claude-opus-5-5';
-const DEFAULT_MAX_TOKENS = 32000;
-
-export interface LlmClient extends StructuredLlm {
-  readonly anthropic?: Anthropic;
+/** What is known about the signed-in CLI before any content is sent to it. */
+export interface CodexAccess {
+  login: 'chatgpt' | 'api_key' | 'unknown';
+  /** `included_only` needs proof that usage cannot continue on credits or any paid route. */
+  billing: 'included_only' | 'overflow_possible' | 'unknown';
+  /** A stored provider, profile or override could still change where requests go. */
+  config: 'trusted' | 'overridden' | 'unknown';
 }
+
+/**
+ * The production answer. Codex moves on to ChatGPT credits by itself once the plan's usage is
+ * spent, and offers no switch to refuse that and no report of which one a run used. So the
+ * billing path cannot be proven, and live execution stays off. This starts no process, not even
+ * a sign-in check. See docs/personal/inference.md for what would have to change.
+ */
+export const unverifiedAccess = async (): Promise<CodexAccess> => ({
+  login: 'unknown',
+  billing: 'unknown',
+  config: 'unknown',
+});
 
 export interface LlmClientOptions {
-  /** Defaults to process.env.ANTHROPIC_API_KEY. */
-  apiKey?: string;
   model?: string;
-  /**
-   * Which backend serves the calls. Defaults to process.env.LLM_BACKEND, then `anthropic` (API
-   * key, billed per token). The others drive a locally installed, logged-in CLI, so the calls
-   * count against that subscription instead. See `cli.ts`.
-   */
-  backend?: LlmBackend;
+  /** Accepted so that asking for anything but `codex` is refused instead of ignored. */
+  backend?: string;
+  access?: () => Promise<CodexAccess>;
+  run?: CodexRunner;
+  now?: () => Date;
+  timeoutMs?: number;
 }
 
-/** Picks the backend (`LLM_BACKEND`) and builds it. Makes no network calls. */
-export function createLlmClient(options: LlmClientOptions = {}): LlmClient {
-  assertExternalCapability('model_call');
-  const backend = options.backend ?? parseBackend(process.env.LLM_BACKEND);
-  if (backend === 'anthropic') return createAnthropicClient(options);
-  return createCliLlm(backend, { model: options.model ?? process.env.LLM_MODEL });
+function accessProblem(a: CodexAccess): InferenceReason | null {
+  if (a.billing === 'unknown') return 'billing_unverified';
+  if (a.billing !== 'included_only') return 'paid_overflow';
+  if (a.login === 'unknown') return 'login_unverified';
+  if (a.login !== 'chatgpt') return 'login_not_subscription';
+  return a.config === 'trusted' ? null : 'config_untrusted';
 }
 
-/** Builds the Anthropic API client wrapper (pay per token). Makes no network calls. */
-export function createAnthropicClient(options: LlmClientOptions = {}): LlmClient {
-  assertExternalCapability('model_call');
-  const apiKey = options.apiKey ?? process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) throw new Error('llm: ANTHROPIC_API_KEY is not set');
-  const model = options.model ?? DEFAULT_MODEL;
-  const anthropic = new Anthropic({ apiKey });
-  return {
-    model,
-    anthropic,
-    async generateStructured<T>(req: StructuredRequest<T>): Promise<StructuredResponse> {
-      // Adaptive thinking, streamed (long outputs), structured output against the zod schema.
-      const format = outputFormatFor(req.schema);
-      const stream = anthropic.messages.stream({
-        model,
-        max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
-        thinking: { type: 'adaptive' },
-        system: req.cacheSystem
-          ? [{ type: 'text', text: req.system, cache_control: { type: 'ephemeral' } }]
-          : req.system,
-        messages: [
-          {
-            role: 'user',
-            content: req.images?.length
-              ? [
-                  ...req.images.map((img) => ({
-                    type: 'image' as const,
-                    source: {
-                      type: 'base64' as const,
-                      media_type: img.mediaType,
-                      data: img.data,
-                    },
-                  })),
-                  { type: 'text' as const, text: req.user },
-                ]
-              : req.user,
-          },
-        ],
-        output_config: { format: { type: 'json_schema', schema: format.wire } },
+/** Identifies the operation by everything that is sent, so a repeat resumes instead of rerunning. */
+export function operationKey(req: StructuredRequest, model: string | undefined): string {
+  const parts = [
+    req.prompt,
+    model ?? '',
+    req.system,
+    req.user,
+    ...(req.images ?? []).map((i) => i.data),
+  ];
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+}
+
+const FRESH: OperationRecord = {
+  status: 'paused',
+  reason: null,
+  attempts: 0,
+  elapsed_ms: 0,
+  retry_at: null,
+  resume_requested: false,
+  output: null,
+  usage: null,
+};
+
+/**
+ * The only way to a model. Construction refuses a mode or configuration that may not use one;
+ * every call checks again, once before waiting for the execution slot and once while holding it.
+ * A failure pauses the operation durably. It is never retried here and never sent elsewhere.
+ */
+export function createLlmClient(options: LlmClientOptions = {}): StructuredLlm {
+  const model = options.model ?? (process.env.LLM_MODEL?.trim() || undefined);
+  const access = options.access ?? unverifiedAccess;
+  const now = options.now ?? (() => new Date());
+
+  const configured = () => {
+    assertExternalCapability('model_call');
+    const problem = selectorProblem(options.backend) ?? inferenceConfigProblem(process.env);
+    if (problem) throw new InferenceDeniedError(problem);
+  };
+  configured();
+
+  /** The same checks, reported as a pause when something changed after the client was built. */
+  const stillAllowed = (req: StructuredRequest): InferenceReason | null => {
+    if (req.signal?.aborted) return 'cancelled';
+    try {
+      configured();
+      return null;
+    } catch (e) {
+      if (e instanceof InferenceDeniedError) return e.reason;
+      if (e instanceof CapabilityDeniedError) return 'not_authorized';
+      throw e;
+    }
+  };
+
+  async function runOnce(
+    req: StructuredRequest,
+    store: OperationStore,
+  ): Promise<StructuredResponse> {
+    const key = operationKey(req, model);
+    const prior = (await store.read(key)) ?? FRESH;
+    if (prior.status === 'done')
+      return { output: prior.output, usage: prior.usage, model: 'codex' };
+
+    /** Leaves the operation paused, keeping what is known about earlier attempts. */
+    const pause = async (
+      reason: InferenceReason,
+      over: Partial<OperationRecord> = {},
+      calls = 0,
+    ): Promise<never> => {
+      const next: OperationRecord = { ...prior, ...over, status: 'paused', reason };
+      await store.write(key, req.prompt, next);
+      throw new InferenceDeniedError(reason, {
+        calls,
+        attempts: next.attempts,
+        elapsed_ms: next.elapsed_ms,
+        next_retry_at: next.retry_at?.toISOString() ?? null,
       });
-      const message = await stream.finalMessage();
-      const text = message.content
-        .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
-        .map((b) => b.text)
-        .join('');
-      let output: unknown;
-      try {
-        output = format.restore(JSON.parse(text));
-      } catch {
-        // Truncated or malformed JSON: hand the raw text on so schema validation fails and retries.
-        output = text;
-      }
-      return {
-        output,
-        usage: {
-          input_tokens: message.usage.input_tokens,
-          output_tokens: message.usage.output_tokens,
-          cache_creation_input_tokens: message.usage.cache_creation_input_tokens ?? 0,
-          cache_read_input_tokens: message.usage.cache_read_input_tokens ?? 0,
-        },
-        stopReason: message.stop_reason,
-        model: message.model,
-      };
+    };
+
+    // Holding the slot, a "running" record can only belong to a worker that died.
+    if (prior.status === 'running') return pause('interrupted');
+    const due = prior.retry_at !== null && prior.retry_at <= now();
+    if (prior.attempts > 0 && !prior.resume_requested && !due) return pause(prior.reason!);
+    const held = prior.resume_requested ? null : await store.quotaPause(now());
+    if (held) return pause('quota_exhausted', { retry_at: held.retry_at });
+    const problem = accessProblem(await access()) ?? stillAllowed(req);
+    if (problem) return pause(problem);
+
+    const attempts = prior.attempts + 1;
+    const started = now().getTime();
+    const running = { ...prior, attempts, resume_requested: false, retry_at: null };
+    await store.write(key, req.prompt, { ...running, status: 'running', reason: null });
+    const result = await executeCodex(req, {
+      run: options.run ?? spawnCodex,
+      model,
+      timeoutMs: options.timeoutMs ?? (Number(process.env.LLM_CLI_TIMEOUT_MS) || 300_000),
+      env: process.env,
+    });
+    const elapsed_ms = prior.elapsed_ms + Math.max(0, now().getTime() - started);
+    if (!result.ok) return pause(result.reason, { ...running, elapsed_ms }, 1);
+    const { output, usage } = result;
+    await store.write(key, req.prompt, {
+      ...running,
+      status: 'done',
+      reason: null,
+      elapsed_ms,
+      output,
+      usage,
+    });
+    return { output, usage, stopReason: 'end_turn', model: model ?? 'codex' };
+  }
+
+  return {
+    model: model ?? 'codex',
+    async generateStructured<T>(request: StructuredRequest<T>): Promise<StructuredResponse> {
+      const req = request as StructuredRequest;
+      const early = stillAllowed(req);
+      if (early) throw new InferenceDeniedError(early);
+      const store = req.operations;
+      if (!store) throw new InferenceDeniedError('no_operation_store');
+      return store.withSlot(async () => {
+        const late = stillAllowed(req);
+        if (late) throw new InferenceDeniedError(late);
+        return runOnce(req, store);
+      });
     },
   };
 }

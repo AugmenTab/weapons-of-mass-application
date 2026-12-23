@@ -38,7 +38,7 @@ The survey itself makes no model call. Saving it starts the first profile build,
 
 Each job wraps its injected client at the point where the tenant handle and user are known: `runProfileBuild`, `executeDailyRun`, the submission context in `submission/job.ts`, `runMailSync`, `generatePrepPlan` and `runNegotiation`. A call that serves a specific application sets `applicationId` on the request (classification does this once the message is linked); otherwise the scope's application applies. Tests that call these functions with a `FakeLlm` record zero-token rows, which is how the wiring is asserted.
 
-Prices are first-party Anthropic list prices. Cache writes are priced at the 5-minute ephemeral rate, the only one the client uses. When a price changes, update the table and the new rate applies to new rows; stored rows keep the cost at the time of the call.
+Prices are for rows recorded before the Codex-only policy ([inference.md](personal/inference.md)); new calls have no price. They are first-party Anthropic list prices. Cache writes are priced at the 5-minute ephemeral rate, the only one the client uses. When a price changes, update the table and the new rate applies to new rows; stored rows keep the cost at the time of the call.
 
 ## Reading it
 

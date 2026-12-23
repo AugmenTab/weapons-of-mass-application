@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHttp } from '@wma/discovery';
 import { exchangeCode, fetchUserInfo, getGoogleAuth, createGmailSender } from '@wma/google';
-import { createAnthropicClient, createLlmClient, spawnRunner } from '@wma/llm';
+import { createLlmClient, spawnCodex } from '@wma/llm';
 import { CapabilityDeniedError } from '@wma/shared';
 import type { TenantHandle } from '@wma/db';
 import { createBoss } from '../src/boss';
@@ -71,7 +71,6 @@ describe('external clients are never constructed in Record mode (00-C, 00-H)', (
 
   it.each([
     ['model client', () => createLlmClient(), 'model_call'],
-    ['Anthropic client', () => createAnthropicClient(), 'model_call'],
     ['pg-boss consumer', () => createBoss('postgres://127.0.0.1:1/x'), 'workflow_dispatch'],
     ['discovery HTTP', () => createHttp(), 'external_read'],
   ])('%s', (_n, make, cap) => {
@@ -86,8 +85,7 @@ describe('external clients are never constructed in Record mode (00-C, 00-H)', (
   it.each([
     [
       'subscription CLI',
-      () =>
-        spawnRunner({ command: 'claude', args: [], env: {}, input: '', timeoutMs: 10 } as never),
+      () => spawnCodex({ args: [], env: {}, cwd: scratch, stdin: '', timeoutMs: 10 }),
     ],
     ['Google OAuth exchange', () => exchangeCode('code', 'verifier')],
     ['Google userinfo', () => fetchUserInfo('token')],

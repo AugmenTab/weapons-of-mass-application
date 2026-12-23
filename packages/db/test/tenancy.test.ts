@@ -74,6 +74,7 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         'demo_mailbox_messages',
         'digest_state',
         'email_threads',
+        'inference_operations',
         'interview_slots',
         'interviews',
         'jobs',

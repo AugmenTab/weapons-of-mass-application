@@ -22,18 +22,12 @@ A local, single-owner record of employment and commercial activity that needs no
 | [docs/llm-cost.md](docs/llm-cost.md) | LLM cost ledger: what each model call records, the purposes, how jobs are wired, how to read it. |
 | [openspec/](openspec/) | [OpenSpec](https://openspec.dev) specs and changes. Each change has a proposal, delta specs in SHALL / WHEN / THEN form, a design and a task list. |
 
-## Using a subscription instead of API tokens
+## Model use
 
-Set `LLM_BACKEND` in `.env` and the worker drives a logged-in CLI instead of the API:
-
-| `LLM_BACKEND` | Uses | One-time setup |
-|---|---|---|
-| `anthropic` (default) | Anthropic API, per token | `ANTHROPIC_API_KEY` |
-| `claude-code` | Claude subscription via `claude -p` | `claude login` |
-| `codex` | ChatGPT subscription via `codex exec` | `codex login` |
-| `grok` | SuperGrok / X Premium+ via Grok Build `grok -p` | `grok login` |
-
-Run the worker on your own machine (not in the container). Keep `JUDGE_CAP_PER_RUN` low, since subscriptions have usage caps, and leave `LLM_CLI_CONCURRENCY` at 2 or less. Personal use only: it is your own login on your own machine. Implementation: `packages/llm/src/cli.ts`.
+The only model execution allowed is the local Codex CLI, signed in with your own ChatGPT plan and
+inside its included usage. There is no API key path, other provider or fallback. Live calls are
+currently off in every mode, because Codex offers no way to refuse paid credits once the plan's
+usage is spent. See [docs/personal/inference.md](docs/personal/inference.md).
 
 ## OpenSpec
 

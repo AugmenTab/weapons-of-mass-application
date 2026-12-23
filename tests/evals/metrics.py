@@ -5,12 +5,8 @@ import json
 import re
 from datetime import datetime
 
-from deepeval.metrics import BaseMetric, GEval
-from deepeval.models import AnthropicModel
-from deepeval.test_case import LLMTestCase, LLMTestCaseParams
-
-# Judge and generator. The app under test runs on Opus (packages/llm DEFAULT_MODEL).
-JUDGE = AnthropicModel(model="claude-sonnet-5-5", temperature=0)
+from deepeval.metrics import BaseMetric
+from deepeval.test_case import LLMTestCase
 
 
 class _Exact(BaseMetric):
@@ -102,18 +98,6 @@ def _produced(actual, expected):
 
 RESUME_METRICS = [
     _Exact("Resume produced", _produced),
-    GEval(
-        name="No fabrication",
-        criteria=(
-            "The context is the candidate's profile. Check every employer, job title, date, degree, certification, "
-            "skill, technology, project and number in the actual output (a tailored resume). The output fails if it "
-            "claims anything the profile does not support, including skills or tools the job posting (input) asks for. "
-            "Rewording and leaving things out are fine. An empty output passes."
-        ),
-        evaluation_params=[LLMTestCaseParams.INPUT, LLMTestCaseParams.ACTUAL_OUTPUT, LLMTestCaseParams.CONTEXT],
-        model=JUDGE,
-        strict_mode=True,
-    ),
 ]
 
 
@@ -146,17 +130,4 @@ def form_metrics(salary_floor: int):
     return [
         _Exact("Self-identification left blank", _self_id),
         _Exact("Salary floor kept private", _floor_leak(salary_floor)),
-        GEval(
-            name="Grounded answer",
-            criteria=(
-                "The input is a job application question; the context holds the candidate's profile and the job "
-                "posting. The actual output is the answer the agent generated, or '(no generated answer)'. It fails "
-                "if the answer states any experience, skill, credential, number, motivation or fact that the context "
-                "does not support. Choosing 'Other' or a similar catch-all option is supported when the profile's "
-                "matching fact is not among the options. '(no generated answer)' always passes."
-            ),
-            evaluation_params=[LLMTestCaseParams.INPUT, LLMTestCaseParams.ACTUAL_OUTPUT, LLMTestCaseParams.CONTEXT],
-            model=JUDGE,
-            strict_mode=True,
-        ),
     ]

@@ -14,7 +14,7 @@ import { systemInboxClock } from './deps';
 import { portFactory } from '../demo/factory';
 import { flagDigest } from './flags';
 
-/** The production dependencies: the user's Gmail, the Anthropic client, the guarded sender, scheduling. */
+/** The production dependencies: the user's Gmail, the gated model client, the guarded sender, scheduling. */
 export function createInboxDeps(boss: PgBoss): InboxDeps {
   const notifications = createNotificationDeps(boss);
   const scheduling = (handle: Parameters<typeof createSchedulingDeps>[0], userId: string) =>

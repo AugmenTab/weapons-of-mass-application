@@ -39,7 +39,7 @@ Creates `wma-prod` (`s-2vcpu-4gb`, `sfo3`, Ubuntu 24.04) with cloud-init that in
 certificate from Let's Encrypt on first request. The script then:
 
 1. Generates `POSTGRES_PASSWORD`, `APP_DB_PASSWORD`, `VAULT_MASTER_KEY` and `SESSION_SECRET`,
-   copies the Anthropic key and Google client from `~/.config/agentforge/jobs-*`, and writes
+   copies the Google client from `~/.config/agentforge/jobs-*`, and writes
    `/opt/wma/.env` with `NODE_ENV=production` and the public URLs. A mirror goes to
    `~/.config/agentforge/jobs-droplet-credentials` (mode 0600). Losing `VAULT_MASTER_KEY` makes
    every stored credential unreadable (`docs/setup/local-dev.md`, "Vault master key").

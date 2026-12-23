@@ -1,6 +1,6 @@
 export * from './types';
 export * from './client';
-export * from './cli';
+export * from './codex';
 export * from './fake';
 export * from './prompts';
 export * from './schema';

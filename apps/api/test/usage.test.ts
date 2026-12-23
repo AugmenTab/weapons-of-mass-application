@@ -51,7 +51,7 @@ describe('GET /usage', () => {
       unpriced_calls: 0,
     };
     expect(body).toEqual({
-      backend: 'anthropic',
+      backend: 'codex',
       pace: { last_5h: ZERO, last_24h: ZERO },
       since: null,
       total: ZERO,
@@ -149,10 +149,10 @@ describe('GET /usage pace and backend', () => {
     await recordLlmUsage(t.handle, call({ userId: t.userId }));
     await recordLlmUsage(t.handle, call({ userId: t.userId }));
     const saved = process.env.LLM_BACKEND;
-    process.env.LLM_BACKEND = 'Claude-Code';
+    process.env.LLM_BACKEND = 'claude-code';
     try {
       const body = await (await app(t).request('/usage')).json();
-      expect(body.backend).toBe('claude-code');
+      expect(body.backend).toBe('disabled');
       expect(body.pace.last_5h.calls).toBe(2);
       expect(body.pace.last_24h.calls).toBe(2);
     } finally {

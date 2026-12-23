@@ -176,6 +176,13 @@
       "when": 1797881388111,
       "tag": "0024_reports",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798047759684,
+      "tag": "0025_inference_operations",
+      "breakpoints": true
     }
   ]
 }

@@ -5,8 +5,8 @@
  *
  *   echo '{"task":"inbox-classify","input":{...}}' | pnpm -F @wma/worker exec tsx src/evals/bridge.ts
  *
- * Uses ANTHROPIC_API_KEY. EVAL_FAKE_LLM=<file.json> replays a JSON array of model replies instead
- * (used to check the bridge without a key).
+ * EVAL_FAKE_LLM=<file.json> replays a JSON array of model replies and is required: the inference
+ * gate refuses live calls (docs/personal/inference.md).
  */
 import { readFileSync } from 'node:fs';
 import { createLlmClient, FakeLlm, type StructuredLlm } from '@wma/llm';
@@ -46,7 +46,7 @@ type Request =
 function llm(): StructuredLlm {
   const fake = process.env.EVAL_FAKE_LLM;
   if (fake) return new FakeLlm(JSON.parse(readFileSync(fake, 'utf8')) as unknown[]);
-  return createLlmClient(process.env.EVAL_MODEL ? { model: process.env.EVAL_MODEL } : {});
+  return createLlmClient();
 }
 
 async function run(req: Request, model: StructuredLlm): Promise<unknown> {

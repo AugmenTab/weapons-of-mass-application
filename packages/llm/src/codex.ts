@@ -1,0 +1,210 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { assertExternalCapability, type InferenceReason } from '@wma/shared';
+import { outputFormatFor } from './schema';
+import type { LlmUsage, StructuredRequest } from './types';
+
+/**
+ * Runs one structured request through the local `codex` executable, isolated from the owner's
+ * configuration, workspace, tools and environment. Whether it may run at all is the gate's
+ * decision (client.ts); nothing here checks billing.
+ *
+ * Switches checked against codex-cli 0.157.0. Never add `forced_login_method`: when the active
+ * sign-in does not match, Codex signs the owner out.
+ */
+
+export interface CodexRunInput {
+  args: string[];
+  stdin: string;
+  cwd: string;
+  env: Record<string, string>;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+export type CodexRunResult =
+  | { status: 'exited'; code: number | null; stdout: string }
+  | { status: 'missing' | 'timeout' | 'cancelled' };
+/** Runs the process once. Replaced in tests. */
+export type CodexRunner = (input: CodexRunInput) => Promise<CodexRunResult>;
+
+const MAX_OUTPUT_CHARS = 8_000_000;
+
+export const spawnCodex: CodexRunner = (input) =>
+  new Promise((resolve) => {
+    assertExternalCapability('cli_exec');
+    if (input.signal?.aborted) return resolve({ status: 'cancelled' });
+    const child = spawn('codex', input.args, {
+      cwd: input.cwd,
+      env: input.env,
+      stdio: ['pipe', 'pipe', 'ignore'],
+      shell: false,
+      // Its own process group, so stopping it also stops anything it started.
+      detached: true,
+    });
+    let stdout = '';
+    let settled = false;
+    const settle = (r: CodexRunResult, kill = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      input.signal?.removeEventListener('abort', onAbort);
+      if (kill && child.pid) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+      }
+      resolve(r);
+    };
+    const onAbort = () => settle({ status: 'cancelled' }, true);
+    const timer = setTimeout(() => settle({ status: 'timeout' }, true), input.timeoutMs);
+    input.signal?.addEventListener('abort', onAbort, { once: true });
+    child.stdout.on('data', (d) => {
+      if (stdout.length < MAX_OUTPUT_CHARS) stdout += d;
+    });
+    child.on('error', (e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT') return settle({ status: 'missing' });
+      settle({ status: 'exited', code: null, stdout: '' });
+    });
+    child.on('close', (code) => settle({ status: 'exited', code, stdout }));
+    child.stdin.on('error', () => undefined);
+    child.stdin.end(input.stdin);
+  });
+
+/** Features that reach outside the prompt: tools, browsers, apps, plugins and hooks. */
+const DISABLED_FEATURES = [
+  'shell_tool',
+  'unified_exec',
+  'apps',
+  'plugins',
+  'hooks',
+  'remote_plugin',
+  'browser_use',
+  'in_app_browser',
+  'computer_use',
+  'image_generation',
+  'multi_agent',
+  'view_image',
+  'skill_search',
+  'unbounded_connection_retries',
+];
+
+/** Only what the executable needs to start and to find the owner's own sign-in. */
+export function childEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR']) {
+    if (env[name]) out[name] = env[name];
+  }
+  return out;
+}
+
+export function codexArgs(dir: string, model: string | undefined, images: string[]): string[] {
+  return [
+    'exec',
+    '--ignore-user-config',
+    '--ignore-rules',
+    '--skip-git-repo-check',
+    '--ephemeral',
+    '--sandbox',
+    'read-only',
+    '--config',
+    'web_search="disabled"',
+    ...DISABLED_FEATURES.flatMap((f) => ['--disable', f]),
+    '--cd',
+    dir,
+    '--json',
+    '--output-schema',
+    join(dir, 'schema.json'),
+    '--output-last-message',
+    join(dir, 'reply.json'),
+    ...(model ? ['--model', model] : []),
+    ...images.flatMap((f) => ['--image', f]),
+    '-',
+  ];
+}
+
+export type CodexOutcome =
+  { ok: true; output: unknown; usage: LlmUsage | null } | { ok: false; reason: InferenceReason };
+
+const count = (v: unknown): number | null =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null;
+
+/** Token counts from the event stream, or null when it does not report them. */
+function readUsage(events: Record<string, unknown>[]): LlmUsage | null {
+  const turn = events.findLast((e) => e.type === 'turn.completed');
+  const u = turn?.usage as Record<string, unknown> | undefined;
+  const input = count(u?.input_tokens);
+  const output = count(u?.output_tokens);
+  if (input === null || output === null) return null;
+  const cached = count(u?.cached_input_tokens) ?? 0;
+  return {
+    input_tokens: Math.max(0, input - cached),
+    output_tokens: output,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: cached,
+  };
+}
+
+function readEvents(stdout: string): Record<string, unknown>[] {
+  return stdout.split('\n').flatMap((line) => {
+    try {
+      const e: unknown = JSON.parse(line);
+      return e && typeof e === 'object' ? [e as Record<string, unknown>] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** The failure text is only matched, never returned or logged. */
+const hitUsageLimit = (events: Record<string, unknown>[]): boolean =>
+  events.some(
+    (e) =>
+      (e.type === 'turn.failed' || e.type === 'error') &&
+      /usage limit|rate limit|quota/i.test(JSON.stringify(e)),
+  );
+
+const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+
+export async function executeCodex(
+  req: StructuredRequest,
+  opts: { run: CodexRunner; model?: string; timeoutMs: number; env: NodeJS.ProcessEnv },
+): Promise<CodexOutcome> {
+  const format = outputFormatFor(req.schema);
+  const dir = await mkdtemp(join(tmpdir(), 'wma-codex-'));
+  try {
+    const images: string[] = [];
+    for (const [i, img] of (req.images ?? []).entries()) {
+      const file = join(dir, `image-${i}.${EXT[img.mediaType]}`);
+      await writeFile(file, Buffer.from(img.data, 'base64'), { mode: 0o600 });
+      images.push(file);
+    }
+    await writeFile(join(dir, 'schema.json'), JSON.stringify(format.wire), { mode: 0o600 });
+    const res = await opts.run({
+      args: codexArgs(dir, opts.model, images),
+      stdin: `${req.system}\n\n---\n${req.user}\n`,
+      cwd: dir,
+      env: childEnvironment(opts.env),
+      timeoutMs: opts.timeoutMs,
+      signal: req.signal,
+    });
+    if (res.status === 'missing') return { ok: false, reason: 'executable_missing' };
+    if (res.status !== 'exited') return { ok: false, reason: res.status };
+    const events = readEvents(res.stdout);
+    if (hitUsageLimit(events)) return { ok: false, reason: 'quota_exhausted' };
+    if (res.code !== 0) return { ok: false, reason: 'execution_failed' };
+    try {
+      const reply: unknown = JSON.parse(await readFile(join(dir, 'reply.json'), 'utf8'));
+      const output = format.restore(reply);
+      if (!req.schema.safeParse(output).success) return { ok: false, reason: 'invalid_result' };
+      return { ok: true, output, usage: readUsage(events) };
+    } catch {
+      return { ok: false, reason: 'invalid_result' };
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

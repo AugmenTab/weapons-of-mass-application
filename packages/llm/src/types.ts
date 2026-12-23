@@ -1,4 +1,4 @@
-import type { LlmTokenUsage } from '@wma/shared';
+import type { InferenceReason, LlmTokenUsage } from '@wma/shared';
 import type { z } from 'zod';
 
 export type LlmUsage = LlmTokenUsage;
@@ -8,6 +8,32 @@ export interface StructuredImage {
   mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
   /** Base64, no data-URI prefix. */
   data: string;
+}
+
+/** What is remembered about one operation, so it can pause and resume across restarts. */
+export interface OperationRecord {
+  status: 'running' | 'paused' | 'done';
+  reason: InferenceReason | null;
+  /** Times it was sent to the model. */
+  attempts: number;
+  elapsed_ms: number;
+  /** A verified reset time. Null when unknown: then only an explicit resume runs it again. */
+  retry_at: Date | null;
+  /** Somebody asked for one more attempt. Cleared when it starts. */
+  resume_requested: boolean;
+  output: unknown;
+  /** Null when the CLI did not report usage, which is not the same as zero. */
+  usage: LlmUsage | null;
+}
+
+/** Durable state for operations, scoped to one owner. Implemented by @wma/db. */
+export interface OperationStore {
+  /** Runs `fn` while holding the only execution slot on this database, across all workers. */
+  withSlot<T>(fn: () => Promise<T>): Promise<T>;
+  read(key: string): Promise<OperationRecord | null>;
+  write(key: string, prompt: string, record: OperationRecord): Promise<void>;
+  /** The standing usage-limit pause of any operation, if one has not been lifted. */
+  quotaPause(now: Date): Promise<{ retry_at: Date | null } | null>;
 }
 
 export interface StructuredRequest<T = unknown> {
@@ -21,8 +47,8 @@ export interface StructuredRequest<T = unknown> {
   schema: z.ZodType<T>;
   maxTokens?: number;
   /**
-   * Marks the end of `system` as a prompt-cache breakpoint. Use when `system` is the stable prefix
-   * (instructions plus a profile) and only `user` varies between calls.
+   * Marks the end of `system` as stable. Has no effect on the Codex CLI; kept so callers can say
+   * which part of their prompt repeats.
    */
   cacheSystem?: boolean;
   /**
@@ -30,14 +56,19 @@ export interface StructuredRequest<T = unknown> {
    * to the model.
    */
   applicationId?: string | null;
+  /** Where the operation's state lives. Without it the gate refuses to run. Never sent. */
+  operations?: OperationStore;
+  /** Cancels a call that has not finished. Never sent. */
+  signal?: AbortSignal;
 }
 
 export interface StructuredResponse {
   /** Parsed JSON from the model, not yet validated against the request schema. */
   output: unknown;
-  usage: LlmUsage;
+  /** Null when the backend did not report it. */
+  usage: LlmUsage | null;
   stopReason?: string | null;
-  /** The model id the API reports (what was billed); absent from test doubles. */
+  /** The model id that was used; absent from test doubles. */
   model?: string;
 }
 

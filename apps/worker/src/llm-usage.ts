@@ -1,4 +1,4 @@
-import { recordLlmUsage, type TenantHandle } from '@wma/db';
+import { operationStore, recordLlmUsage, type TenantHandle } from '@wma/db';
 import { trackLlm, type StructuredLlm } from '@wma/llm';
 import type { LlmPurpose } from '@wma/shared';
 
@@ -7,6 +7,7 @@ import type { LlmPurpose } from '@wma/shared';
  * tokens and estimated cost. Jobs wrap their injected client with this where the tenant handle and
  * user are known; the rest of the code keeps using the plain `StructuredLlm` port. A call may name
  * its own application through `applicationId` on the request; `applicationId` here is the default.
+ * It also gives each request the owner's durable operation state, which the inference gate requires.
  */
 export function meterLlm(
   handle: TenantHandle,
@@ -15,7 +16,14 @@ export function meterLlm(
   llm: StructuredLlm,
   applicationId: string | null = null,
 ): StructuredLlm {
-  return trackLlm(llm, (record) => recordLlmUsage(handle, { userId, ...record }), {
+  const operations = operationStore(handle, userId);
+  const stored: StructuredLlm = {
+    get model() {
+      return llm.model;
+    },
+    generateStructured: (request) => llm.generateStructured({ ...request, operations }),
+  };
+  return trackLlm(stored, (record) => recordLlmUsage(handle, { userId, ...record }), {
     purpose,
     applicationId,
   });

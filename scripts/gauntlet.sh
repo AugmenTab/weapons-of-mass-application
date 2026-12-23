@@ -8,7 +8,8 @@
 #   scripts/gauntlet.sh golden       start all eight golden employers, each under its own scenario
 #   scripts/gauntlet.sh --golden     the regression gate: start golden, run the loop, play the user,
 #                                    wait for the recruiter scripts to settle, score, stop. Exit 1 on
-#                                    any failure. Needs ANTHROPIC_API_KEY. About five minutes.
+#                                    any failure. Its model steps are refused by the inference
+#                                    gate, so it cannot pass (docs/personal/inference.md).
 #   scripts/gauntlet.sh --list       list the scenarios
 #   scripts/gauntlet.sh --stop       stop the api, worker and web started by a previous run
 #

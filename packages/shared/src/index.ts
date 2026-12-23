@@ -13,3 +13,4 @@ export * from './ledger-time';
 export * from './ledger-api';
 export * from './reports';
 export * from './self-identification';
+export * from './inference';
