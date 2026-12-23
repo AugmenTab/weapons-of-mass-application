@@ -17,6 +17,7 @@ export const LOCAL_CAPABILITIES = [
   'local_evidence',
   'local_reports',
   'local_profile',
+  'local_evaluation',
 ] as const;
 
 export const EXTERNAL_CAPABILITIES = [

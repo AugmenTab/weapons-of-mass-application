@@ -7,7 +7,9 @@
     ".": "./src/index.ts",
     "./screening": "./src/screening/index.ts",
     "./owner-profile": "./src/owner-profile/index.ts",
-    "./evaluation": "./src/evaluation.ts"
+    "./evaluation": "./src/evaluation/index.ts",
+    "./evaluation/engine": "./src/evaluation/engine.ts",
+    "./evaluation/capture": "./src/evaluation/capture.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

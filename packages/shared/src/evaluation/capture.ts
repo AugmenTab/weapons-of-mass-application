@@ -1,0 +1,126 @@
+import type { Capture, Duty, Span } from '../screening/contract';
+import { unmappedLines, type Annotation, type Extraction, type Range } from './extraction';
+
+export interface SuppliedText {
+  source_id: string;
+  snapshot_id: string;
+  sequence: number;
+  observed_at: string;
+  method: 'page' | 'api' | 'email' | 'manual';
+  text: string;
+  sha256: string;
+}
+
+type Of<K extends Annotation['kind']> = Extract<Annotation, { kind: K }>;
+
+const SECTION: Partial<Record<Annotation['kind'], Capture['sections'][number]['name']>> = {
+  title: 'title',
+  party: 'party',
+  party_withheld: 'party',
+  hiring_for: 'party',
+  original_link: 'destination',
+  pay: 'pay',
+  location: 'location',
+  location_badge: 'other',
+};
+
+/**
+ * The 02R capture for one text and what was read in it. Declaring a text complete says the whole
+ * of it was read: topics nobody annotated become omissions over the full range, and never facts.
+ */
+export function toCapture(
+  t: SuppliedText,
+  x: Extraction,
+  sourceByUrl: ReadonlyMap<string, string> = new Map(),
+): Capture {
+  const span = (r: Range): Span => ({ snapshot_id: t.snapshot_id, start: r.start, end: r.end });
+  const cite = (a: Annotation) => a.evidence.map(span);
+  const all = <K extends Annotation['kind']>(kind: K) =>
+    x.annotations.filter((a): a is Of<K> => a.kind === kind);
+  const title = (where: 'advertised' | 'role') => {
+    const a = all('title').find((q) => q.where === where);
+    return a ? { seniority: a.seniority, evidence: cite(a) } : null;
+  };
+  // Contradictory statements about one kind of duty stay together, as 02R expects.
+  const duties = new Map<string, Duty>();
+  for (const a of all('duty')) {
+    const d = duties.get(a.duty) ?? { kind: a.duty, statements: [] };
+    d.statements.push({
+      obligation: a.obligation,
+      attendance: a.attendance,
+      cadence: a.cadence,
+      location: a.location,
+      evidence: cite(a),
+    });
+    duties.set(a.duty, d);
+  }
+  const link = all('original_link')[0]?.evidence[0];
+  const target = link && sourceByUrl.get(t.text.slice(link.start, link.end));
+  const hiring = all('hiring_for')[0];
+  const parties: Capture['parties'] = [
+    ...all('party').map((a) => ({
+      disclosure: 'named' as const,
+      role: a.role,
+      name: a.name,
+      evidence: cite(a),
+    })),
+    ...all('party_withheld').map((a) => ({
+      disclosure: 'withheld' as const,
+      role: a.role,
+      evidence: cite(a),
+    })),
+  ];
+  const employer = all('location').map((a) => ({
+    mode: a.mode,
+    residence: a.residence,
+    evidence: cite(a),
+  }));
+
+  // Unread lines, or no title, mean the text was not fully accounted for, whatever was declared.
+  const titled = title('advertised') !== null || title('role') !== null;
+  const completeness =
+    x.completeness === 'complete' && (!titled || unmappedLines(t.text, x).length > 0)
+      ? 'partial'
+      : x.completeness;
+  const whole = { snapshot_id: t.snapshot_id, start: 0, end: t.text.length };
+  const stated = (role: string) => parties.some((p) => p.role === role);
+  const absences: Capture['absences'] =
+    completeness !== 'complete'
+      ? []
+      : [
+          ...(stated('employer') ? [] : [{ topic: 'employer' as const, inspected: whole }]),
+          ...(stated('end_client') ? [] : [{ topic: 'end_client' as const, inspected: whole }]),
+          ...(duties.size ? [] : [{ topic: 'duties' as const, inspected: whole }]),
+          ...(employer.length ? [] : [{ topic: 'location' as const, inspected: whole }]),
+        ];
+  return {
+    kind: 'capture',
+    source_id: t.source_id,
+    sequence: t.sequence,
+    observed_at: t.observed_at,
+    method: t.method,
+    snapshot_id: t.snapshot_id,
+    text: t.text,
+    sha256: t.sha256,
+    form: x.form,
+    completeness,
+    sections: [
+      ...x.annotations.flatMap((a) => {
+        const name = SECTION[a.kind];
+        return name ? a.evidence.map((r) => ({ name, start: r.start, end: r.end })) : [];
+      }),
+      { name: 'description' as const, start: 0, end: t.text.length },
+    ].slice(0, 200),
+    parties,
+    hiring_for: hiring ? { value: hiring.value, evidence: cite(hiring) } : null,
+    linked_original:
+      link && target && target !== t.source_id ? { source_id: target, evidence: span(link) } : null,
+    titles: { advertised: title('advertised'), role: title('role') },
+    duties: [...duties.values()],
+    location: {
+      labels: all('location_badge').map((a) => ({ mode: a.mode, evidence: cite(a) })),
+      employer,
+    },
+    absences,
+  };
+}
