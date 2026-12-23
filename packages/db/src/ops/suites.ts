@@ -627,3 +627,135 @@ export const evaluationSuite: PersonalSuite = async (ctx) => {
     `${fp.counts.lead_observations} observations, ${fp.counts.lead_evaluations} evaluations`,
   );
 };
+
+const VERIFICATION_TABLES = [
+  ...LEAD_TABLES,
+  'lead_attempts',
+  'organizations',
+  'organization_relations',
+  'openings',
+  'opening_links',
+  'verification_checks',
+  'verification_answers',
+  'verification_decisions',
+];
+const verified: { digest?: string; id?: string; text?: string; lead?: string } = {};
+
+/**
+ * 05: records, link history and frozen decisions are the same after a restart and after a restore
+ * somewhere else, and none of phases 03 to 05 ever touched the ledger or the reports.
+ */
+export const verificationSuite: PersonalSuite = async (ctx) => {
+  const { check } = ctx;
+  const V = '/api/verification';
+  let call = api(ctx.url, await session(ctx.url, ctx.secretFile));
+  const idOf = (r: { body: unknown }) => (r.body as { id: string }).id;
+  const reproduces = async () =>
+    (
+      (await call('POST', `${V}/decisions/${verified.id}/reproduce`, {})).body as unknown as {
+        matches: boolean;
+      }
+    ).matches;
+  if (ctx.phase === 'original') {
+    const before = [await ledgerFingerprint(ctx.home), await reportFingerprint(ctx.home)].map(
+      (f) => f.digest,
+    );
+    const board = 'https://boards.greenhouse.io/juniper/jobs/42';
+    const lead = idOf(
+      await call('POST', '/api/leads', {
+        request_key: 'suite-verify-0001',
+        label: 'Synthetic opening',
+        context: {
+          type: 'employment',
+          variant: 'primary',
+          engagement: 'employee',
+          channel: 'direct',
+        },
+        source: { role: 'self_hiring_employer', url: board },
+        text: 'Synthetic Engineer\nCompany: Juniper Example\nPassword: SENTINEL-SECRET',
+      }),
+    );
+    verified.lead = lead;
+    const first = (await call('GET', `/api/leads/${lead}`)).body as unknown as {
+      sources: { id: string; observations: { id: string }[] }[];
+    };
+    const source = first.sources[0]!;
+    const org = idOf(
+      await call('POST', `${V}/organizations`, {
+        name: 'Juniper Example',
+        domain: 'juniper.example',
+      }),
+    );
+    const opening = idOf(
+      await call('POST', `${V}/openings`, {
+        organization_id: org,
+        title: 'Synthetic Engineer',
+        requisition: 'R-1',
+        division: null,
+      }),
+    );
+    const link = await call('PUT', `${V}/sources/${source.id}/link`, {
+      opening_id: opening,
+      expected_opening_id: null,
+      reason: 'Synthetic link',
+    });
+    const record = (quote: string) =>
+      call('POST', `${V}/checks`, {
+        topic: 'vacancy',
+        opening_id: opening,
+        says: 'open',
+        evidence: [{ observation_id: source.observations[0]!.id, quote }],
+        confidence: 'high',
+        effective_from: null,
+        effective_until: null,
+        expires_on: '2099-01-01',
+        note: null,
+      });
+    const good = await record('Synthetic Engineer');
+    const invented = await record('Words nobody wrote');
+    const d = await call('POST', `${V}/leads/${lead}/decide`, {});
+    const body = d.body as unknown as {
+      id: string;
+      standing: string;
+      result: { permission_to_contact: boolean };
+    };
+    verified.id = body.id;
+    check(
+      '05-A',
+      'secrets are cut, invented quotes refused, and an unverified opening stays in review',
+      !JSON.stringify(first).includes('SENTINEL-SECRET') &&
+        link.status === 200 &&
+        good.status === 201 &&
+        invented.status === 422 &&
+        body.standing === 'review' &&
+        body.result.permission_to_contact === false,
+      `check ${good.status}, invented quote ${invented.status}, decision ${d.status}`,
+    );
+    const rows = await rowsFingerprint(ctx.home, VERIFICATION_TABLES);
+    // The lead added here is newer than what the evaluation suite saw.
+    leadSeen.digest = (await rowsFingerprint(ctx.home, LEAD_TABLES)).digest;
+    profileSeen.digest = (await rowsFingerprint(ctx.home, PROFILE_TABLES)).digest;
+    const url = await ctx.restart();
+    call = api(url, await session(url, ctx.secretFile));
+    verified.digest = (await rowsFingerprint(ctx.home, VERIFICATION_TABLES)).digest;
+    verified.text = (await call('GET', `${V}/leads/${lead}`)).text;
+    const after = [await ledgerFingerprint(ctx.home), await reportFingerprint(ctx.home)].map(
+      (f) => f.digest,
+    );
+    check(
+      '05-F',
+      'verification is unchanged across a restart, computes again the same, and never touched ledger or reports',
+      rows.digest === verified.digest && (await reproduces()) && before.join() === after.join(),
+      `${rows.counts.verification_checks} checks, ${rows.counts.verification_decisions} decisions`,
+    );
+    return;
+  }
+  const fp = await rowsFingerprint(ctx.home, VERIFICATION_TABLES);
+  const same = (await call('GET', `${V}/leads/${verified.lead}`)).text === verified.text;
+  check(
+    '05-F',
+    'restored verification matches: records, link history and decisions, and computes again the same',
+    fp.digest === verified.digest && same && (await reproduces()),
+    `${fp.counts.verification_checks} checks, ${fp.counts.verification_decisions} decisions`,
+  );
+};
