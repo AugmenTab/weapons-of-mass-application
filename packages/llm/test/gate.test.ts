@@ -12,15 +12,15 @@ import { delimiter, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { CapabilityDeniedError, InferenceDeniedError, setStopProbe } from '@wma/shared';
+import * as llm from '../src';
 import {
   createLlmClient,
-  operationKey,
-  type CodexAccess,
-  type CodexRunner,
   type LlmClientOptions,
   type OperationRecord,
   type OperationStore,
 } from '../src';
+import { gatedClient, operationKey, type CodexAccess, type GateHost } from '../src/client';
+import { spawnCodex, type CodexRunner } from '../src/codex';
 
 const schema = z.object({ a: z.number(), note: z.string().nullable() });
 const PLAN: CodexAccess = { login: 'chatgpt', billing: 'included_only', config: 'trusted' };
@@ -99,8 +99,13 @@ ${body}
   chmodSync(file, 0o755);
 }
 const GOOD = `reply('{"a":1}'); event({type:'turn.completed',usage:{input_tokens:10,cached_input_tokens:4,output_tokens:3}});`;
-const client = (over: LlmClientOptions = {}) =>
-  createLlmClient({ access: async () => PLAN, ...over });
+/** The gate with a simulated verdict. The package does not export a way to do this. */
+const client = ({ access, run, now, ...options }: LlmClientOptions & Partial<GateHost> = {}) =>
+  gatedClient(options, {
+    access: access ?? (async () => PLAN),
+    run: run ?? spawnCodex,
+    now: now ?? (() => new Date()),
+  });
 
 beforeEach(() => {
   mem = memoryStore();
@@ -134,6 +139,23 @@ describe('live execution as shipped', () => {
     });
   });
 
+  it('a caller can neither run the CLI directly nor bring its own verdict or runner', async () => {
+    for (const name of ['spawnCodex', 'executeCodex', 'gatedClient', 'unverifiedAccess']) {
+      expect(llm).not.toHaveProperty(name);
+    }
+    const { exports } = JSON.parse(
+      readFileSync(resolve(import.meta.dirname, '../package.json'), 'utf8'),
+    ) as { exports: object };
+    expect(Object.keys(exports)).toEqual(['.']);
+    let ran = false;
+    const forced = createLlmClient({
+      access: async () => PLAN,
+      run: async () => ((ran = true), { status: 'missing' }),
+    } as LlmClientOptions);
+    expect((await reasonOf(forced.generateStructured(req()))).reason).toBe('billing_unverified');
+    expect(ran || calls() > 0).toBe(false);
+  });
+
   it('no other provider can be reached: no SDK, no other executable, no address', () => {
     const src = resolve(import.meta.dirname, '../src');
     const code = readdirSync(src)
@@ -145,7 +167,7 @@ describe('live execution as shipped', () => {
 });
 
 describe('denied before construction', () => {
-  it('Record mode, whatever is configured', () => {
+  it('Record mode, whatever is configured, also for the runner itself', async () => {
     Object.assign(process.env, {
       WMA_MODE: 'record',
       LLM_BACKEND: 'codex',
@@ -153,6 +175,9 @@ describe('denied before construction', () => {
       OPENAI_API_KEY: 'sk-x',
     });
     expect(() => client()).toThrow(CapabilityDeniedError);
+    expect(() => createLlmClient()).toThrow(CapabilityDeniedError);
+    const direct = spawnCodex({ args: [], env: {}, cwd: dir, stdin: '', timeoutMs: 10 });
+    await expect(direct).rejects.toMatchObject({ capability: 'cli_exec' });
     expect(calls()).toBe(0);
   });
 
@@ -266,6 +291,40 @@ describe('one permitted run (simulated future mode)', () => {
     const again = await client().generateStructured(req());
     expect(again.output).toEqual({ a: 1, note: null });
     expect(calls()).toBe(1);
+  });
+
+  it('another output contract is another operation, even with the same words', async () => {
+    await client().generateStructured(req());
+    fakeCodex(`reply('{"b":"x"}');`);
+    const other = req('USER', { schema: z.object({ b: z.string() }) });
+    expect((await client().generateStructured(other)).output).toEqual({ b: 'x' });
+    // A bound that is only checked locally is part of the contract too.
+    fakeCodex(`reply('{"a":7}');`);
+    const bounded = req('USER', { schema: schema.extend({ a: z.number().min(5) }) });
+    expect((await client().generateStructured(bounded)).output).toEqual({ a: 7, note: null });
+    expect(calls()).toBe(3);
+    // The same contract built again is the same operation.
+    const same = z.object({ a: z.number(), note: z.string().nullable() });
+    expect(KEY()).toBe(operationKey(req('USER', { schema: same }), undefined));
+  });
+
+  it('a stored reply that no longer fits pauses, and runs again only when asked', async () => {
+    await client().generateStructured(req());
+    // A rule in code does not show in the contract, so only checking the reply can find it.
+    const stricter = req('USER', { schema: schema.refine((v) => v.a > 1) });
+    expect(operationKey(stricter, undefined)).toBe(KEY());
+    fakeCodex(`reply('{"a":2}');`);
+    for (let i = 0; i < 2; i++) {
+      expect(await reasonOf(client().generateStructured(stricter))).toMatchObject({
+        reason: 'invalid_result',
+        calls: 0,
+      });
+    }
+    expect(calls()).toBe(1);
+    expect(mem.records.get(KEY())).toMatchObject({ status: 'paused', output: null });
+    mem.resume(KEY());
+    expect((await client().generateStructured(stricter)).output).toEqual({ a: 2, note: null });
+    expect(calls()).toBe(2);
   });
 
   it('unreported usage is unknown, not zero', async () => {

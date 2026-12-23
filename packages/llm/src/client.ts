@@ -8,6 +8,7 @@ import {
   type InferenceReason,
 } from '@wma/shared';
 import { executeCodex, spawnCodex, type CodexRunner } from './codex';
+import { outputContract } from './schema';
 import type {
   OperationRecord,
   OperationStore,
@@ -41,11 +42,20 @@ export interface LlmClientOptions {
   model?: string;
   /** Accepted so that asking for anything but `codex` is refused instead of ignored. */
   backend?: string;
-  access?: () => Promise<CodexAccess>;
-  run?: CodexRunner;
-  now?: () => Date;
   timeoutMs?: number;
 }
+
+/** What decides and performs a run. Only the gate's own tests supply anything but `PRODUCTION`. */
+export interface GateHost {
+  access: () => Promise<CodexAccess>;
+  run: CodexRunner;
+  now: () => Date;
+}
+const PRODUCTION: GateHost = {
+  access: unverifiedAccess,
+  run: spawnCodex,
+  now: () => new Date(),
+};
 
 function accessProblem(a: CodexAccess): InferenceReason | null {
   if (a.billing === 'unknown') return 'billing_unverified';
@@ -55,13 +65,17 @@ function accessProblem(a: CodexAccess): InferenceReason | null {
   return a.config === 'trusted' ? null : 'config_untrusted';
 }
 
-/** Identifies the operation by everything that is sent, so a repeat resumes instead of rerunning. */
+/**
+ * Identifies the operation by everything that is sent and the shape asked for, so a repeat resumes
+ * instead of rerunning and another output contract is another operation.
+ */
 export function operationKey(req: StructuredRequest, model: string | undefined): string {
   const parts = [
     req.prompt,
     model ?? '',
     req.system,
     req.user,
+    outputContract(req.schema),
     ...(req.images ?? []).map((i) => i.data),
   ];
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -83,10 +97,13 @@ const FRESH: OperationRecord = {
  * every call checks again, once before waiting for the execution slot and once while holding it.
  * A failure pauses the operation durably. It is never retried here and never sent elsewhere.
  */
-export function createLlmClient(options: LlmClientOptions = {}): StructuredLlm {
+export const createLlmClient = (options: LlmClientOptions = {}): StructuredLlm =>
+  gatedClient(options, PRODUCTION);
+
+/** Not exported from the package: a caller must not be able to supply its own access verdict. */
+export function gatedClient(options: LlmClientOptions, host: GateHost): StructuredLlm {
   const model = options.model ?? (process.env.LLM_MODEL?.trim() || undefined);
-  const access = options.access ?? unverifiedAccess;
-  const now = options.now ?? (() => new Date());
+  const { access, run, now } = host;
 
   const configured = () => {
     assertExternalCapability('model_call');
@@ -114,8 +131,6 @@ export function createLlmClient(options: LlmClientOptions = {}): StructuredLlm {
   ): Promise<StructuredResponse> {
     const key = operationKey(req, model);
     const prior = (await store.read(key)) ?? FRESH;
-    if (prior.status === 'done')
-      return { output: prior.output, usage: prior.usage, model: 'codex' };
 
     /** Leaves the operation paused, keeping what is known about earlier attempts. */
     const pause = async (
@@ -133,6 +148,13 @@ export function createLlmClient(options: LlmClientOptions = {}): StructuredLlm {
       });
     };
 
+    if (prior.status === 'done') {
+      if (req.schema.safeParse(prior.output).success) {
+        return { output: prior.output, usage: prior.usage, model: 'codex' };
+      }
+      // Checks written in code are not part of the key, so an old reply can stop fitting.
+      return pause('invalid_result', { output: null });
+    }
     // Holding the slot, a "running" record can only belong to a worker that died.
     if (prior.status === 'running') return pause('interrupted');
     const due = prior.retry_at !== null && prior.retry_at <= now();
@@ -147,7 +169,7 @@ export function createLlmClient(options: LlmClientOptions = {}): StructuredLlm {
     const running = { ...prior, attempts, resume_requested: false, retry_at: null };
     await store.write(key, req.prompt, { ...running, status: 'running', reason: null });
     const result = await executeCodex(req, {
-      run: options.run ?? spawnCodex,
+      run,
       model,
       timeoutMs: options.timeoutMs ?? (Number(process.env.LLM_CLI_TIMEOUT_MS) || 300_000),
       env: process.env,

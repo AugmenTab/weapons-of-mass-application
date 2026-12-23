@@ -19,8 +19,9 @@ nothing is sent.
 To activate live calls later, all of these are needed:
 
 1. A documented Codex control that refuses paid usage, or reports it before content is sent.
-2. An `access` check for `createLlmClient` built on it, returning `chatgpt`, `included_only` and
-   `trusted` only on positive evidence. Do not pass `forced_login_method`: if the sign-in does not
+2. An access check built on it, replacing `unverifiedAccess` in `packages/llm/src/client.ts`. It
+   returns `chatgpt`, `included_only` and `trusted` only on positive evidence. Callers cannot pass
+   one in, and the package does not export the CLI runner. Do not pass `forced_login_method`: if the sign-in does not
    match, Codex signs you out.
 3. A runtime mode that permits `model_call` and `cli_exec`, authorized separately.
 4. One supervised run that confirms the isolation switches in `packages/llm/src/codex.ts` against
@@ -43,12 +44,14 @@ web, app, plugin, browser or hook access.
 
 ## Pausing and resuming
 
-`inference_operations` keeps one row per operation, identified by a digest of what would be sent.
+`inference_operations` keeps one row per operation, identified by a digest of what would be sent
+and the exact shape asked for, so the same words with another schema are another operation.
 It holds the status, reason, attempts, time and the finished reply, never the prompt. One database
 lock allows one call at a time across all workers. After an attempt fails, the operation runs again
 only when `resumeOperation` is called, or after a verified reset time, and every check is repeated.
 Spent usage holds all other operations too. Codex does not document a machine-readable reset time,
-so today that always means a manual resume. A finished operation returns its stored reply.
+so today that always means a manual resume. A finished operation returns its stored reply after checking
+it again. If it no longer fits, the reply is dropped and the operation waits as `invalid_result`.
 
 Usage the CLI does not report is stored as null, not zero. None of this is counted as an
 application, an activity or revenue.

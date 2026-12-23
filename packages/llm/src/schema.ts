@@ -106,4 +106,8 @@ export function outputFormatFor(schema: z.ZodType): OutputFormatSchema {
   };
 }
 
+/** Everything about the reply's shape that can be written down, including the bounds not sent. */
+export const outputContract = (schema: z.ZodType): string =>
+  JSON.stringify(z.toJSONSchema(schema, { io: 'output', unrepresentable: 'any' }));
+
 export const outputJsonSchema = (schema: z.ZodType) => outputFormatFor(schema).wire;

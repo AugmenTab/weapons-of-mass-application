@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHttp } from '@wma/discovery';
 import { exchangeCode, fetchUserInfo, getGoogleAuth, createGmailSender } from '@wma/google';
-import { createLlmClient, spawnCodex } from '@wma/llm';
+import { createLlmClient } from '@wma/llm';
 import { CapabilityDeniedError } from '@wma/shared';
 import type { TenantHandle } from '@wma/db';
 import { createBoss } from '../src/boss';
@@ -83,10 +83,6 @@ describe('external clients are never constructed in Record mode (00-C, 00-H)', (
   });
 
   it.each([
-    [
-      'subscription CLI',
-      () => spawnCodex({ args: [], env: {}, cwd: scratch, stdin: '', timeoutMs: 10 }),
-    ],
     ['Google OAuth exchange', () => exchangeCode('code', 'verifier')],
     ['Google userinfo', () => fetchUserInfo('token')],
     ['Google API auth', () => getGoogleAuth(handle, handle.tenantId)],
