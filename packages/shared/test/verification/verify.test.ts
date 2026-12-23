@@ -245,6 +245,16 @@ describe('conduct against private rules (invented categories)', () => {
     expect(says(judge([]))).toEqual(['review', ['conduct_not_checked']]);
   });
 
+  it('a weak impression of nothing, or no approved principles, does not clear anybody', () => {
+    const weak = found({ relation: 'none_found' });
+    weak.check.confidence = 'low';
+    expect(says(judge([weak]))).toEqual(['review', ['conduct_unverified']]);
+    expect(says(run(FULL(), { principles: null }))).toEqual([
+      'review',
+      ['principles_not_approved'],
+    ]);
+  });
+
   it('where employees are is never a finding, even with a rule for it', () => {
     expect(judge([found({ relation: 'geography' })], [rule('geography')]).outcome).toBe('verified');
     expect(Check.safeParse({ ...found().check, relation: 'employee_religion' }).success).toBe(

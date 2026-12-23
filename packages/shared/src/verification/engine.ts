@@ -62,7 +62,8 @@ export interface VerifyInput {
   }[];
   checks: RecordedCheck[];
   evidence: EvidenceDoc[];
-  principles: SectionItems['principles'];
+  /** Null when the owner has not approved any version of that section. */
+  principles: SectionItems['principles'] | null;
   answers: {
     question_key: string;
     answer: 'accept' | 'exclude';
@@ -216,6 +217,18 @@ function conduct(
 ): CheckState {
   const { input } = v;
   const org = opening.organization_id;
+  if (!input.principles) {
+    out.push({
+      topic: 'conduct',
+      code: 'principles_not_approved',
+      effect: 'owner_choice',
+      subject: null,
+      check_ids: [],
+      profile_ids: [],
+      question_key: null,
+    });
+    return 'unverified';
+  }
   const related = input.relations.flatMap((r) =>
     r.from_id === org ? [{ id: r.to_id, r }] : r.to_id === org ? [{ id: r.from_id, r }] : [],
   );
@@ -268,6 +281,13 @@ function conduct(
       continue;
     }
     const found = live.filter((r) => r.check.relation !== 'none_found');
+    const incidental = (r: Of<'conduct'>) => INCIDENTAL.includes(r.check.relation);
+    // Clearing somebody takes more than a weak impression that there was nothing.
+    if (found.every(incidental) && live.every((r) => r.check.confidence === 'low')) {
+      states.push('unverified');
+      settled('conduct_unverified', 'investigate', live);
+      continue;
+    }
     if (!found.length) {
       states.push('verified');
       settled('nothing_found', 'note', live);
