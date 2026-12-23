@@ -65,6 +65,7 @@ export function PersonalLayout() {
             </NavLink>
             <NavLink to="/ledger/new">Record</NavLink>
             <NavLink to="/reports">Reports</NavLink>
+            <NavLink to="/profile">Profile</NavLink>
           </nav>
           <span className="spacer" />
           <button type="button" className="link" onClick={signOut}>

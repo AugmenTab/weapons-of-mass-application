@@ -97,16 +97,17 @@ describe('Record-mode shell (00.3)', () => {
     expect(screen.getByText('America/Chicago')).toBeInTheDocument();
     await waitFor(() => expect(screen.getAllByText('OK')).toHaveLength(2));
     expect(screen.getByText('Email (sending and mailbox polling)')).toBeInTheDocument();
-    // Only screens that exist are linked; no onboarding, profile, run or demo links.
+    // Only screens that exist are linked; no onboarding, survey, run or demo links.
     const nav = screen.getByRole('navigation', { name: 'Main' });
     expect([...nav.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual([
       '/',
       '/ledger',
       '/ledger/new',
       '/reports',
+      '/profile',
     ]);
     for (const link of screen.getAllByRole('link')) {
-      expect(link.textContent).not.toMatch(/profile|survey|connections|runs|inbox|demo|google/i);
+      expect(link.textContent).not.toMatch(/survey|connections|runs|inbox|demo|google/i);
     }
   });
 

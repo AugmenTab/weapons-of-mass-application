@@ -33,8 +33,7 @@ In Record mode none of these are registered, scheduled or polled. Rows already i
 
 | Client | Constructed in | Guard |
 |---|---|---|
-| Anthropic API (`@anthropic-ai/sdk`) | `packages/llm/src/client.ts` | `model_call` |
-| Subscription CLIs (`claude`, `codex`, `grok`) | `packages/llm/src/cli.ts` | `cli_exec` |
+| Codex CLI, the only model backend ([inference.md](inference.md)) | `packages/llm/src/{client,codex}.ts` | `model_call`, `cli_exec` |
 | Google OAuth, Drive, Gmail, Calendar | `packages/google/src/*` | `account_change`, `external_read`, `outbound_email`, `calendar_write` |
 | Discovery HTTP (job boards, company pages) | `packages/discovery/src/http.ts` | `external_read` |
 | Playwright Chromium | `apps/worker/src/submission/browser.ts` | `browser_action` |

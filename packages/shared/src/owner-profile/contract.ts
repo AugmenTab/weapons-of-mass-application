@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { isPronounsLabel, isSelfIdentificationLabel } from '../self-identification';
 import { UsState } from '../ledger';
+
+export { UsState };
 import { DayDate, PartialDate, Period } from './dates';
 
 /**

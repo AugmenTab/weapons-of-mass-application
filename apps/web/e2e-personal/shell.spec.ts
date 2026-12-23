@@ -21,7 +21,7 @@ test('00-A: sign in from a fresh browser and reach a usable Record-mode home', a
   await expect(page.getByRole('heading', { name: 'Record mode', exact: true })).toBeVisible();
   await page.goto('/');
   await expect(page.getByText('America/Chicago')).toBeVisible();
-  await expect(page.getByRole('link', { name: /google|demo|profile|runs/i })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: /google|demo|survey|runs/i })).toHaveCount(0);
   done();
 });
 
