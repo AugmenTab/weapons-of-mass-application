@@ -1,5 +1,6 @@
-import { UsState, WorkloadLimit, PayBasis, PayPeriod } from '@wma/shared/owner-profile';
+import { WorkloadLimit, PayBasis, PayPeriod } from '@wma/shared/owner-profile';
 import {
+  payScope,
   StackDemand,
   Strength,
   TermName,
@@ -103,7 +104,7 @@ export const FACTS: Record<string, FactForm> = {
         key: 'residence.states',
         label: 'States',
         type: 'list',
-        help: 'Two-letter codes, for including, only and except.',
+        help: 'Two-letter codes, separated by commas.',
       },
     ],
   },
@@ -239,6 +240,8 @@ export const FACTS: Record<string, FactForm> = {
       period: 'year',
       top: 'target',
       location: null,
+      // The reader has to say so when a figure applies everywhere.
+      scope: { applies: 'unknown', states: [] },
     },
     fields: [
       text('min', 'From', true),
@@ -247,7 +250,18 @@ export const FACTS: Record<string, FactForm> = {
       pick('basis', 'Of', PayBasis.options),
       pick('period', 'Per', PayPeriod.options),
       pick('top', 'The top figure is', ['target', 'maximum']),
-      text('location', 'Only for this place', true),
+      pick(
+        'scope.applies',
+        'Where it applies',
+        ['unknown', 'general', 'included', 'excluded'],
+        'General: the text limits it to no place. Included or excluded: only in, or everywhere but, the states below.',
+      ),
+      {
+        key: 'scope.states',
+        label: 'States',
+        type: 'list',
+        help: 'Two-letter codes, separated by commas.',
+      },
     ],
   },
   deadline: {
@@ -283,21 +297,62 @@ export function setPath(
   };
 }
 
-/** The form's values as the contract wants them. */
-export function finish(v: Record<string, unknown>): Record<string, unknown> {
-  if (v.kind !== 'location') return v;
-  const { rule, states } = v.residence as { rule: string; states?: string[] };
-  const takes = ['including', 'only', 'except'].includes(rule);
-  const list = (states ?? [])
-    .map((s) => s.trim().toUpperCase())
-    .filter((s) => UsState.safeParse(s).success);
-  return { ...v, residence: takes ? { rule, states: list } : { rule } };
+const TAKES_STATES = ['including', 'only', 'except', 'included', 'excluded'];
+/** The list of states only matters for some rules. */
+export const shows = (f: Field, v: Record<string, unknown>): boolean => {
+  const at = /^(\w+)\.states$/.exec(f.key)?.[1];
+  if (!at) return true;
+  const o = v[at] as { rule?: string; applies?: string } | undefined;
+  return TAKES_STATES.includes(o?.rule ?? o?.applies ?? '');
+};
+
+/** What the form starts from for a recorded fact. An older pay fact shows how its place is read. */
+export function startOf(a: Annotation): { form: string; values: Record<string, unknown> } {
+  const { id, evidence, ...values } = a.kind === 'pay' ? { ...a, scope: payScope(a) } : a;
+  void id;
+  void evidence;
+  return { form: formOf(a), values };
 }
+
+const codes = (states?: string[]) =>
+  (states ?? []).map((s) => s.trim().toUpperCase()).filter((s) => s !== '');
+
+/** The form's values as the contract wants them. A wrong state code is left in, to be refused. */
+export function finish(v: Record<string, unknown>): Record<string, unknown> {
+  if (v.kind === 'location') {
+    const { rule, states } = v.residence as { rule: string; states?: string[] };
+    return {
+      ...v,
+      residence: TAKES_STATES.includes(rule) ? { rule, states: codes(states) } : { rule },
+    };
+  }
+  if (v.kind === 'pay') {
+    const { applies, states } = v.scope as { applies: string; states?: string[] };
+    const digits = (m: unknown) => (typeof m === 'string' ? m.replace(/[,\s]/g, '') || null : m);
+    return {
+      ...v,
+      min: digits(v.min),
+      max: digits(v.max),
+      currency: String(v.currency).trim().toUpperCase(),
+      location: null,
+      scope: TAKES_STATES.includes(applies) ? { applies, states: codes(states) } : { applies },
+    };
+  }
+  return v;
+}
+
+const APPLIES = {
+  general: 'everywhere',
+  unknown: 'place unclear',
+  included: 'only in',
+  excluded: 'everywhere but',
+};
 
 /** One line saying what was recorded. */
 export function describe(a: Annotation): string {
   const f = FACTS[formOf(a)]!;
   const parts = f.fields.flatMap((x) => {
+    if (x.key.startsWith('scope.')) return [];
     const v = getPath(a, x.key);
     if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) return [];
     return [
@@ -308,5 +363,12 @@ export function describe(a: Annotation): string {
           : String(v),
     ];
   });
+  if (a.kind === 'pay') {
+    const scope = payScope(a);
+    // Words saved by an older version are shown as they were written.
+    const written = !a.scope && scope.applies === 'unknown' ? ` (“${a.location}”)` : '';
+    const states = 'states' in scope ? ` ${scope.states.join(', ')}` : '';
+    parts.push(APPLIES[scope.applies] + states + written);
+  }
   return parts.length ? `${f.label}: ${parts.join(', ')}` : f.label;
 }

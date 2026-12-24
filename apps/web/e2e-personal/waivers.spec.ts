@@ -1,8 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { parsePosting, type Extraction } from '@wma/shared/evaluation';
 import { evidence, guardEgress, signIn } from './support';
 
-// Runs last: it approves synthetic profile items that the profile walk does not expect.
+// Runs after the profile walk: it approves synthetic profile items that the profile walk does not expect.
 const known = { state: 'stated', confidence: 'documented', sources: [] };
 const cert = (name: string) => ({
   ...known,
@@ -25,6 +24,15 @@ const PREFERENCES = [
     minimum: { amount: '150000', currency: 'USD' },
     basis: 'base',
     period: 'year',
+  },
+  {
+    ...known,
+    id: 'vuekit',
+    kind: 'stack',
+    technology: 'VueKit',
+    interest: 'unwanted',
+    veto_hand_coding: true,
+    veto_required_learning: false,
   },
 ];
 const TEXT = `Internal Tools Engineer
@@ -85,47 +93,53 @@ test('04-A: one of two licenses is waived, and pay outside the home state stays 
     text: TEXT,
   });
   await page.goto(`/leads/${lead.id}`);
-  await page.getByRole('button', { name: 'Suggest facts' }).click();
-  await expect(page.getByText(/^Pay: .*maximum, OH$/)).toBeVisible();
-  await expect(page.getByText(/^Pay: .*maximum, Outside Ohio$/)).toBeVisible();
-  await page.screenshot({ path: evidence('04-pay-location.png'), fullPage: true });
-
-  // The rules read one license from that line, so both are recorded by hand.
-  const view = await call<{ sources: { observations: { id: string }[] }[] }>(
-    'GET',
-    `/leads/${lead.id}`,
-  );
-  const suggested = parsePosting(TEXT);
-  const start = TEXT.indexOf('License X');
-  const at = { start, end: TEXT.indexOf('\n', start) };
-  const extraction: Extraction = {
-    ...suggested,
-    method: 'manual',
-    producer: null,
-    reviewed: true,
-    completeness: 'complete',
-    annotations: [
-      // The low figure at home would reject the lead, which is not what this walk is about.
-      ...suggested.annotations.filter(
-        (a) => a.kind !== 'requirement' && !(a.kind === 'pay' && a.location === 'OH'),
-      ),
-      ...['X', 'Y'].map(
-        (name) =>
-          ({
-            id: `need-${name}`,
-            kind: 'requirement',
-            strength: 'required',
-            needs: { test: 'credential', name, type: 'license' },
-            evidence: [at],
-          }) as const,
-      ),
-    ] as Extraction['annotations'],
-    ignored: [{ start: TEXT.indexOf('Ohio: max'), end: TEXT.indexOf('\nOutside') }],
-  };
-  await call('POST', `/leads/observations/${view.sources[0]!.observations[0]!.id}/extractions`, {
-    expected_revision: 0,
-    extraction,
+  // A prepared draft: both licenses stand in one line, and each figure says where it applies.
+  const pay = (max: string, applies: string) => ({
+    kind: 'pay',
+    min: null,
+    max,
+    currency: 'USD',
+    basis: 'base',
+    period: 'year',
+    top: 'maximum',
+    location: null,
+    scope: { applies, states: ['OH'] },
   });
+  const license = (name: string) => ({
+    kind: 'requirement',
+    strength: 'required',
+    needs: { test: 'credential', name, type: 'license' },
+  });
+  const facts = [
+    {
+      quote: 'Internal Tools Engineer',
+      fact: { kind: 'title', where: 'role', seniority: 'unstated' },
+    },
+    {
+      quote: 'Company: Juniper Example',
+      fact: { kind: 'party', role: 'employer', name: 'Juniper Example' },
+    },
+    {
+      quote: 'Fully remote in Ohio',
+      fact: { kind: 'location', mode: 'remote', residence: { rule: 'including', states: ['OH'] } },
+    },
+    { quote: 'License X', fact: license('X') },
+    { quote: 'license Y', fact: license('Y') },
+    { quote: 'Outside Ohio: max $200,000', fact: pay('200000', 'excluded') },
+  ];
+  await page.getByText('Import a draft', { exact: true }).click();
+  await page.getByLabel('Draft', { exact: true }).fill(JSON.stringify({ facts, alternatives: [] }));
+  await page.getByRole('button', { name: 'Check draft' }).click();
+  await page.getByRole('button', { name: 'Add 6 to the recorded facts' }).click();
+  await expect(page.getByText(/^Pay: .*maximum, everywhere but OH$/).first()).toBeVisible();
+  await page.screenshot({ path: evidence('04-pay-location.png'), fullPage: true });
+  // The low figure at home would reject the lead, which is not what this walk is about.
+  await page.getByRole('button', { name: 'Go through what is left' }).click();
+  await page.getByRole('button', { name: /^Set \d+ passages? aside/ }).click();
+  await page.getByLabel('How much of the listing is this?').selectOption('complete');
+  await page.getByLabel('I checked these facts against the text').check();
+  await page.getByRole('button', { name: 'Save facts' }).click();
+  await expect(page.getByText('Facts saved.')).toBeVisible();
   await page.reload();
   await page.getByRole('button', { name: 'Evaluate', exact: true }).click();
   const panel = page.getByRole('region', { name: 'Evaluation 1', exact: true });

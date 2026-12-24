@@ -1,5 +1,13 @@
 import type { Capture, Duty, Span } from '../screening/contract';
-import { unmappedLines, type Annotation, type Extraction, type Range } from './extraction';
+import {
+  looksCut,
+  uncoveredPassages,
+  unmappedLines,
+  type Annotation,
+  type Extraction,
+  type Range,
+} from './extraction';
+import type { EvaluationRuleset } from './result';
 
 export interface SuppliedText {
   source_id: string;
@@ -25,6 +33,19 @@ const SECTION: Partial<Record<Annotation['kind'], Capture['sections'][number]['n
 };
 
 /**
+ * What stands between a reading and a complete one. This is the only place where the text itself is
+ * looked at after a person has read it, and it can only hold a lead back.
+ */
+export function readingGaps(
+  text: string,
+  x: Extraction,
+  ruleset: EvaluationRuleset,
+): { unread: Range[]; cut: boolean } {
+  const unread = ruleset === 'evaluation/1' ? unmappedLines(text, x) : uncoveredPassages(text, x);
+  return { unread, cut: looksCut(text) };
+}
+
+/**
  * The 02R capture for one text and what was read in it. Declaring a text complete says the whole
  * of it was read: topics nobody annotated become omissions over the full range, and never facts.
  */
@@ -32,6 +53,7 @@ export function toCapture(
   t: SuppliedText,
   x: Extraction,
   sourceByUrl: ReadonlyMap<string, string> = new Map(),
+  ruleset: EvaluationRuleset = 'evaluation/2',
 ): Capture {
   const span = (r: Range): Span => ({ snapshot_id: t.snapshot_id, start: r.start, end: r.end });
   const cite = (a: Annotation) => a.evidence.map(span);
@@ -76,10 +98,10 @@ export function toCapture(
     evidence: cite(a),
   }));
 
-  // Unread lines, or no title, mean the text was not fully accounted for, whatever was declared.
+  // Unread passages, or no title, mean the text was not fully accounted for, whatever was declared.
   const titled = title('advertised') !== null || title('role') !== null;
   const completeness =
-    x.completeness === 'complete' && (!titled || unmappedLines(t.text, x).length > 0)
+    x.completeness === 'complete' && (!titled || readingGaps(t.text, x, ruleset).unread.length > 0)
       ? 'partial'
       : x.completeness;
   const whole = { snapshot_id: t.snapshot_id, start: 0, end: t.text.length };

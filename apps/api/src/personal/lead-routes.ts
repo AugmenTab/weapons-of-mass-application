@@ -2,7 +2,13 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { leads } from '@wma/db';
-import { LeadContext, PilotInput, projectPilot, SourceRole } from '@wma/shared/evaluation';
+import {
+  LeadContext,
+  MAX_DRAFT,
+  PilotInput,
+  projectPilot,
+  SourceRole,
+} from '@wma/shared/evaluation';
 import { EvaluationInputError } from '@wma/shared/evaluation/engine';
 import { DayDate } from '@wma/shared/owner-profile';
 import type { PersonalEnv } from './app';
@@ -83,9 +89,27 @@ export function leadRoutes(): Hono<PersonalEnv> {
     const body = Observation.parse(await jsonBody(c));
     return c.json(await leads.observe(handle, userId, id(c), body, deps(c)), 201);
   });
-  r.get('/observations/:id/suggestion', async (c) => {
+  /** WoMA no longer guesses facts from prose. Older open pages still ask, and get a plain answer. */
+  r.get('/observations/:id/suggestion', (c) =>
+    c.json(
+      {
+        code: 'suggestions_retired',
+        message: 'WoMA no longer suggests facts. Reload the page to record them yourself.',
+      },
+      410,
+    ),
+  );
+  /** Checks a pasted draft. Stores nothing and sends nothing anywhere. */
+  r.post('/observations/:id/draft', async (c) => {
     const { handle, userId } = who(c);
-    return c.json(await leads.suggest(handle, userId, id(c)));
+    const body = z
+      .strictObject({
+        expected_revision: Version,
+        sha256: z.string().regex(/^[0-9a-f]{64}$/),
+        draft: z.string().min(1).max(MAX_DRAFT),
+      })
+      .parse(await jsonBody(c));
+    return c.json(await leads.previewDraft(handle, userId, id(c), body));
   });
   r.post('/observations/:id/extractions', async (c) => {
     const { handle, userId } = who(c);

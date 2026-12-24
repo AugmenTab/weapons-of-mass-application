@@ -15,8 +15,8 @@ import type { Capture, ScreeningSource } from '../screening/contract';
 import { partyKey, SCREENING_SCHEMA } from '../screening/contract';
 import { screenVacancy, type SourceDecision } from '../screening/screen';
 import {
-  looksCut,
-  unmappedLines,
+  EMPTY_READING,
+  payScope,
   WorkflowFact,
   type Annotation,
   type Extraction,
@@ -25,7 +25,8 @@ import {
 } from './extraction';
 import { blocksRole } from './decide';
 import { missingApprovals, type SkippedCheck } from './input';
-import { ELSEWHERE, statesIn } from './parse';
+import { readingGaps, toCapture } from './capture';
+import { legacyPayArea, type PayArea } from './legacy-places';
 import { checkRequirements, type RequirementResult } from './requirements';
 import {
   EVALUATION_RULESET,
@@ -34,6 +35,7 @@ import {
   type Cite,
   type Effect,
   type EvaluationResult,
+  type EvaluationRuleset,
   type Finding,
   type SourceEvaluation,
 } from './result';
@@ -48,6 +50,8 @@ export interface EvaluateInput {
   sources: ScreeningSource[];
   /** What was read, by snapshot. A capture without one has only its 02R facts. */
   extractions: Readonly<Record<string, Extraction>>;
+  /** Snapshots with facts newer than the ones above that the owner has not checked. */
+  unchecked?: readonly string[];
   profile: {
     as_of: string;
     items: SectionItems;
@@ -118,6 +122,7 @@ class Reader {
     readonly input: EvaluateInput,
     readonly capture: Capture,
     readonly x: Extraction,
+    readonly ruleset: EvaluationRuleset,
   ) {
     this.prefs = input.profile.items.preferences.filter((p) => p.state === 'stated');
   }
@@ -161,11 +166,17 @@ function readEvidence(r: Reader) {
   if (x.completeness !== 'complete') {
     r.add('evidence', 'text_incomplete', 'investigate', [], { scope: 'source' });
   }
-  if (looksCut(r.capture.text)) {
-    r.add('evidence', 'text_looks_cut', 'investigate', [], { scope: 'source' });
-  }
-  if (unmappedLines(r.capture.text, x).length) {
+  const { unread, cut } = readingGaps(r.capture.text, x, r.ruleset);
+  if (cut) r.add('evidence', 'text_looks_cut', 'investigate', [], { scope: 'source' });
+  if (unread.length) {
     r.add('evidence', 'passages_not_read', 'investigate', [], { scope: 'source' });
+    if (r.ruleset !== 'evaluation/1') {
+      const { source_id, snapshot_id } = r.capture;
+      // Says which ones, up to a readable number.
+      r.findings.at(-1)!.evidence = unread
+        .slice(0, 20)
+        .map((u) => ({ source_id, snapshot_id, ...u }));
+    }
   }
   for (const a of r.all('deadline')) {
     if (a.on < r.input.profile.as_of) r.add('evidence', 'deadline_passed', 'investigate', [a]);
@@ -401,21 +412,14 @@ const cents = (s: string): bigint => {
   return BigInt(whole! + part.padEnd(4, '0'));
 };
 
-/** Where a pay figure applies, seen from the owner's home state. `unknown` when it is not plain. */
-function payArea(location: string | null, home: string | null) {
-  if (location === null) return 'general';
-  const words = location
-    .toLowerCase()
-    .replaceAll('.', '')
-    .replace(/[^a-z]+/g, ' ')
-    .trim();
-  if (ELSEWHERE.test(words)) return 'unknown';
-  if (/^((remote|us|usa|united states|nationwide|the|in|within|anywhere) ?)+$/.test(words)) {
-    return 'general';
-  }
-  const states = location.trim() === home ? [home] : statesIn(location);
-  if (home === null || !states.length) return 'unknown';
-  return states.includes(home) ? 'home' : 'elsewhere';
+/** Where a pay fact applies, seen from the owner's home state. Codes are compared, words never read. */
+function payArea(a: Of<'pay'>, home: string | null): PayArea {
+  const scope = payScope(a);
+  if (scope.applies === 'general') return 'general';
+  if (scope.applies === 'unknown' || home === null) return 'unknown';
+  const named = scope.states.some((s) => s === home);
+  if (scope.applies === 'included') return named ? 'home' : 'elsewhere';
+  return named ? 'elsewhere' : 'general';
 }
 
 function readPay(r: Reader, employer: string | null) {
@@ -449,9 +453,9 @@ function readPay(r: Reader, employer: string | null) {
     a,
     top: cents((a.max ?? a.min)!),
     capped: a.max !== null && a.top === 'maximum',
-    area: payArea(a.location, home),
+    area: r.ruleset === 'evaluation/1' ? legacyPayArea(a.location, home) : payArea(a, home),
   }));
-  const at = (area: ReturnType<typeof payArea>) => bands.filter((b) => b.area === area);
+  const at = (area: PayArea) => bands.filter((b) => b.area === area);
   // A figure for the home state goes before one for everywhere. Other states' figures never count.
   const forHome = at('home').length > 0;
   const own = forHome ? at('home') : at('general');
@@ -554,11 +558,17 @@ function evaluateSource(
   decision: SourceDecision | null,
   strategy: EvaluationResult['strategy'],
   missing: readonly ('location' | 'exclusions')[],
+  ruleset: EvaluationRuleset,
 ): SourceEvaluation {
   const captures = source.observations.filter((o): o is Capture => o.kind === 'capture');
   // The newest complete text stands. Later partial copies and failures never replace it.
-  const capture =
-    captures.find((c) => c.snapshot_id === decision?.last_complete?.snapshot_id) ?? captures.at(-1);
+  const complete = captures.find((c) => c.snapshot_id === decision?.last_complete?.snapshot_id);
+  // Failing that, the newest text with checked facts, so unread text cannot hide what they prove.
+  const checked =
+    ruleset === 'evaluation/1'
+      ? undefined
+      : captures.filter((c) => input.extractions[c.snapshot_id]).at(-1);
+  const capture = complete ?? checked ?? captures.at(-1);
   const x = capture && input.extractions[capture.snapshot_id];
   const base = {
     source_id: source.source_id,
@@ -591,8 +601,13 @@ function evaluateSource(
       evidence: [],
       profile_ids: [],
     });
+  const draft = capture !== undefined && input.unchecked?.includes(capture.snapshot_id);
   if (!capture) note('no_text', 'investigate');
-  else if (!x) note('requirements_not_read', 'investigate');
+  else if (!x) note(draft ? 'not_checked_by_owner' : 'requirements_not_read', 'investigate');
+  else if (draft) note('newer_facts_not_checked', 'investigate');
+  if (!complete && checked && checked !== captures.at(-1)) {
+    note('newer_text_not_read', 'investigate');
+  }
   // What is approved was applied. What is missing stays open, so nothing is cleared without it.
   if (missing.length && strategy !== 'unclear') {
     note('preferences_not_approved', 'owner_choice');
@@ -603,7 +618,7 @@ function evaluateSource(
 
   if (decision?.status === 'reject') {
     // Reasons already in hand are kept. Nothing further is looked up, asked or sent to a model.
-    const r = capture && x ? new Reader(input, capture, x) : null;
+    const r = capture && x ? new Reader(input, capture, x, ruleset) : null;
     if (r) {
       readRequirements(r);
       readDailyWork(r);
@@ -626,7 +641,7 @@ function evaluateSource(
       ...settle(early),
     };
   }
-  const r = new Reader(input, capture, x);
+  const r = new Reader(input, capture, x, ruleset);
   readEvidence(r);
   const requirements = readRequirements(r);
   const workflow = readDailyWork(r);
@@ -676,7 +691,22 @@ export function sameFigure(a: string, b: string): boolean {
 }
 
 /** Sources that contradict each other are shown for verification, not read as fraud. */
-function compareSources(input: EvaluateInput, done: SourceEvaluation[]) {
+function compareSources(
+  input: EvaluateInput,
+  done: SourceEvaluation[],
+  ruleset: EvaluationRuleset,
+) {
+  const samePlace = (p: Of<'pay'>, q: Of<'pay'>) => {
+    if (ruleset === 'evaluation/1') {
+      return (
+        p.location === null || q.location === null || nameKey(p.location) === nameKey(q.location)
+      );
+    }
+    const [a, b] = [payScope(p), payScope(q)];
+    if (a.applies === 'general' || b.applies === 'general') return true;
+    if (a.applies === 'unknown' || b.applies === 'unknown') return false;
+    return a.applies === b.applies && [...a.states].sort().join() === [...b.states].sort().join();
+  };
   const seen = done.flatMap((s) => {
     const x = s.snapshot_id ? input.extractions[s.snapshot_id] : undefined;
     return x ? [{ s, x }] : [];
@@ -690,9 +720,7 @@ function compareSources(input: EvaluateInput, done: SourceEvaluation[]) {
             p.basis === q.basis &&
             p.period === q.period &&
             p.currency === q.currency &&
-            (p.location === null ||
-              q.location === null ||
-              nameKey(p.location) === nameKey(q.location));
+            samePlace(p, q);
           const off = (m: string | null, n: string | null) =>
             m !== null && n !== null && !sameFigure(m, n);
           return comparable && (off(p.min, q.min) || off(p.max, q.max)) ? [[p, q] as const] : [];
@@ -781,7 +809,34 @@ const ASKABLE = [
   'not_stated',
 ];
 
-export function evaluateLead(input: EvaluateInput): EvaluationResult {
+/**
+ * Leaves out facts the owner has not checked, along with everything the early screen would have
+ * taken from them. A draft can neither clear a lead nor reject it, whoever or whatever wrote it.
+ */
+function checkedOnly(input: EvaluateInput): EvaluateInput {
+  const drafts = Object.entries(input.extractions).flatMap(([id, x]) => (x.reviewed ? [] : [id]));
+  if (!drafts.length) return input;
+  return {
+    ...input,
+    extractions: Object.fromEntries(
+      Object.entries(input.extractions).filter(([, x]) => x.reviewed),
+    ),
+    unchecked: [...(input.unchecked ?? []), ...drafts],
+    sources: input.sources.map((s) => ({
+      ...s,
+      observations: s.observations.map((o) =>
+        o.kind === 'capture' && drafts.includes(o.snapshot_id) ? toCapture(o, EMPTY_READING) : o,
+      ),
+    })),
+  };
+}
+
+/** `ruleset` is only given to compute a saved evaluation again. */
+export function evaluateLead(
+  supplied: EvaluateInput,
+  ruleset: EvaluationRuleset = EVALUATION_RULESET,
+): EvaluationResult {
+  const input = ruleset === 'evaluation/1' ? supplied : checkedOnly(supplied);
   const strategy = strategyOf(input.lead);
   const { items, revisions } = input.profile;
   const policy = screeningPolicy(items.preferences, revisions.preferences ?? 'none');
@@ -801,8 +856,10 @@ export function evaluateLead(input: EvaluateInput): EvaluationResult {
   }
   const sources = [...input.sources]
     .sort((a, b) => (a.source_id < b.source_id ? -1 : 1))
-    .map((s) => evaluateSource(input, s, decisions.get(s.source_id) ?? null, strategy, missing));
-  compareSources(input, sources);
+    .map((s) =>
+      evaluateSource(input, s, decisions.get(s.source_id) ?? null, strategy, missing, ruleset),
+    );
+  compareSources(input, sources, ruleset);
 
   let chosen = sources.reduce((a, b) => (ACTION_RANK[b.action] > ACTION_RANK[a.action] ? b : a));
   let { action, review } = chosen;
@@ -837,7 +894,7 @@ export function evaluateLead(input: EvaluateInput): EvaluationResult {
       : ASKABLE.map((code) => open.find((f) => f.code === code)).find((f) => f !== undefined);
   return {
     schema: EVALUATION_SCHEMA,
-    ruleset: EVALUATION_RULESET,
+    ruleset,
     strategy,
     action,
     review,

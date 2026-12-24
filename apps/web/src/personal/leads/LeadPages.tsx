@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import type { LeadContext, PilotOutcome, PilotScenario } from '@wma/shared/evaluation';
+import {
+  EMPTY_READING,
+  type Extraction,
+  type LeadContext,
+  type PilotOutcome,
+  type PilotScenario,
+} from '@wma/shared/evaluation';
 import { ApiError, errorMessage } from '../../api';
 import { Loading } from '../../components/Loading';
 import { Choice } from '../profile/ItemForm';
 import { words } from '../profile/fields';
-import { leadsApi, type Lead, type LeadSummary } from './api';
+import { leadsApi, type Lead, type LeadSummary, type Observation } from './api';
 import { EvaluationPanel } from './EvaluationPanel';
 import { OUTCOME } from './explain';
-import { EMPTY, FactEditor } from './FactEditor';
+import { FactEditor } from './FactEditor';
 
 const today = () => new Date().toLocaleDateString('en-CA');
 const ROLES = [
@@ -25,13 +31,14 @@ const Problem = ({ text }: { text: string | null }) =>
       {text}
     </p>
   ) : null;
-const explain = (e: unknown) => {
+const explainAll = (e: unknown): string[] => {
   const issues =
     e instanceof ApiError
       ? (e.details as { issues?: { message: string }[] } | undefined)?.issues
       : undefined;
-  return issues?.length ? [...new Set(issues.map((i) => i.message))].join(' ') : errorMessage(e);
+  return issues?.length ? [...new Set(issues.map((i) => i.message))] : [errorMessage(e)];
 };
+const explain = (e: unknown) => explainAll(e).join(' ');
 
 export function LeadListPage() {
   const [leads, setLeads] = useState<LeadSummary[] | null>(null);
@@ -249,6 +256,10 @@ export function LeadPage() {
       <h1>{lead.label}</h1>
       <Problem text={error} />
       {done && <p role="status">{done}</p>}
+      <p className="muted small">
+        WoMA does not read postings for you: reading by a model is switched off. Record what the
+        text says below, or import a draft, and evaluate. All of it works offline.
+      </p>
       <div className="row">
         <button
           type="button"
@@ -333,25 +344,27 @@ export function LeadPage() {
               {last?.outcome && ` The last one failed: ${words(last.outcome).toLowerCase()}.`}
             </p>
             {text && (
-              <FactEditor
-                key={`${text.id}-${text.extraction?.revision ?? 0}`}
-                text={text.text!}
-                initial={text.extraction?.body ?? EMPTY}
+              <Reading
+                key={text.id}
+                observation={text}
                 busy={busy}
-                onSuggest={async () => {
-                  try {
-                    return await leadsApi.suggestion(text.id);
-                  } catch (e) {
-                    setError(explain(e));
-                    return null;
+                onSave={async (revision, x, evaluate) => {
+                  let saved: number | null = null;
+                  // Two steps: facts that were saved stay saved when evaluating fails.
+                  await act(async () => {
+                    saved = (await leadsApi.saveFacts(text.id, revision, x)).revision;
+                    return x.reviewed
+                      ? 'Facts saved. Evaluate again to use them.'
+                      : 'Saved as a draft. It decides nothing until you check it.';
+                  });
+                  if (saved !== null && evaluate) {
+                    await act(async () => {
+                      await leadsApi.evaluate(lead.id, today());
+                      return 'Facts saved and evaluated.';
+                    });
                   }
+                  return saved;
                 }}
-                onSave={(x) =>
-                  void act(async () => {
-                    await leadsApi.saveFacts(text.id, text.extraction?.revision ?? 0, x);
-                    return 'Facts saved. Evaluate again to use them.';
-                  })
-                }
               />
             )}
             <details>
@@ -437,6 +450,65 @@ export function LeadPage() {
         </button>
       </form>
     </div>
+  );
+}
+
+/**
+ * One text and its facts. Keeps unsaved work until it is saved or given up on purpose, even when
+ * the rest of the page is loaded again or the facts were changed in another window.
+ */
+function Reading({
+  observation: o,
+  busy,
+  onSave,
+}: {
+  observation: Observation;
+  busy: boolean;
+  onSave: (revision: number, x: Extraction, evaluate: boolean) => Promise<number | null>;
+}) {
+  const revision = o.extraction?.revision ?? 0;
+  const [base, setBase] = useState({ revision, body: o.extraction?.body ?? EMPTY_READING });
+  const [saving, setSaving] = useState(false);
+  /** The revision our own last save made. Any other new one comes from somewhere else. */
+  const [mine, setMine] = useState<number | null>(null);
+  const take = () => setBase({ revision, body: o.extraction?.body ?? EMPTY_READING });
+  const moved = revision !== base.revision && !saving;
+  if (moved && mine === revision) take();
+  return (
+    <>
+      {moved && mine !== revision && (
+        <div className="banner" role="alert">
+          These facts were changed somewhere else. What you see here is your unsaved version.{' '}
+          <button type="button" onClick={take}>
+            Drop mine and load the saved facts
+          </button>
+        </div>
+      )}
+      <FactEditor
+        key={base.revision}
+        text={o.text!}
+        initial={base.body}
+        busy={busy}
+        onSave={(x, evaluate) => {
+          setSaving(true);
+          void onSave(base.revision, x, evaluate).then((made) => {
+            if (made !== null) setMine(made);
+            setSaving(false);
+          });
+        }}
+        onCheckDraft={async (draft) => {
+          try {
+            return await leadsApi.checkDraft(o.id, {
+              expected_revision: base.revision,
+              sha256: o.sha256!,
+              draft,
+            });
+          } catch (e) {
+            return { problems: explainAll(e) };
+          }
+        }}
+      />
+    </>
   );
 }
 

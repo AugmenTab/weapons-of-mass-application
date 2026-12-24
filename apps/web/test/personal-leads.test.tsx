@@ -1,16 +1,19 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   Annotation,
+  EMPTY_READING,
   Extraction,
-  parsePosting,
+  parseDraft,
+  resolveDraft,
   type EvaluationResult,
 } from '@wma/shared/evaluation';
 import { App } from '../src/App';
-import { FACTS, finish, setPath } from '../src/personal/leads/facts';
+import { describe as say, FACTS, finish, setPath, startOf } from '../src/personal/leads/facts';
+import { shownText, trimmed } from '../src/personal/leads/PostingText';
 import { server } from './server';
 
 const ID = '11111111-1111-4111-8111-111111111111';
@@ -88,6 +91,7 @@ beforeEach(() => {
             kind: 'capture',
             observed_at: '2026-12-21T00:00:00Z',
             text: TEXT,
+            sha256: 'a'.repeat(64),
             outcome: null,
             extraction: null,
           },
@@ -108,10 +112,39 @@ beforeEach(() => {
       }),
     ),
     http.get(`${L}/${ID}`, () => HttpResponse.json(lead)),
-    http.get(`${L}/observations/obs-1/suggestion`, () => HttpResponse.json(parsePosting(TEXT))),
+    http.post(`${L}/observations/obs-1/draft`, async ({ request }) => {
+      await record(request);
+      const p = parseDraft(sent.at(-1)!.body.draft);
+      const d = p.ok
+        ? resolveDraft(observation().text, p.draft, {
+            method: 'manual',
+            producer: 'owner-draft/1',
+            prefix: 'd0123456789-',
+          })
+        : p;
+      return d.ok
+        ? HttpResponse.json({ extraction: d.extraction, revision: 0 })
+        : HttpResponse.json({ code: 'invalid', message: 'no', issues: d.issues }, { status: 422 });
+    }),
     http.post(`${L}/observations/obs-1/extractions`, async ({ request }) => {
       await record(request);
-      return HttpResponse.json({ revision: 1 }, { status: 201 });
+      const { expected_revision, extraction } = sent.at(-1)!.body;
+      const o = observation();
+      if (expected_revision !== (o.extraction?.revision ?? 0)) {
+        return HttpResponse.json(
+          { code: 'stale_revision', message: 'These facts changed.' },
+          { status: 409 },
+        );
+      }
+      o.extraction = { revision: expected_revision + 1, body: extraction };
+      return HttpResponse.json({ revision: expected_revision + 1 }, { status: 201 });
+    }),
+    http.post(`${L}/${ID}/evaluate`, async ({ request }) => {
+      await record(request);
+      return HttpResponse.json(
+        { code: 'internal', message: 'Evaluating failed.' },
+        { status: 500 },
+      );
     }),
     http.post(`${L}/evaluations/ev-1/decisions`, async ({ request }) => {
       await record(request);
@@ -126,6 +159,17 @@ beforeEach(() => {
     }),
   );
 });
+/* eslint-disable-next-line @typescript-eslint/no-explicit-any */
+const observation = () => (lead as any).sources[0].observations[0];
+/** Selects words in the posting the way a mouse or Shift with the arrow keys does. */
+const select = async (words: string, from = 0) => {
+  const box = (await screen.findByLabelText('Posting text')) as HTMLTextAreaElement;
+  const start = box.value.indexOf(words, from);
+  expect(start).toBeGreaterThanOrEqual(0);
+  box.setSelectionRange(start, start + words.length);
+  fireEvent.select(box);
+};
+const facts = () => within(screen.getByRole('region', { name: 'Recorded facts' }));
 const open = (path: string) =>
   render(
     <MemoryRouter initialEntries={[path]}>
@@ -151,9 +195,11 @@ describe('lead screens', () => {
       kinds.add(String(form.blank.kind));
       for (const f of form.fields.filter((q) => q.type === 'choice')) {
         for (const o of f.options!) {
-          if (f.key === 'residence.rule') continue;
+          // These two need a state beside the rule.
+          const states = /^(residence|scope)\./.exec(f.key)?.[1];
+          const chosen = setPath(v, f.key, o);
           const one = Annotation.safeParse({
-            ...finish(setPath(v, f.key, o)),
+            ...finish(states ? setPath(chosen, `${states}.states`, ['oh ']) : chosen),
             id: 'a',
             evidence: [{ start: 0, end: 1 }],
           });
@@ -177,8 +223,10 @@ describe('lead screens', () => {
     await user.selectOptions(within(form).getByLabelText('Fact'), 'technology');
     await user.type(within(form).getByLabelText('Technology'), 'VueKit');
     await user.click(within(form).getByRole('button', { name: 'Keep fact' }));
-    await user.click(screen.getByRole('button', { name: /Nothing relevant in the 2 other lines/ }));
+    await user.click(screen.getByRole('button', { name: 'Go through what is left' }));
+    await user.click(screen.getByRole('button', { name: 'Set 2 passages aside as not relevant' }));
     expect(screen.queryByText('Not read')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Every passage is read' })).toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText('How much of the listing is this?'), 'complete');
     await user.click(screen.getByLabelText('I checked these facts against the text'));
     await user.click(screen.getByRole('button', { name: 'Save facts' }));
@@ -194,16 +242,168 @@ describe('lead screens', () => {
     expect(TEXT.slice(at.start, at.end)).toBe('We use VueKit.');
   });
 
-  it('a suggestion arrives unchecked, and any change takes the check mark away', async () => {
+  it('records two facts from one line by selection, and undoes one step at a time', async () => {
+    const user = userEvent.setup();
+    observation().text = 'Rust 🦀 needed.\r\nUse VueKit by hand. Use VueKit by hand.\r\nBye.';
+    open(`/leads/${ID}`);
+    await select('VueKit', 30);
+    const box = screen.getByLabelText('Posting text') as HTMLTextAreaElement;
+    const second = box.value.lastIndexOf('VueKit');
+    box.setSelectionRange(second - 1, second + 7);
+    fireEvent.select(box);
+    expect(screen.getByText('Selected: “VueKit”')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Record a fact' }));
+    const form = within(screen.getByRole('form', { name: 'Fact in the selected words' }));
+    await user.selectOptions(form.getByLabelText('Fact'), 'technology');
+    // The name comes from the selected words, not from a guess about the posting.
+    expect(form.getByLabelText('Technology')).toHaveValue('VueKit');
+    await user.click(form.getByRole('button', { name: 'Keep fact' }));
+    await select('Use VueKit by hand.');
+    await user.click(screen.getByRole('button', { name: 'Record a fact' }));
+    const next = within(screen.getByRole('form', { name: 'Fact in the selected words' }));
+    await user.click(next.getByRole('button', { name: 'Keep fact' }));
+    await select('Bye.');
+    await user.click(screen.getByRole('button', { name: 'Nothing relevant here' }));
+    expect(facts().getAllByRole('listitem')).toHaveLength(2);
+
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(facts().getAllByRole('listitem')).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Save facts' }));
+    await screen.findByText(/Saved as a draft/);
+    const { extraction } = sent[0]!.body;
+    const at = extraction.annotations[0].evidence[0];
+    const text: string = observation().text;
+    expect([text.slice(at.start, at.end), at.start]).toEqual([
+      'VueKit',
+      text.lastIndexOf('VueKit'),
+    ]);
+    expect(extraction.ignored).toEqual([]);
+  });
+
+  it('maps what is shown to the stored text for every line ending and character', () => {
+    const stored = 'a\r\n\r\nb🦀\rc\n[removed]\r\nd';
+    const { shown, toStored, toShown } = shownText(stored);
+    for (let i = 0; i <= shown.length; i++) {
+      expect(toShown(toStored(i))).toBe(i);
+      const stands = stored[toStored(i)];
+      if (i < shown.length) expect(stands === '\r' ? '\n' : stands).toBe(shown[i]);
+    }
+    expect(trimmed('  a b ', { start: 0, end: 6 })).toEqual({ start: 2, end: 5 });
+    expect(trimmed('a   b', { start: 1, end: 4 })).toBeNull();
+  });
+
+  it('a draft is looked at claim by claim, and a failed one changes nothing', async () => {
     const user = userEvent.setup();
     open(`/leads/${ID}`);
-    await user.click(await screen.findByRole('button', { name: 'Suggest facts' }));
-    const checked = screen.getByLabelText('I checked these facts against the text');
-    expect(await screen.findByText(/^Title: /)).toBeInTheDocument();
+    await select('We use VueKit.');
+    await user.click(screen.getByRole('button', { name: 'Record a fact' }));
+    const form = within(screen.getByRole('form', { name: 'Fact in the selected words' }));
+    await user.selectOptions(form.getByLabelText('Fact'), 'technology');
+    await user.clear(form.getByLabelText('Technology'));
+    await user.type(form.getByLabelText('Technology'), 'VueKit');
+    await user.click(form.getByRole('button', { name: 'Keep fact' }));
+
+    const paste = async (draft: unknown) => {
+      fireEvent.change(screen.getByLabelText('Draft'), {
+        target: { value: JSON.stringify(draft) },
+      });
+      await user.click(screen.getByRole('button', { name: 'Check draft' }));
+    };
+    const title = { kind: 'title', where: 'role', seniority: 'unstated' };
+    await paste({ facts: [{ quote: 'Not in there', fact: title }], alternatives: [] });
+    expect(await screen.findByText(/Nothing was imported/)).toBeInTheDocument();
+    expect(facts().getAllByRole('listitem')).toHaveLength(1);
+
+    const hand = {
+      kind: 'technology',
+      name: 'VueKit',
+      demand: 'hand_coding',
+      strength: 'required',
+    };
+    await paste({
+      facts: [
+        { quote: 'Tools Engineer', fact: title },
+        { quote: 'We use VueKit.', fact: hand },
+      ],
+      alternatives: [],
+    });
+    const claims = within(await screen.findByRole('region', { name: 'Claims in the draft' }));
+    expect(claims.getByText('We use VueKit.', { selector: 'mark' })).toBeInTheDocument();
+    expect(claims.getByText(/“We make paper.”/)).toBeInTheDocument();
+    expect(sent.at(-1)!.body).toMatchObject({ expected_revision: 0, sha256: 'a'.repeat(64) });
+    // The recorded fact and the draft disagree: the owner's stays, and nothing is chosen for them.
+    expect(claims.getByText(/^You recorded:/)).toBeInTheDocument();
+    await user.click(claims.getByRole('button', { name: 'Add 1 to the recorded facts' }));
+    expect(facts().getAllByRole('listitem')).toHaveLength(2);
+    expect(facts().getByText('From a draft')).toBeInTheDocument();
+    expect(screen.getByLabelText('I checked these facts against the text')).not.toBeChecked();
+  });
+
+  it('any change takes the check mark away', async () => {
+    const user = userEvent.setup();
+    observation().extraction = {
+      revision: 1,
+      body: {
+        ...EMPTY_READING,
+        reviewed: true,
+        annotations: [
+          {
+            id: 'a',
+            kind: 'title',
+            where: 'role',
+            seniority: 'unstated',
+            evidence: [{ start: 0, end: 14 }],
+          },
+        ],
+      },
+    };
+    open(`/leads/${ID}`);
+    const checked = await screen.findByLabelText('I checked these facts against the text');
+    expect(checked).toBeChecked();
+    await user.click(facts().getByRole('button', { name: 'Remove' }));
     expect(checked).not.toBeChecked();
-    await user.click(checked);
-    await user.click(screen.getAllByRole('button', { name: 'Remove' })[0]!);
-    expect(checked).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Save and evaluate' })).toBeDisabled();
+  });
+
+  it('keeps unsaved work when a save is refused, and saved facts when evaluating fails', async () => {
+    const user = userEvent.setup();
+    open(`/leads/${ID}`);
+    await select('We make paper.');
+    await user.click(screen.getByRole('button', { name: 'Nothing relevant here' }));
+    // Another window saved first.
+    observation().extraction = { revision: 1, body: EMPTY_READING };
+    await user.click(screen.getByRole('button', { name: 'Save facts' }));
+    expect(await screen.findByText('These facts changed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled();
+    expect(observation().extraction.body.ignored).toEqual([]);
+
+    observation().extraction = null;
+    await user.click(screen.getByLabelText('I checked these facts against the text'));
+    await user.click(screen.getByRole('button', { name: 'Save and evaluate' }));
+    expect(await screen.findByText('Evaluating failed.')).toBeInTheDocument();
+    expect(observation().extraction.body.ignored).toHaveLength(1);
+    // The next save builds on the one that worked.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled());
+    await user.click(screen.getByRole('button', { name: 'Save facts' }));
+    await waitFor(() => expect(sent.at(-1)!.body.expected_revision).toBe(1));
+    expect(await screen.findByText(/Facts saved\. Evaluate again/)).toBeInTheDocument();
+  });
+
+  it('shows how an older pay fact is read, and keeps its words', () => {
+    const pay = (location: string | null) =>
+      Annotation.parse({
+        ...FACTS.pay!.blank,
+        scope: undefined,
+        max: '100000',
+        location,
+        id: 'p',
+        evidence: [{ start: 0, end: 1 }],
+      });
+    expect(startOf(pay('OH')).values.scope).toEqual({ applies: 'included', states: ['OH'] });
+    expect(say(pay('OH'))).toMatch(/only in OH$/);
+    expect(say(pay(null))).toMatch(/everywhere$/);
+    expect(say(pay('Outside Ohio'))).toMatch(/place unclear \(“Outside Ohio”\)$/);
   });
 
   it('explains a result with its words, and waives only an open choice', async () => {

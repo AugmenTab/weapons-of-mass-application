@@ -2,12 +2,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { EvaluationResult, Extraction } from '@wma/shared/evaluation';
 import { ledger, leads, ownerProfile } from '../src';
+import { canonicalJson, sha256Hex } from '../src/ledger/util';
 import { setupEnv, type TestEnv } from './helpers';
 import { key, LEAD, LINES, posting } from './lead-fixture';
 import { approveAll } from './profile-fixture';
 import { seedOracle } from './report-fixture';
-import { fact } from '../../shared/test/evaluation/post';
+import { fact, type Line } from '../../shared/test/evaluation/post';
 
 let env: TestEnv;
 let root: string;
@@ -53,6 +55,7 @@ async function lead(o: Owner, lines = LINES, url: string | null = null, read = t
     });
   return { id, source: l.sources[0]!.id, obs: obs.id, ...p };
 }
+const codes = (e: { result: EvaluationResult }) => e.result.sources[0]!.findings.map((f) => f.code);
 const judge = (o: Owner, id: string) => leads.evaluate(o.handle, o.userId, id, DAY, deps);
 
 describe('supplied evidence', () => {
@@ -143,7 +146,225 @@ describe('supplied evidence', () => {
       code: 'stale_revision',
     });
     expect(await save(0, l.extraction)).toMatchObject({ revision: 1 });
-    expect((await leads.suggest(o.handle, o.userId, l.obs)).reviewed).toBe(false);
+  });
+});
+
+describe('a pasted draft', () => {
+  const draftOf = (o: Owner, l: { obs: string; text: string }, over: object = {}) =>
+    leads.previewDraft(o.handle, o.userId, l.obs, {
+      expected_revision: 0,
+      sha256: sha256Hex(l.text),
+      draft: JSON.stringify(DRAFT),
+      ...over,
+    });
+  const DRAFT = {
+    facts: [
+      { quote: 'Company: Juniper Example', fact: { kind: 'party', role: 'employer', name: 'X' } },
+    ],
+    alternatives: [],
+  };
+  const revisions = async (o: Owner) =>
+    (
+      await env.owner.query('select count(*)::int n from lead_extractions where tenant_id = $1', [
+        o.id,
+      ])
+    ).rows[0].n as number;
+
+  it('is checked against the stored text, comes back unchecked and stores nothing', async () => {
+    const o = await owner(false);
+    const l = await lead(o, LINES, null, false);
+    const { extraction, revision } = await draftOf(o, l);
+    expect(revision).toBe(0);
+    expect(extraction).toMatchObject({
+      method: 'manual',
+      producer: 'owner-draft/1',
+      reviewed: false,
+      completeness: 'partial',
+      ignored: [],
+    });
+    const at = extraction.annotations[0]!.evidence[0]!;
+    expect(l.text.slice(at.start, at.end)).toBe('Company: Juniper Example');
+    expect(await revisions(o)).toBe(0);
+    const same = { ...DRAFT, observation_id: l.obs, sha256: sha256Hex(l.text), revision: 0 };
+    expect((await draftOf(o, l, { draft: JSON.stringify(same) })).extraction).toEqual(extraction);
+  });
+
+  it('is refused for another text, version, source or owner, before it is read', async () => {
+    const [o, other] = [await owner(false), await owner(false)];
+    const l = await lead(o, LINES, null, false);
+    const m = await lead(o, [...LINES, 'More.'], null, false);
+    await expect(draftOf(o, l, { sha256: sha256Hex(m.text) })).rejects.toMatchObject({
+      code: 'stale_revision',
+    });
+    await expect(draftOf(o, l, { expected_revision: 1 })).rejects.toMatchObject({
+      code: 'stale_revision',
+    });
+    for (const claim of [
+      { observation_id: m.obs },
+      { sha256: sha256Hex(m.text) },
+      { revision: 3 },
+    ]) {
+      const draft = JSON.stringify({ ...DRAFT, ...claim });
+      await expect(draftOf(o, l, { draft })).rejects.toMatchObject({
+        issues: [{ code: 'other_source' }],
+      });
+    }
+    await expect(draftOf(other, l, { draft: 'not json' })).rejects.toThrow('not found');
+    await expect(draftOf(o, l, { draft: 'not json' })).rejects.toMatchObject({
+      issues: [{ code: 'not_json' }],
+    });
+    expect(await revisions(o)).toBe(0);
+  });
+
+  it('two saves from one version cannot both land', async () => {
+    const o = await owner(false);
+    const l = await lead(o, LINES, null, false);
+    const { extraction } = await draftOf(o, l);
+    const save = (x: Extraction) =>
+      leads.saveExtraction(o.handle, o.userId, l.obs, { expected_revision: 0, extraction: x });
+    const done = await Promise.allSettled([save(extraction), save(l.extraction)]);
+    expect(done.map((d) => d.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(await revisions(o)).toBe(1);
+  });
+
+  it('the server says where facts came from, not the request', async () => {
+    const o = await owner(false);
+    const l = await lead(o, LINES, null, false);
+    const kept = async (x: Extraction, expected_revision: number) => {
+      await leads.saveExtraction(o.handle, o.userId, l.obs, { expected_revision, extraction: x });
+      const v = await leads.getLead(o.handle, o.userId, l.id, deps);
+      const { method, producer } = v.sources[0]!.observations[0]!.extraction!.body;
+      return [method, producer];
+    };
+    const claims = { method: 'model', producer: 'someone-else/9' } as const;
+    expect(await kept({ ...l.extraction, ...claims }, 0)).toEqual(['manual', null]);
+    const { extraction } = await draftOf(o, l, { expected_revision: 1 });
+    expect(await kept(extraction, 1)).toEqual(['manual', 'owner-draft/1']);
+    // Ticking the box does not turn a draft into the owner's own reading.
+    expect(await kept({ ...extraction, reviewed: true, producer: null }, 2)).toEqual([
+      'manual',
+      'owner-draft/1',
+    ]);
+  });
+});
+
+describe('what the owner checked stands', () => {
+  const VETO: Line[] = [
+    ...LINES,
+    ['Three years of Kubernetes.', fact.need(fact.years('Kubernetes', 36), 'required', 'veto')],
+  ];
+  const only = (x: Extraction): Extraction => ({
+    ...x,
+    completeness: 'partial',
+    ignored: [],
+    annotations: x.annotations.filter((a) => a.id === 'veto'),
+  });
+
+  it('one checked exclusion rejects with the rest unread, and survives later drafts and texts', async () => {
+    const o = await owner();
+    const l = await lead(o, VETO, null, false);
+    const save = (expected_revision: number, extraction: Extraction) =>
+      leads.saveExtraction(o.handle, o.userId, l.obs, { expected_revision, extraction });
+    // Not checked: it decides nothing.
+    await save(0, { ...only(l.extraction), reviewed: false });
+    const draft = await judge(o, l.id);
+    expect(draft.result.action).toBe('review');
+    expect(codes(draft)).toContain('not_checked_by_owner');
+    await save(1, only(l.extraction));
+    const veto = await judge(o, l.id);
+    expect(veto.result.action).toBe('reject');
+    expect(codes(veto)).toEqual(expect.arrayContaining(['experience_absent', 'passages_not_read']));
+
+    // A newer draft without it.
+    await save(2, { ...l.extraction, reviewed: false, annotations: [] });
+    const later = await judge(o, l.id);
+    expect([later.result.action, codes(later).includes('newer_facts_not_checked')]).toEqual([
+      'reject',
+      true,
+    ]);
+    // A newer text nobody has read, and a failed look.
+    for (const more of [{ text: 'Another copy.' }, { outcome: 'error' as const }]) {
+      await leads.observe(
+        o.handle,
+        o.userId,
+        l.source,
+        { request_key: key(), method: 'manual', ...more },
+        deps,
+      );
+      const next = await judge(o, l.id);
+      expect(next.result.action).toBe('reject');
+      expect((await leads.reproduce(o.handle, o.userId, next.id)).matches).toBe(true);
+    }
+    for (const e of [draft, veto, later]) {
+      expect((await leads.reproduce(o.handle, o.userId, e.id)).matches).toBe(true);
+    }
+    // Checking a reading without it is what takes it back.
+    await save(3, { ...only(l.extraction), annotations: l.extraction.annotations.slice(0, 1) });
+    expect((await judge(o, l.id)).result.action).toBe('review');
+  });
+
+  it('a newer draft holds an eligible lead until it is checked', async () => {
+    const o = await owner();
+    const l = await lead(o);
+    expect((await judge(o, l.id)).result.action).toBe('continue');
+    await leads.saveExtraction(o.handle, o.userId, l.obs, {
+      expected_revision: 1,
+      extraction: { ...l.extraction, reviewed: false, annotations: [] },
+    });
+    expect((await judge(o, l.id)).result).toMatchObject({
+      action: 'review',
+      review: 'investigate',
+    });
+  });
+
+  it('readings and evaluations saved by the old rules open and compute again', async () => {
+    const o = await owner();
+    const l = await lead(o);
+    const made = await judge(o, l.id);
+    // As a row from before Phase 04R: read by the removed parser, unchecked, judged by rules 1.
+    const old: Extraction = {
+      ...l.extraction,
+      method: 'parser',
+      producer: 'plain-rules/1',
+      reviewed: false,
+      completeness: 'partial',
+      ignored: [],
+    };
+    const x = await env.owner.query(
+      `insert into lead_extractions (tenant_id, user_id, observation_id, revision, body, sha256)
+       values ($1, $2, $3, 2, $4, $5) returning id`,
+      [o.id, o.userId, l.obs, old, sha256Hex(canonicalJson(old))],
+    );
+    const pinned = await env.owner.query(
+      'select input, manifest_id from lead_evaluations where id = $1',
+      [made.id],
+    );
+    const { input, manifest_id } = pinned.rows[0];
+    const before = { ...input, extractions: { [l.obs]: x.rows[0].id } };
+    const insert = async (number: number, result: unknown) => {
+      const { rows } = await env.owner.query(
+        `insert into lead_evaluations
+           (tenant_id, user_id, lead_id, number, manifest_id, ruleset, input, input_sha256, result, result_sha256)
+         values ($1, $2, $3, $4, $5, 'evaluation/1', $6, $7, $8, $9) returning id`,
+        [
+          ...[o.id, o.userId, l.id, number, manifest_id, before],
+          ...[String(number).repeat(64), result, sha256Hex(canonicalJson(result))],
+        ],
+      );
+      return rows[0].id as string;
+    };
+    const altered = await insert(2, { ...made.result, action: 'reject' });
+    const first = await leads.reproduce(o.handle, o.userId, altered);
+    expect([first.result.ruleset, first.matches]).toEqual(['evaluation/1', false]);
+    const kept = await insert(3, first.result);
+    expect((await leads.reproduce(o.handle, o.userId, kept)).matches).toBe(true);
+    // The stored result is shown as it was, whatever computing it again says.
+    const shown = await leads.getEvaluation(o.handle, o.userId, altered, deps);
+    expect(shown.result.action).toBe('reject');
+    const v = await leads.getLead(o.handle, o.userId, l.id, deps);
+    expect(v.sources[0]!.observations[0]!.extraction!.body.producer).toBe('plain-rules/1');
+    const now = await judge(o, l.id);
+    expect([now.result.ruleset, now.result.action]).toEqual(['evaluation/2', 'review']);
   });
 });
 

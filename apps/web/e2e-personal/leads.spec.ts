@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { evidence, guardEgress, signIn } from './support';
+import { evidence, guardEgress, selectWords, signIn } from './support';
 
 const TEXT = `Internal Tools Engineer
 Company: Juniper Example
@@ -29,14 +29,24 @@ test('04-A: paste a synthetic posting, read it, evaluate, decide, and compute it
   const first = page.getByRole('region', { name: 'Evaluation 1', exact: true });
   await expect(first.getByRole('heading', { level: 3 })).toHaveText('Review: look something up');
 
-  await page.getByRole('button', { name: 'Suggest facts' }).click();
-  await expect(page.getByText('Location rule: remote, including, OH')).toBeVisible();
+  await expect(page.getByText(/reading by a model is switched off/)).toBeVisible();
+  await selectWords(page, 'Fully remote in Ohio');
+  await page.getByRole('button', { name: 'Record a fact' }).click();
+  const place = page.getByRole('form', { name: 'Fact in the selected words' });
+  await place.getByLabel('Fact').selectOption('location');
+  await place.getByLabel('Work mode').selectOption('remote');
+  await place.getByLabel('Who may live where').selectOption('including');
+  await place.getByLabel('States').fill('oh');
+  await place.getByRole('button', { name: 'Keep fact' }).click();
+  await expect(page.getByText('Location rule: remote, including, OH').first()).toBeVisible();
+  await page.getByText('Work line by line').click();
   await page.getByRole('button', { name: 'Add fact to line 4' }).click();
   const form = page.getByRole('form', { name: 'Fact on line 4' });
   await form.getByLabel('Fact').selectOption('technology');
   await form.getByLabel('Technology').fill('VueKit');
   await form.getByRole('button', { name: 'Keep fact' }).click();
-  await page.getByRole('button', { name: /Nothing relevant in the/ }).click();
+  await page.getByRole('button', { name: 'Go through what is left' }).click();
+  await page.getByRole('button', { name: /^Set \d+ passages aside/ }).click();
   await page.getByLabel('How much of the listing is this?').selectOption('complete');
   await page.getByLabel('I checked these facts against the text').check();
   await page.screenshot({ path: evidence('04-facts.png'), fullPage: true });

@@ -26,8 +26,9 @@ it('walks from pasted text to an explained, reproducible answer without any netw
   const lead = `${L}/${made.body.id}`;
   const obs = (await me.call('GET', lead)).body.sources[0].observations[0];
   expect(obs.text).toBe(text);
+  // Reading prose is gone. A page from before says so instead of failing oddly.
   const guess = await me.call('GET', `${L}/observations/${obs.id}/suggestion`);
-  expect(guess.body).toMatchObject({ method: 'parser', reviewed: false });
+  expect([guess.status, guess.body.code]).toEqual([410, 'suggestions_retired']);
 
   const early = await me.call('POST', `${lead}/evaluate`, { as_of: '2026-12-21' });
   expect(early.body.effective).toMatchObject({ action: 'review' });
@@ -52,6 +53,62 @@ it('walks from pasted text to an explained, reproducible answer without any netw
   expect((await me.call('GET', L)).body.leads[0].latest.effective.action).toBe('skipped');
   expect(net).not.toHaveBeenCalled();
   expect((await me.owner.query('select count(*)::int n from ledger_activities')).rows[0].n).toBe(0);
+  net.mockRestore();
+});
+
+it('checks a pasted draft for its owner only, and changes nothing by looking at it', async () => {
+  const net = vi.spyOn(globalThis, 'fetch');
+  const { text } = posting();
+  const context = { label: 'Draft job', context: LEAD, source: { role: 'unknown' }, text };
+  const made = await me.call('POST', L, { request_key: key(), ...context });
+  const obs = (await me.call('GET', `${L}/${made.body.id}`)).body.sources[0].observations[0];
+  const path = `${L}/observations/${obs.id}/draft`;
+  const fact = { kind: 'party', role: 'employer', name: 'Juniper Example' };
+  const draft = (over: object = {}) =>
+    JSON.stringify({
+      facts: [{ quote: 'Company: Juniper Example', fact }],
+      alternatives: [],
+      ...over,
+    });
+  const body = { expected_revision: 0, sha256: obs.sha256, draft: draft() };
+  const counts = async () =>
+    (
+      await me.owner.query(
+        `select (select count(*)::int from lead_extractions) x, (select count(*)::int from lead_evaluations) e,
+                (select count(*)::int from ledger_activities) a, (select count(*)::int from inference_operations) i`,
+      )
+    ).rows[0];
+  const before = await counts();
+
+  const ok = await me.call('POST', path, body);
+  expect([ok.status, ok.body.extraction.producer, ok.body.extraction.reviewed]).toEqual([
+    200,
+    'owner-draft/1',
+    false,
+  ]);
+  const invented = await me.call('POST', path, {
+    ...body,
+    draft: draft({ facts: [{ quote: 'SENTINEL words', fact }] }),
+  });
+  expect(invented.status).toBe(422);
+  expect(invented.body.issues[0]).toMatchObject({
+    field: 'draft.facts.0.quote',
+    code: 'quote_absent',
+  });
+  expect(invented.text).not.toContain('SENTINEL');
+  for (const extra of [{ reviewed: true }, { ignored: [] }, { action: 'continue' }]) {
+    expect((await me.call('POST', path, { ...body, draft: draft(extra) })).status).toBe(422);
+    expect((await me.call('POST', path, { ...body, ...extra })).status).toBe(400);
+  }
+  expect((await me.call('POST', path, { ...body, sha256: 'a'.repeat(64) })).status).toBe(409);
+  expect((await me.call('POST', path, { ...body, expected_revision: 4 })).status).toBe(409);
+  expect((await me.call('POST', path, { ...body, draft: 'x'.repeat(500_001) })).status).toBe(400);
+  expect((await me.call('POST', path, body, { origin: 'https://evil.example' })).status).toBe(403);
+  expect((await me.app.request(req(path, { method: 'POST', body: '{}' }))).status).toBe(401);
+  const nobody = `${L}/observations/11111111-1111-4111-8111-111111111111/draft`;
+  expect((await me.call('POST', nobody, body)).status).toBe(404);
+  expect(await counts()).toEqual(before);
+  expect(net).not.toHaveBeenCalled();
   net.mockRestore();
 });
 

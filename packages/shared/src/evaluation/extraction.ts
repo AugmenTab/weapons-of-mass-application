@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { OpportunityType, OpportunityVariant } from '../ledger';
+import { OpportunityType, OpportunityVariant, UsState } from '../ledger';
 import { DayDate, PartialDate } from '../owner-profile/dates';
 import { Channel, Money, PayBasis, PayPeriod, WorkloadLimit } from '../owner-profile/contract';
 import {
@@ -92,6 +92,19 @@ export const TermName = z.enum([
   'experiment',
 ]);
 export type TermName = z.infer<typeof TermName>;
+
+/**
+ * Where a pay figure applies. `general` is a claim like any other: the reader says the text limits
+ * the figure to no place. When that is not certain, the answer is `unknown`.
+ */
+const PayStates = z.array(UsState).min(1).max(51);
+export const PayScope = z.discriminatedUnion('applies', [
+  z.strictObject({ applies: z.literal('general') }),
+  z.strictObject({ applies: z.literal('included'), states: PayStates }),
+  z.strictObject({ applies: z.literal('excluded'), states: PayStates }),
+  z.strictObject({ applies: z.literal('unknown') }),
+]);
+export type PayScope = z.infer<typeof PayScope>;
 
 export const RequirementTest = z.discriminatedUnion('test', [
   /** Months in one named competency, or in software engineering overall when it is null. */
@@ -214,7 +227,13 @@ export const Annotation = z.discriminatedUnion('kind', [
     period: PayPeriod,
     /** Whether the top figure is an explicit limit or a target. */
     top: z.enum(['maximum', 'target']),
+    /**
+     * The older way to give the place: null when the text names none, or state codes. Any other
+     * wording is kept and never interpreted. Null whenever `scope` is given.
+     */
     location: short.nullable(),
+    /** Absent in readings saved before `evaluation/2`. */
+    scope: PayScope.optional(),
   }),
   z.strictObject({ ...base, kind: z.literal('deadline'), on: DayDate }),
   z.strictObject({
@@ -297,6 +316,9 @@ export function checkExtraction(text: string, x: Extraction): ExtractionIssue[] 
     if (a.kind === 'pay' && a.min !== null && a.max !== null && Number(a.min) > Number(a.max)) {
       add(`annotations.${i}`, 'reversed_range');
     }
+    if (a.kind === 'pay' && a.scope && a.location !== null) {
+      add(`annotations.${i}.location`, 'two_places');
+    }
   });
   x.ignored.forEach((r, i) => {
     const p = rangeProblem(text, r);
@@ -330,7 +352,59 @@ export function checkExtraction(text: string, x: Extraction): ExtractionIssue[] 
   return issues;
 }
 
-/** Lines of text that no fact cites and the reader has not set aside. */
+/** A reading that says nothing: text nobody has read, or facts nobody has checked. */
+export const EMPTY_READING: Extraction = {
+  schema: EXTRACTION_SCHEMA,
+  method: 'manual',
+  producer: null,
+  reviewed: false,
+  form: 'listing',
+  completeness: 'partial',
+  annotations: [],
+  groups: [],
+  ignored: [],
+};
+
+/** Where a pay fact applies. Words nobody turned into states stay unknown. */
+export function payScope(a: Extract<Annotation, { kind: 'pay' }>): PayScope {
+  if (a.scope) return a.scope;
+  if (a.location === null) return { applies: 'general' };
+  const states = a.location.split(',').map((s) => s.trim());
+  return states.every((s) => UsState.safeParse(s).success)
+    ? { applies: 'included', states: states as z.infer<typeof PayStates> }
+    : { applies: 'unknown' };
+}
+
+/**
+ * Passages that no fact cites and the reader has not set aside. A fact accounts for the words it
+ * cites and for nothing else on the line.
+ */
+export function uncoveredPassages(
+  text: string,
+  x: Pick<Extraction, 'annotations' | 'ignored'>,
+): Range[] {
+  const covered = [...x.annotations.flatMap((a) => a.evidence), ...x.ignored].sort(
+    (a, b) => a.start - b.start,
+  );
+  const out: Range[] = [];
+  const gap = (from: number, to: number) => {
+    for (const m of text.slice(from, to).matchAll(/[^\r\n]+/g)) {
+      const words = m[0].trim();
+      if (!/[\p{L}\p{N}]/u.test(words)) continue;
+      const start = from + m.index + m[0].indexOf(words);
+      out.push({ start, end: start + words.length });
+    }
+  };
+  let at = 0;
+  for (const r of covered) {
+    if (r.start > at) gap(at, r.start);
+    at = Math.max(at, r.end);
+  }
+  gap(at, text.length);
+  return out;
+}
+
+/** Lines that nothing cites at all, as `evaluation/1` counted them. */
 export function unmappedLines(
   text: string,
   x: Pick<Extraction, 'annotations' | 'ignored'>,

@@ -1567,3 +1567,77 @@ fieldset.field legend {
     overflow-x: auto;
   }
 }
+
+/* A posting: a read-only text box over the same text with its marks. */
+.posting {
+  position: relative;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+.posting-marks,
+.posting textarea {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 0.75rem;
+  border: 0;
+  font: inherit;
+  font-size: 0.95rem;
+  line-height: 1.7;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  tab-size: 8;
+}
+.posting-marks {
+  color: transparent;
+  min-height: 6rem;
+}
+.posting textarea {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text);
+}
+mark {
+  color: inherit;
+  background: none;
+}
+mark.cited {
+  background: var(--warn-bg);
+  box-shadow: 0 2px 0 var(--orange);
+}
+.posting-marks mark.aside {
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent 0 5px,
+    color-mix(in srgb, var(--khaki) 35%, transparent) 5px 6px
+  );
+}
+blockquote {
+  margin: 0.25rem 0;
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reading :is(ul, ol).plain {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.reading .stack > :is(p, h4, ul, details),
+.reading > :is(p, h4, details) {
+  margin-block: 0;
+}
+.claim {
+  padding: 0.6rem 0;
+  border-bottom: 1px dashed var(--line-strong);
+}
+.claim .badge {
+  margin-left: 0.5rem;
+}

@@ -17,6 +17,7 @@ export interface Observation {
   kind: 'capture' | 'failure';
   observed_at: string;
   text: string | null;
+  sha256: string | null;
   outcome: string | null;
   extraction: { revision: number; body: Extraction } | null;
 }
@@ -78,7 +79,9 @@ export const leadsApi = {
     sourceId: string,
     body: { request_key: string; method: 'manual'; text?: string; outcome?: string },
   ) => post<{ id: string }>(`/sources/${sourceId}/observations`, body),
-  suggestion: (id: string) => request<Extraction>('GET', `${L}/observations/${id}/suggestion`),
+  /** Checks a pasted draft against the stored text. Saves nothing. */
+  checkDraft: (id: string, body: { expected_revision: number; sha256: string; draft: string }) =>
+    post<{ extraction: Extraction }>(`/observations/${id}/draft`, body),
   saveFacts: (id: string, expected_revision: number, extraction: Extraction) =>
     post<{ revision: number }>(`/observations/${id}/extractions`, {
       expected_revision,

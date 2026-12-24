@@ -17,6 +17,18 @@ export function guardEgress(page: Page): () => void {
   return () => expect(remote, 'requests that left the machine').toEqual([]);
 }
 
+/** Selects words in the posting with the keyboard only: arrows to the start, Shift and arrows on. */
+export async function selectWords(page: Page, words: string): Promise<void> {
+  const box = page.getByLabel('Posting text');
+  const at = (await box.inputValue()).indexOf(words);
+  expect(at, words).toBeGreaterThanOrEqual(0);
+  await box.focus();
+  await page.keyboard.press('Control+Home');
+  for (let i = 0; i < at; i++) await page.keyboard.press('ArrowRight');
+  for (let i = 0; i < words.length; i++) await page.keyboard.press('Shift+ArrowRight');
+  await expect(page.getByRole('group', { name: 'Selected words' })).toContainText(`“${words}”`);
+}
+
 export async function signIn(page: Page): Promise<void> {
   await page.goto('/signin');
   await page.getByLabel('Owner secret').fill(secret());

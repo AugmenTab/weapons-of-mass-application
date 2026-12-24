@@ -4,19 +4,23 @@
  * backup holds it. Nothing here writes to the ledger.
  */
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray, lte, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lte, ne, sql } from 'drizzle-orm';
 import { dedupeKey } from '@wma/shared';
 import {
   checkExtraction,
   effective,
+  EMPTY_READING,
   Extraction,
   LeadContext,
   canWaive,
   OwnerDecision,
-  parsePosting,
+  OWNER_DRAFT,
+  parseDraft,
   pointOf,
+  resolveDraft,
   type DatedDecision,
   type EvaluationResult,
+  type EvaluationRuleset,
 } from '@wma/shared/evaluation';
 import { toCapture } from '@wma/shared/evaluation/capture';
 import { evaluateLead, type EvaluateInput } from '@wma/shared/evaluation/engine';
@@ -313,15 +317,83 @@ export async function observe(
   );
 }
 
-/** A first guess at the facts, for the owner to correct. Not stored. */
-export async function suggest(
+async function newestReading(tx: Tx, h: TenantHandle, userId: string, observationId: string) {
+  const [last] = await tx
+    .select()
+    .from(leadExtractions)
+    .where(and(mine(leadExtractions, h, userId), eq(leadExtractions.observationId, observationId)))
+    .orderBy(desc(leadExtractions.revision))
+    .limit(1);
+  return last;
+}
+
+export interface DraftInput {
+  /** The text the owner was looking at. */
+  sha256: string;
+  expected_revision: number;
+  /** The draft as pasted. */
+  draft: string;
+}
+
+/**
+ * Checks a pasted draft against the stored text and returns it as unchecked facts to look over.
+ * Stores nothing: what the owner keeps is saved like any other facts.
+ */
+export async function previewDraft(
   h: TenantHandle,
   userId: string,
   observationId: string,
-): Promise<Extraction> {
-  const o = await h.run((tx) => own(tx, h, userId, leadObservations, observationId));
+  input: DraftInput,
+): Promise<{ extraction: Extraction; revision: number }> {
+  // Whose text this is comes first, before anything in the request is read.
+  const { o, last } = await h.run(async (tx) => ({
+    o: await own(tx, h, userId, leadObservations, observationId),
+    last: await newestReading(tx, h, userId, observationId),
+  }));
   if (o.body === null) throw invalid('observation', 'no_text', 'There is no text to read.');
-  return parsePosting(o.body);
+  const revision = last?.revision ?? 0;
+  const stale = (message: string) =>
+    new LedgerConflictError('stale_revision', message, { current_revision: revision });
+  if (input.sha256 !== o.sha256) throw stale('This is not the text that is stored.');
+  if (input.expected_revision !== revision) {
+    throw stale('These facts were changed somewhere else.');
+  }
+  const refuse = (issues: { path: string; code: string; message: string }[]) =>
+    new LedgerValidationError(
+      issues.map(({ path, code, message }) => ({
+        field: ['draft', path].filter(Boolean).join('.'),
+        code,
+        message,
+      })),
+    );
+  const pasted = parseDraft(input.draft);
+  if (!pasted.ok) throw refuse(pasted.issues);
+  const { observation_id, sha256, revision: made } = pasted.claims;
+  if (
+    (observation_id !== undefined && observation_id !== o.id) ||
+    (sha256 !== undefined && sha256 !== o.sha256) ||
+    (made !== undefined && made !== revision)
+  ) {
+    throw invalid('draft', 'other_source', 'This draft was made for another text or version.');
+  }
+  const read = resolveDraft(o.body, pasted.draft, {
+    method: 'manual',
+    producer: OWNER_DRAFT,
+    // Tells the facts of one draft from those of another.
+    prefix: `d${sha256Hex(canonicalJson(pasted.draft)).slice(0, 10)}-`,
+  });
+  if (!read.ok) throw refuse(read.issues);
+  return { extraction: read.extraction, revision };
+}
+
+/** Who or what a reading came from. Only the server says, whatever the request claims. */
+function provenance(x: Extraction, last: Extraction | undefined): Extraction {
+  // Checking a reading without changing its facts does not make it the owner's own.
+  const same =
+    last !== undefined &&
+    canonicalJson([last.annotations, last.groups]) === canonicalJson([x.annotations, x.groups]);
+  if (same) return { ...x, method: last.method, producer: last.producer };
+  return { ...x, method: 'manual', producer: x.producer === OWNER_DRAFT ? OWNER_DRAFT : null };
 }
 
 export async function saveExtraction(
@@ -330,12 +402,12 @@ export async function saveExtraction(
   observationId: string,
   input: { expected_revision: number; extraction: unknown },
 ): Promise<{ id: string; revision: number }> {
-  const x = Extraction.parse(input.extraction);
+  const sent = Extraction.parse(input.extraction);
   return withUserLock(h, userId, (lh) =>
     lh.run(async (tx) => {
       const o = await own(tx, h, userId, leadObservations, observationId);
       if (o.body === null) throw invalid('observation', 'no_text', 'There is no text to read.');
-      const issues = checkExtraction(o.body, x);
+      const issues = checkExtraction(o.body, sent);
       if (issues.length) {
         throw new LedgerValidationError(
           issues.slice(0, 50).map((i) => ({
@@ -345,14 +417,8 @@ export async function saveExtraction(
           })),
         );
       }
-      const [last] = await tx
-        .select()
-        .from(leadExtractions)
-        .where(
-          and(mine(leadExtractions, h, userId), eq(leadExtractions.observationId, observationId)),
-        )
-        .orderBy(desc(leadExtractions.revision))
-        .limit(1);
+      const last = await newestReading(tx, h, userId, observationId);
+      const x = provenance(sent, last?.body as Extraction | undefined);
       const sha256 = sha256Hex(canonicalJson(x));
       if (last?.sha256 === sha256) return { id: last.id, revision: last.revision };
       if ((last?.revision ?? 0) !== input.expected_revision) {
@@ -391,8 +457,10 @@ interface PinnedInput {
   as_of: string;
   manifest_id: string;
   sources: { source_id: string; role: SourceRole; observation_ids: string[] }[];
-  /** Extraction used, by observation. */
+  /** Extraction used, by observation: the newest one the owner checked, or else the newest. */
   extractions: Record<string, string>;
+  /** Newer extractions nobody has checked, by observation. Absent when there are none. */
+  drafts?: Record<string, string>;
   duplicate: EvaluationResult['duplicate'];
 }
 
@@ -400,6 +468,7 @@ async function assemble(
   h: TenantHandle,
   userId: string,
   pinned: PinnedInput,
+  ruleset?: EvaluationRuleset,
 ): Promise<EvaluateInput> {
   const profile = await loadManifest(h, userId, pinned.manifest_id);
   return h.run(async (tx) => {
@@ -442,7 +511,7 @@ async function assemble(
             return { ...base, kind: 'failure', attempt_id: o.id, outcome: o.outcome as 'error' };
           }
           const text = { ...base, snapshot_id: o.id, text: o.body, sha256: o.sha256! };
-          return toCapture(text, extractionOf(o.id) ?? UNREAD, byUrl);
+          return toCapture(text, extractionOf(o.id) ?? EMPTY_READING, byUrl, ruleset);
         });
       if (observations.length) {
         sources.push({
@@ -462,24 +531,12 @@ async function assemble(
           return x ? [[o.id, x]] : [];
         }),
       ),
+      unchecked: Object.keys(pinned.drafts ?? {}),
       profile: { as_of: profile.as_of, items: profile.items, revisions: profile.revisions },
       duplicate: pinned.duplicate,
     };
   });
 }
-
-/** Text nobody has read: it states nothing. */
-const UNREAD: Extraction = {
-  schema: 'woma.extraction/1',
-  method: 'manual',
-  producer: null,
-  reviewed: false,
-  form: 'listing',
-  completeness: 'partial',
-  annotations: [],
-  groups: [],
-  ignored: [],
-};
 
 async function findDuplicate(
   h: TenantHandle,
@@ -632,7 +689,11 @@ export async function evaluate(
           .orderBy(asc(leadObservations.sequence));
         const xs = obs.length
           ? await tx
-              .select({ id: leadExtractions.id, observationId: leadExtractions.observationId })
+              .select({
+                id: leadExtractions.id,
+                observationId: leadExtractions.observationId,
+                reviewed: sql<boolean>`(${leadExtractions.body}->>'reviewed')::boolean`,
+              })
               .from(leadExtractions)
               .where(
                 and(
@@ -652,6 +713,16 @@ export async function evaluate(
             'An address alone cannot be judged. Paste the text first.',
           );
         }
+        // In revision order, so the newest one wins. Facts the owner checked are not replaced by a
+        // later draft until that is checked too.
+        const extractions: Record<string, string> = {};
+        const drafts: Record<string, string> = {};
+        const checked = new Set(xs.flatMap((x) => (x.reviewed ? [x.observationId] : [])));
+        for (const x of xs) {
+          if (x.reviewed || !checked.has(x.observationId)) extractions[x.observationId] = x.id;
+          if (x.reviewed) delete drafts[x.observationId];
+          else if (checked.has(x.observationId)) drafts[x.observationId] = x.id;
+        }
         return {
           lead_id: leadId,
           context: lead.context as LeadContext,
@@ -662,8 +733,8 @@ export async function evaluate(
             role: s.role as SourceRole,
             observation_ids: obs.filter((o) => o.sourceId === s.id).map((o) => o.id),
           })),
-          // In revision order, so the newest one wins.
-          extractions: Object.fromEntries(xs.map((x) => [x.observationId, x.id])),
+          extractions,
+          ...(Object.keys(drafts).length ? { drafts } : {}),
           urls: sources.filter((s) => s.locatorKind === 'url').map((s) => s.locator),
         };
       },
@@ -718,7 +789,12 @@ export async function reproduce(
   id: string,
 ): Promise<{ matches: boolean; result: EvaluationResult }> {
   const row = await h.run((tx) => own(tx, h, userId, leadEvaluations, id));
-  const result = evaluateLead(await assemble(h, userId, row.input as PinnedInput));
+  // By the rules it was made with. A row this version cannot know would not match, and is kept.
+  const ruleset = row.ruleset as EvaluationRuleset;
+  const result = evaluateLead(
+    await assemble(h, userId, row.input as PinnedInput, ruleset),
+    ruleset,
+  );
   return { matches: sha256Hex(canonicalJson(result)) === row.resultSha256, result };
 }
 

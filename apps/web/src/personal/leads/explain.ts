@@ -29,7 +29,9 @@ export const REASON: Record<string, string> = {
   not_checked_by_owner: 'You have not checked the recorded facts',
   text_incomplete: 'The text is marked incomplete',
   text_looks_cut: 'The text looks cut off',
-  passages_not_read: 'Some lines were not read',
+  passages_not_read: 'Some passages were not read',
+  newer_facts_not_checked: 'There are newer facts you have not checked',
+  newer_text_not_read: 'There is a newer text nobody has read',
   deadline_passed: 'The deadline has passed',
   sources_disagree: 'Another listing of this job shows a reason to reject it',
   // Eligibility
