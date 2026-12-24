@@ -697,7 +697,8 @@ describe('a suggested place counts only where the line says so plainly', () => {
       .map((a, i) => ({ ...a, id: `s-${i}` }));
     expect(facts.length).toBeGreaterThan(0);
     const annotations = [...extraction.annotations, ...facts];
-    return judge({ ...p, over: { annotations } }, { items });
+    const ignored = extraction.ignored.filter((r) => r.end > r.start);
+    return judge({ ...p, over: { annotations, ignored } }, { items });
   };
   const alone = GOOD.slice(0, 2);
   const pay = (line: string) => {
@@ -755,11 +756,15 @@ describe('a suggested place counts only where the line says so plainly', () => {
     ['Remote. Work outside Ohio is permitted.', 'unspecified'],
     ['Remote, not in Ohio office', 'unspecified'],
     ['Remote in Ohio, not in Texas', 'unspecified'],
-    ['Remote but Ohio residents only', 'unspecified'],
+    ['Remote but Ohio residents only', 'only'],
     ['Remote, no hybrid. Ohio residents are eligible.', 'including'],
   ])('an eligible resident is never excluded: %s', (line, rule) => {
     const text = line.replace('N', '$200,000');
-    expect(place(text)).toEqual(['remote', rule]);
+    // Where the place is open, the way of working may be left open with it.
+    expect(place(text)?.[1]).toBe(rule);
+    expect(place(text)?.[0]).toMatch(
+      rule === 'unspecified' ? /^(remote|unspecified)$/ : /^remote$/,
+    );
     expect(suggested(alone, [text]).action).not.toBe('reject');
   });
   it.each([
@@ -920,6 +925,106 @@ describe('a suggested place counts only where the line says so plainly', () => {
       'Not remote; on-site in Ohio.',
     ]) {
       expect(verdict(line), line).toBe('reject remote');
+    }
+  });
+
+  /** The same sentences on one line, on two, and with a blank line between. */
+  const joins = [' ', '\n', '\n\n'];
+  const each = (parts: string[], of: (lines: string[]) => string) => [
+    ...new Set(joins.map((j) => of(parts.join(j).split('\n')))),
+  ];
+
+  it.each([
+    'Must reside in California.',
+    'Must live in Texas.',
+    'Candidates must be located in California.',
+    'You need to be in California.',
+    'California.',
+    'Must reside in Canada.',
+  ])('a required place conflicts with nationwide, however it is separated: %s', (must) => {
+    expect(each(['Remote nationwide.', must], (l) => verdict(...l))).toEqual([
+      'review remote_unconfirmed',
+    ]);
+    expect(verdict('Remote nationwide', 'Company: Juniper Example', must)).toBe(
+      'review remote_unconfirmed',
+    );
+  });
+
+  it.each([
+    'Hybrid or fully remote in Ohio',
+    'Remote or hybrid in Ohio',
+    'Remote in Ohio. Hybrid cloud experience required.',
+    'Remote in Ohio. Some hybrid roles exist.',
+    'Hybrid cloud experience required.',
+    'Hybrid available in Ohio',
+  ])('attendance that is not plainly required is left to the reader: %s', (line) => {
+    expect(each(line.split(/(?<=\.) /), (l) => verdict(...l))).toEqual([
+      'review remote_unconfirmed',
+    ]);
+  });
+  it('a hybrid role with a remote option on another line is left to the reader', () => {
+    expect(verdict('Hybrid in Ohio', 'Fully remote is also an option.')).toBe(
+      'review remote_unconfirmed',
+    );
+  });
+
+  it.each([
+    ['Remote in Ohio for the first 90 days.'],
+    ['Remote in Ohio until March.'],
+    ['Remote in Ohio during probation'],
+    ['Remote in Ohio, then we will see'],
+    ['Remote in Ohio.', 'Until March.'],
+    ['Remote in Ohio.', 'This ends in March.'],
+    ['For the first 90 days:', 'Remote in Ohio.'],
+  ])('remote work with anything unread around it is not confirmed: %s %s', (...parts) => {
+    expect(each(parts.filter(Boolean), (l) => verdict(...l))).toEqual([
+      'review remote_unconfirmed',
+    ]);
+  });
+  it('an unconditional remote offer still clears', () => {
+    for (const line of ['Remote in Ohio', 'Fully remote in Ohio.', 'Location: Remote in Ohio']) {
+      expect(verdict(line), line).toBe('continue');
+      expect(verdict(line, 'Requirements', '5+ years of Haskell'), line).toBe('continue');
+      expect(verdict(line, '$160,000 - $180,000'), line).toBe('continue');
+    }
+  });
+
+  const paid = (...lines: string[]) =>
+    suggested(GOOD, lines)
+      .sources[0]!.findings.filter((f) => f.dimension === 'compensation')
+      .map((f) => f.code)
+      .join();
+  it.each([
+    [['Max N.', 'Applies in Canada.']],
+    [['Max N.', 'Applies in California.']],
+    [['California:', 'Max N']],
+    [['Canada', 'Max N']],
+    [['California', 'Compensation', 'Max N']],
+    [['Max N.', 'Full time.', 'Canada only.']],
+    [['Max N.', 'We are in Canada.']],
+    [['Max N in Ohio.', 'Applies in Canada.']],
+    [['Max N', 'Company: Alder Example', 'Pay shown is for Canada.']],
+  ])('text beside a figure may limit it, on its line or not: %j', (parts) => {
+    for (const n of ['$100,000', '$200,000']) {
+      expect(
+        each(
+          parts.map((l) => l.replace('N', n)),
+          (l) => paid(...l),
+        ),
+        n,
+      ).toEqual(['pay_location_unclear']);
+    }
+  });
+  it('a figure with nothing unread beside it still settles the pay', () => {
+    for (const lines of [
+      ['Max N'],
+      ['Compensation', 'Max N', 'Requirements', '5+ years of Haskell'],
+      ['Base salary:', 'Max N', '', 'Full time'],
+      ['Remote in Ohio', 'Max N'],
+    ]) {
+      const of = (n: string) => paid(...lines.map((l) => l.replace('N', n)));
+      expect(of('$100,000')).toBe('below_minimum');
+      expect(of('$200,000')).toBe('reaches_minimum');
     }
   });
 });

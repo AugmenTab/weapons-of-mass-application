@@ -145,13 +145,14 @@ const limits = (text: string) =>
 /** States named together, as in "Ohio, Texas and Iowa". */
 const LIST = '§(?:(?:\\s*[,/&]\\s*|\\s+)(?:(?:and|or)\\s+)?§)*';
 
+const CITY = /\b[A-Z][\w.]+,\s*(?=[A-Z]{2}\b)/g;
+/** Drops the city from "Columbus, OH", but not the state from "Ohio, OR". */
+const dropCity = (city: string) => (statesIn(city).length ? city : '');
+
 /** The states a text names are one place, and it says nothing else that might be another. */
 function onePlace(text: string): boolean {
   // "Columbus, OH" is in Ohio.
-  const plain = text.replace(/\b[A-Z][\w.]+,\s*(?=[A-Z]{2}\b)/g, (city) =>
-    statesIn(city).length ? city : '',
-  );
-  const { text: masked, states } = maskStates(plain);
+  const { text: masked, states } = maskStates(text.replace(CITY, dropCity));
   const lists = masked.match(new RegExp(LIST, 'g')) ?? [];
   const rest = masked
     .replaceAll('§', ' ')
@@ -161,6 +162,13 @@ function onePlace(text: string): boolean {
     );
   // Named twice, it is still one place when there is only one state: "Ohio: max N in Ohio".
   return (lists.length === 1 || states.length === 1) && !limits(rest);
+}
+
+/** Has a figure of its own, or is about the work or something else altogether. */
+function readable(sentence: string): boolean {
+  if (FIGURE.test(sentence) || !limits(sentence) || aside(sentence)) return true;
+  const p = readPlace(sentence);
+  return (p.remote || !!p.attended) && !p.modeUnclear && !p.placeUnclear && !p.unread;
 }
 
 /**
@@ -189,9 +197,13 @@ function payPlace(line: string): string | null {
     return plain.length <= 200 ? plain : `Not clear: ${states.join(', ') || 'places'}`;
   };
   // What the figure's own sentence says goes first; otherwise the rest of the line may limit it.
-  return place(clauses(line).find((c) => FIGURE.test(c)) ?? line) ?? place(line);
+  const all = clauses(line);
+  const own = place(all.find((c) => FIGURE.test(c)) ?? line);
+  if (own === null) return all.length > 1 && all.every(readable) ? null : place(line);
+  return all.every(readable) ? own : `Not clear: ${line}`.slice(0, 200).trim();
 }
 
+const MODE = /\b(hybrid|on[- ]?site|in[- ](the )?office|remote(ly)?)\b/i;
 const ATTENDED = '(?:hybrid|on[- ]?site|in[- ](?:the )?office)';
 const ANY_MODE = `(?:${ATTENDED}|remote(?:ly)?)`;
 const MODES = `${ANY_MODE}(?:(?:,? (?:or|nor) (?:fully )?|/)${ANY_MODE})*`;
@@ -210,239 +222,345 @@ const DENIED_AFTER = new RegExp(
   `\\b${MODES}${NOUN}(?:(?: (?:is|are|was|will be))?(?:(?: not|n['’]t| never| no longer)(?: currently)? ${OFFERED}| (?:unavailable|excluded|prohibited|impossible|ruled out))|: ?(?:no|not ${OFFERED}|unavailable))(?: at this time| for this (?:role|position|job))?${STOP}`,
   'gi',
 );
-const WORDS = (n: number) => `(?:(?!(?:but|and|with)\\b)\\w[\\w'’]* ){0,${n}}?`;
-/** Remote work denied in any way, plainly or not. Doubt here must not become an offer. */
-const REMOTE_DENIED = [
-  new RegExp(`(?:${NO}|\\banything but\\b)[ -]+${WORDS(6)}remote(?:ly)?\\b`, 'i'),
-  new RegExp(
-    `\\bremote(?:ly)?(?: ${WORDS(4)}(?:(?:not|never|no|cannot|unavailable|prohibited|impossible|excluded|denied|ended|discontinued)\\b|\\w+n['’]t\\b)|: ?(?:no|not|false|unavailable)\\b)`,
-    'i',
-  ),
-];
-/** A denial that holds only sometimes. */
-const CONDITION =
-  /\b(unless|until|first|initial\w*|after|during|yet|before|except(?! (?:for |in )?§))\b/i;
 
-/**
- * A question, a small amount, an option, or something said about a mode that is not plainly yes.
- * No list of ways to say no is complete, so "remote work is off the table" ends here too.
- */
-const DOUBTED = [
-  new RegExp(`\\b${ANY_MODE}\\b.*\\?`, 'i'),
-  new RegExp(
-    `\\b(?:zero|little|limited|partial(?:ly)?|partly|occasional(?:ly)?|sometimes|some|minimal|temporar(?:y|ily)|initially|formerly|previously|semi)[ -]+${ANY_MODE}\\b`,
-    'i',
-  ),
-  new RegExp(`\\b${ATTENDED}${NOUN}(?: (?:is|are))? (?:optional|possible|negotiable)\\b`, 'i'),
-  new RegExp(
-    `\\b${ANY_MODE} ${WORDS(4)}(?:is|are|was|were|has|have|had|will|would|may|might|can|could|should)\\b(?! (?:(?:also|currently|fully|be|only) )*(?:available|offered|possible|supported|welcome|open|allowed|permitted|eligible|required|based|located|limited|restricted|done|performed|fine|for|in|within|anywhere|§))`,
-    'i',
-  ),
-];
-
-interface Modes {
-  /** The clause without the hybrid or on-site work it plainly rules out. */
-  text: string;
-  remote: boolean;
-  attended: 'hybrid' | 'onsite' | null;
-  noRemote: boolean;
-  unclear: boolean;
-}
-
-/** Which modes one clause offers and which it rules out, each on its own. */
-function clauseModes(clause: string): Modes {
-  // Nobody writes one plain sentence this long, and searching it would be slow.
-  if (clause.length > 2000) {
-    const unclear = MODE.test(clause);
-    return { text: clause, remote: false, attended: null, noRemote: false, unclear };
-  }
-  let text = maskStates(clause).text;
-  let noRemote = false;
-  let unclear = false;
-  let ruledOut = false;
-  const drop = (mark: string) => (m: string) => {
-    ruledOut = true;
-    if (/\bremote/i.test(m)) noRemote = true;
-    return mark;
-  };
-  text = text.replace(DENIED_BEFORE, drop(' ')).replace(DENIED_AFTER, drop(' ¤ '));
-  // "Remote and hybrid are not available" denies both, though only one stands next to the verb.
-  if (new RegExp(`${ANY_MODE}${NOUN},? and\\s+¤`, 'i').test(text)) unclear = true;
-  if (ruledOut && CONDITION.test(text)) unclear = true;
-  if (REMOTE_DENIED.some((r) => r.test(text))) noRemote = true;
-  const near = new RegExp(
-    `${NO}[ -]+${WORDS(6)}${ATTENDED}\\b|\\b${ATTENDED}(?: ${WORDS(4)}(?:not|never|no|cannot|unavailable|excluded)\\b| ${WORDS(4)}\\w+n['’]t\\b|: ?no\\b)`,
-    'i',
-  );
-  if (near.test(text) || DOUBTED.some((r) => r.test(text))) unclear = true;
-  return {
-    // The states go back in: this text is read again for who may live where.
-    text: noRemote || !ruledOut ? clause : withoutAttended(clause),
-    remote: !noRemote && /\bremote(ly)?\b/i.test(text),
-    attended: /\bhybrid\b/i.test(text)
-      ? 'hybrid'
-      : new RegExp(`\\b${ATTENDED}\\b`, 'i').test(text)
-        ? 'onsite'
-        : null,
-    noRemote,
-    unclear,
-  };
-}
-const withoutAttended = (clause: string) =>
-  clause.replace(DENIED_BEFORE, ' ').replace(DENIED_AFTER, ' ');
-
-type Mode = Extract<Annotation, { kind: 'location' }>['mode'];
-
-/**
- * The work mode a line offers, or null when it offers none. Ruling hybrid out does not make a job
- * hybrid, and ruling remote out never leaves it remote. What does not fit together is unspecified.
- */
-function modeOf(line: string): Mode | null {
-  const parts = clauses(line);
-  const all = parts.map(clauseModes);
-  const attended = all.filter((m) => m.attended);
-  const remote = all.some((m) => m.remote);
-  const noRemote = all.some((m) => m.noRemote);
-  // "Remote? No."
-  const answered = parts.some((c, i) => i > 0 && /^\W*(no|not|nope|never)\W*$/i.test(c));
-  if (all.some((m) => m.unclear) || (answered && parts.some((c) => MODE.test(c)))) {
-    return 'unspecified';
-  }
-  if (attended.some((m) => m.attended === 'hybrid')) return 'hybrid';
-  // "Remote, on-site twice a year" is neither, until somebody reads it.
-  if (attended.length) return remote ? 'unspecified' : 'onsite';
-  if (noRemote) return 'unspecified';
-  return remote ? 'remote' : null;
-}
-
-type Residence = Extract<Annotation, { kind: 'location' }>['residence'];
-const MODE = /\b(hybrid|on[- ]?site|in[- ](the )?office|remote(ly)?)\b/i;
-const ELIGIBLE =
-  /\b(residents?|eligib\w*|ineligible|live|living|reside|residing|located|based|(un)?available|hir(e|ing)|candidates?|applicants?|work(ing)?|open to)\b/i;
 const END = '\\W*(?:residents?|applicants?|candidates?|(?:due|because) .*|at this time)?\\W*$';
 const re = (s: string) => new RegExp(s, 'i');
 /** The only wordings read as ruling states out. Each needs all the states it names. */
 const RULED_OUT = [
-  re(`\\b(?:except(?: for| in)?|excluding|other than)\\s+${LIST}${END}`),
+  re(`\\b(?:except(?: for| in)?|excluding|other than)\\s+§${END}`),
   re(
-    `\\b(?:not|unavailable)(?: currently)?(?: available| open| offered| eligible| hiring| possible)?(?: in| to)(?: residents of)?\\s+${LIST}${END}`,
+    `\\b(?:not|unavailable)(?: currently)?(?: available| open| offered| eligible| hiring| possible)?(?: in| to)(?: residents of)?\\s+§${END}`,
   ),
-  re(`\\b(?:all|any|every|everywhere|anywhere)\\b[\\w ]* but(?: in)?\\s+${LIST}${END}`),
-  re(`^\\W*(?:fully |100% )?remote(?:ly)?(?: only| work)?\\W*outside(?: of)?\\s+${LIST}\\W*$`),
+  re(`\\b(?:all states|any state|everywhere|anywhere) but(?: in)?\\s+§${END}`),
+  re(`(?<=^\\W*(?:fully |100% )?remote(?:ly)?(?: only| work)?)\\W*outside(?: of)?\\s+§\\W*$`),
   re(
-    `^\\W*${LIST}(?: residents?| applicants?| candidates?)?(?: is| are)?(?: currently)? (?:not (?:eligible|available|accepted|considered|supported)|ineligible|excluded|unavailable)\\W*$`,
+    `^\\W*§(?: residents?| applicants?| candidates?)?(?: is| are)?(?: currently)? (?:not (?:eligible|available|accepted|considered|supported)|ineligible|excluded|unavailable)\\W*$`,
   ),
-];
-const ONLY_THERE = [
-  re(`\\b(?:no|not|cannot|never)\\b[^,§]{0,30}\\boutside(?: of)?\\s+${LIST}${END}`),
-  re(`\\bonly\\b(?: (?:in|for|to|from|within|open|available|residents|of|the))*\\s+${LIST}`),
-  re(`${LIST}(?: residents?| applicants?| candidates?| based)*\\W* only\\b`),
 ];
 
-/** What one clause says about where the person may live; null when it says nothing about it. */
-function clauseResidence(clause: string): Residence | null {
-  const { text, states } = maskStates(clause);
-  if (!states.length) {
-    if (!/\b(anywhere in the (us|u\.s\.|united states)|us-?wide|nationwide)\b/i.test(text)) {
-      return null;
-    }
-    return ELSEWHERE.test(text) || NEGATION.test(text)
-      ? { rule: 'unspecified' }
-      : { rule: 'anywhere_us' };
-  }
-  const every = (m: RegExpExecArray | null) =>
-    m !== null && !(text.slice(0, m.index) + text.slice(m.index + m[0].length)).includes('§');
-  const [double, ...only] = ONLY_THERE.map((r) => every(r.exec(text)));
-  if (double) return { rule: 'only', states };
-  const out = RULED_OUT.map((r) => r.exec(text)).find(every);
-  if (out && !NEGATION.test(text.slice(0, out.index))) return { rule: 'except', states };
-  if (ELSEWHERE.test(text) || NEGATION.test(text)) return { rule: 'unspecified' };
-  return { rule: only.some(Boolean) ? 'only' : 'including', states };
+/*
+ * The plain forms. A sentence settles something only when every part of it is one of these, from
+ * its first word to its last. `§` stands for the states it names together and `¶` for the US.
+ * Anything else about a place or a way of working is left to the reader, so wording nobody thought
+ * of ends in a question and not in an answer.
+ */
+const plain = (s: string) => new RegExp(`^(?:${s})$`, 'i');
+const WHO = '(?:residents|applicants|candidates)';
+const NATION = '(?:¶|nationwide|us-?wide)';
+const WHERE = `(?:(?:only|to|for|in|within|from|across|throughout|anywhere in|residents of) )*(?:§|${NATION})(?: ${WHO})?(?: only)?`;
+const SUBJECT =
+  "(?:(?:(?:this|the|our)(?: (?:role|position|job))?(?: is)?|it is|it['’]s|we are|we['’]re)(?: an?)? |an? )?";
+const JOB = '(?: (?:work|roles?|positions?|jobs?))?';
+const REMOTE = plain(
+  `${SUBJECT}(?:(?:fully|100%|completely|entirely) )?remote(?:ly)?${JOB}(?: only)?(?: (?:is|are))?(?: (?:available|open|offered|eligible))?(?: ${WHERE})?`,
+);
+const ATTENDANCE = plain(
+  `${SUBJECT}${ATTENDED}${JOB}(?: only)?(?:(?: (?:is|are))? (?:required|mandatory))?(?: ${WHERE})?`,
+);
+/** How a hybrid week is divided. Only read next to the word itself. */
+const DAYS = plain(
+  `\\w+ days?(?: (?:a|per) week)?(?: (?:remote|${ATTENDED}))?(?: (?:a|per) week)?`,
+);
+const WHERE_ONLY = plain(
+  `(?:(?:open|available|offered|hiring) )?${WHERE}(?: (?:are|is))?(?: (?:eligible|welcome))?(?: only)?`,
+);
+const MUST_LIVE = plain(
+  `(?:(?:${WHO}|you) )?must (?:reside|live|be (?:located|based|residents?)) (?:in|within|of) (?:§|${NATION})`,
+);
+const NOT_OUTSIDE = plain(
+  `no (?:work|working|hiring|${WHO})(?: (?:is|are))?(?: (?:permitted|allowed|available))? outside(?: of)? §`,
+);
+const NOTHING = plain(
+  "(?:(?:this|it|the role|this role|you|we|there)(?: (?:is|are|have)|['’](?:s|re))?(?: an?)?)?",
+);
+
+type Location = Extract<Annotation, { kind: 'location' }>;
+type Residence = Location['residence'];
+
+/** What a sentence, a line or the whole posting says about where and how the work is done. */
+interface Place {
+  remote: boolean;
+  attended: 'hybrid' | 'onsite' | null;
+  noRemote: boolean;
+  said: Residence[];
+  /** Mentions a way of working, or a place, that is not in a plain form. */
+  modeUnclear: boolean;
+  placeUnclear: boolean;
+  /** Holds something that was not understood at all. */
+  unread: boolean;
+}
+const nothing = (): Place => ({
+  remote: false,
+  attended: null,
+  noRemote: false,
+  said: [],
+  modeUnclear: false,
+  placeUnclear: false,
+  unread: false,
+});
+
+/** The same text with `§` for states named together and `¶` for the US. */
+function maskPlaces(text: string) {
+  const usa = text
+    .replace(/\b(?:the )?(?:united states(?: of america)?|U\.S\.(?:A\.?)?|USA?\b)/g, '¶')
+    .replace(/\b(?:the )?united states\b/gi, '¶');
+  // "Columbus, OH" is in Ohio.
+  const { text: masked, states } = maskStates(usa.replace(CITY, dropCity));
+  return { masked: masked.replace(new RegExp(LIST, 'g'), '§'), states };
 }
 
-/**
- * Who may live where, from the sentences about the work and not the one about pay. Sentences that
- * do not fit together, and wording that is not plain, leave it unspecified for the reader.
- */
-function residenceOf(line: string): { residence: Residence; unclear: boolean } {
-  const said: Residence[] = [];
-  let paid = false;
-  for (const raw of clauses(line)) {
-    const c = clauseModes(raw).text;
-    let own = c;
-    if (FIGURE.test(c)) {
-      // Up to the figure it may still be about the work: "Remote in Ohio, up to $100,000".
-      const at = c.search(FIGURE);
-      own = c.slice(0, at);
-      paid = true;
-      // "Remote nationwide, max $200,000, except Ohio" may limit either.
-      const tail = maskStates(c.slice(at)).text;
-      if (/[,(–—-]\D*§/.test(tail) && (ELSEWHERE.test(tail) || NEGATION.test(tail))) {
-        said.push({ rule: 'unspecified' });
-      }
-      if (!MODE.test(own)) {
-        if (MODE.test(c) && statesIn(c).length) said.push({ rule: 'unspecified' });
-        continue;
-      }
-      if (statesIn(own).length && ELSEWHERE.test(own)) {
-        said.push({ rule: 'unspecified' });
-        continue;
-      }
-    } else if (!MODE.test(c) && !ELIGIBLE.test(c)) {
-      // A sentence of its own may still take back what the others offer: "Except Ohio."
-      const r = statesIn(c).length ? clauseResidence(c) : null;
-      if (r?.rule === 'except' && !paid) said.push(r);
-      else if (r || restricts(c)) said.push({ rule: 'unspecified' });
+/** May be about a place, in any wording. */
+const SOMEWHERE =
+  /§|\b(states?|locations?|regions?|countr(y|ies)|resid\w*|liv(e|ing) (in|within|near)|located|based (in|at|near|out)|relocat\w*|commut\w*|offices?|abroad|overseas|citizens?|(exceptions?|exclusions?|restrictions?)( apply)?|(candidates|applicants|employees|hires|you) (must|need to|should) be)\b/i;
+
+/** Reads one sentence, or the part of one before a pay figure. */
+function readPlace(sentence: string): Place {
+  const out = nothing();
+  // Nobody writes one plain sentence this long, and searching it would be slow.
+  if (sentence.length > 2000) {
+    return { ...out, modeUnclear: MODE.test(sentence), placeUnclear: true, unread: true };
+  }
+  const { masked, states } = maskPlaces(
+    sentence.replace(/^\W*(?:work )?(?:location|workplace|arrangement|work mode)\s*:\s*/i, ''),
+  );
+  let text = masked;
+  const drop = (mark: string) => (m: string) => {
+    if (/\bremote/i.test(m)) out.noRemote = true;
+    return mark;
+  };
+  text = text.replace(DENIED_BEFORE, drop(' ')).replace(DENIED_AFTER, drop(' ¤ '));
+  // "Remote and hybrid are not available" denies both, though only one stands next to the verb.
+  const shared = new RegExp(`${ANY_MODE}${NOUN},? and\\s+¤`, 'i').test(text);
+  text = text.replaceAll('¤', ' ');
+
+  const one = (text.match(/§/g) ?? []).length === 1;
+  const ruledOut = one ? RULED_OUT.map((r) => r.exec(text)).find((m) => m) : null;
+  if (ruledOut && !NEGATION.test(text.slice(0, ruledOut.index))) {
+    out.said.push({ rule: 'except', states });
+    text = text.slice(0, ruledOut.index);
+  }
+
+  const left: string[] = [];
+  const parts = text
+    .split(/[,()–—]|\s-\s|\b(?:and|but)\b/i)
+    .map((p) => p.replace(/^[\s.!;:*•-]+|[\s.!;:*•-]+$/g, '').replace(/\s+/g, ' '));
+  for (const part of parts) {
+    if (NOTHING.test(part)) continue;
+    const where = REMOTE.test(part) || ATTENDANCE.test(part) || WHERE_ONLY.test(part);
+    if (REMOTE.test(part)) out.remote = true;
+    else if (ATTENDANCE.test(part)) out.attended = /hybrid/i.test(part) ? 'hybrid' : 'onsite';
+    else if (DAYS.test(part) && out.attended === 'hybrid') continue;
+    else if (MUST_LIVE.test(part) || NOT_OUTSIDE.test(part)) {
+      // Having to live in the US narrows nothing that is offered here.
+      if (part.includes('§')) out.said.push({ rule: 'only', states });
+      continue;
+    } else if (!where) {
+      left.push(part);
       continue;
     }
-    const r = clauseResidence(own) ?? (restricts(own) ? { rule: 'unspecified' as const } : null);
-    if (r) said.push(r);
+    // With two groups of states in one sentence, which is which is not certain.
+    if (part.includes('§')) {
+      if (one) out.said.push({ rule: /\bonly\b/i.test(part) ? 'only' : 'including', states });
+      else out.placeUnclear = true;
+    } else if (new RegExp(NATION, 'i').test(part)) out.said.push({ rule: 'anywhere_us' });
   }
-  // "Nationwide. Not available in Ohio." and "Remote in Ohio. Ohio residents only." add up.
+  const rest = left.join(', ');
+  out.unread = left.length > 0;
+  // What is left of a sentence that offers something may limit the offer.
+  out.modeUnclear = shared || MODE.test(rest) || (out.unread && (out.remote || !!out.attended));
+  out.placeUnclear ||= SOMEWHERE.test(rest);
+  return out;
+}
+
+/** The one thing several statements add up to, or null when they do not fit together. */
+function agreed(said: Residence[]): Residence | null {
   const key = (r: Residence) => JSON.stringify(r);
   const states = (r: Residence) => ('states' in r ? r.states.join() : '');
+  // "Nationwide. Not available in Ohio." and "Remote in Ohio. Ohio residents only." add up.
   const rest = said.filter(
     (r) =>
       !(r.rule === 'anywhere_us' && said.some((q) => q.rule === 'except')) &&
       !(r.rule === 'including' && said.some((q) => q.rule === 'only' && states(q) === states(r))),
   );
-  const plain = rest.length > 0 && new Set(rest.map(key)).size === 1 ? rest[0]! : null;
-  const residence = plain ?? { rule: 'unspecified' };
-  return { residence, unclear: said.length > 0 && residence.rule === 'unspecified' };
+  return new Set(rest.map(key)).size === 1 ? rest[0]! : null;
 }
 
-/** Takes some places back, whether or not it names them: "Ohio is excluded", "some states only". */
-function restricts(text: string): boolean {
-  const masked = maskStates(text.replace(/\b(the )?(united states|u\.s\.a?\.?)/gi, ' us ')).text;
-  if (
-    !/§|\b(states?|locations?|regions?|countr(y|ies)|places?|areas?|residents?)\b/i.test(masked)
-  ) {
-    return /^\W*(some |other |certain )?(exceptions?|exclusions?|restrictions?)\b/i.test(masked);
+/** Facts other than pay and location show that a text is about something else. */
+const elsewhere = (text: string) =>
+  read(text, 'unclear').some((d) => d.kind !== 'pay') && !SOMEWHERE.test(maskPlaces(text).masked);
+/** "We make paper." says something of its own. It must not point back, or at a time or place. */
+const ownSubject = (text: string) =>
+  /^\W*(we|our (team|company|product|customers))\b/i.test(text) &&
+  !/\d|\b(this|that|these|those|it|its|will|then|only|until|after|during|first|later|yet|pay|offer|hir\w+|apply|applies)\b/i.test(
+    text,
+  ) &&
+  !/\b(in|from|at|near|to|for|by) [A-Z]/.test(text) &&
+  !MODE.test(text) &&
+  !SOMEWHERE.test(maskPlaces(text).masked);
+const aside = (text: string) => elsewhere(text) || ownSubject(text) || !/[\p{L}\d]/u.test(text);
+const withoutFigures = (text: string) => text.replace(/[$€£]?\s?\d[\d,.]*\s?k?\b/gi, ' ');
+
+/** Reads a whole line, sentence by sentence. */
+function readLine(line: string): Place {
+  const out = nothing();
+  let paid = false;
+  for (const c of clauses(line)) {
+    let p: Place;
+    if (FIGURE.test(c)) {
+      // Up to the figure it may still be about the work: "Remote in Ohio, up to $100,000".
+      const at = c.search(FIGURE);
+      const own = c
+        .slice(0, at)
+        .replace(
+          /(?:[\s,:;(–—-]*\b(?:up to|max(?:imum)?|from|at|pay(?:s|ing)?|(?:base )?salary))+\W*$/i,
+          '',
+        );
+      const tail = c.slice(at);
+      const about = maskPlaces(c).masked;
+      p = MODE.test(own) ? readPlace(own) : nothing();
+      if (!MODE.test(own) && MODE.test(c) && !/^\W*remote(ly)?\W*$/i.test(own))
+        p.modeUnclear = true;
+      if (/\b(resid\w*|liv(e|ing)|located|relocat\w*)\b/i.test(about)) p.placeUnclear = true;
+      if (p.remote) {
+        // "Remote nationwide, max $200,000, except Ohio" may limit either.
+        const after = maskPlaces(tail).masked;
+        if (/[,(–—-]\D*§/.test(after)) p.placeUnclear = true;
+        else if (!after.includes('§') && limits(withoutFigures(after))) p.unread = true;
+      }
+      paid = true;
+    } else {
+      p = readPlace(c);
+      // After a figure it may be the pay that a sentence limits.
+      if (paid && p.said.some((r) => r.rule === 'except')) p.placeUnclear = true;
+      if (p.unread && !p.modeUnclear && !p.placeUnclear && (aside(c) || !limits(c))) {
+        p.unread = false;
+      }
+    }
+    out.remote ||= p.remote;
+    out.noRemote ||= p.noRemote;
+    // Two ways of attending are still attending.
+    out.attended = out.attended === 'hybrid' ? 'hybrid' : (p.attended ?? out.attended);
+    out.said.push(...p.said);
+    out.modeUnclear ||= p.modeUnclear;
+    out.placeUnclear ||= p.placeUnclear;
+    out.unread ||= p.unread;
   }
-  return (
-    ELSEWHERE.test(masked) ||
-    NEGATION.test(masked) ||
-    /\b(only|some|certain|select(ed)?|specific|limited|restrict\w*|exceptions?)\b/i.test(masked)
-  );
+  if (out.said.length && !agreed(out.said)) out.placeUnclear = true;
+  return out;
+}
+
+/** The fact a line gives on its own, or null when it offers no way of working. */
+function locationOf(p: Place): Pick<Location, 'mode' | 'residence'> | null {
+  if (!p.remote && !p.attended && !p.noRemote && !p.modeUnclear) return null;
+  const mode =
+    p.modeUnclear || (p.remote && (p.attended || p.noRemote || p.unread))
+      ? 'unspecified'
+      : (p.attended ?? (p.remote ? 'remote' : 'unspecified'));
+  const residence = (!p.placeUnclear && agreed(p.said)) || { rule: 'unspecified' as const };
+  return { mode, residence };
+}
+
+interface ReadLine {
+  body: string;
+  /** `text` is ordinary text. The others are known for what they are. */
+  is: 'text' | 'title' | 'heading' | 'other';
+  facts: Annotation[];
 }
 
 /**
- * A line may take back what another one offers: "Remote nationwide", then "Except Ohio." The place
- * or mode offered is then left open, because which of them it belongs to is not certain.
+ * Reads the lines together. A line break says no more than a full stop, so what another line says
+ * about a place, a way of working or pay counts as if it stood beside the fact. Where a fact may
+ * be limited by it, the fact is left open; nothing is ever made more certain here.
  */
-function settle(lines: { body: string; facts: Annotation[] }[]): void {
-  const places = lines.flatMap(({ facts }) => facts.filter((a) => a.kind === 'location'));
-  if (!places.length) return;
-  const unclearMode = places.some((a) => a.mode === 'unspecified');
-  const takenBack = lines.some(({ body, facts }) =>
-    facts.some((a) => a.kind === 'location')
-      ? residenceOf(body).unclear
-      : clauses(body).some((c) => !FIGURE.test(c) && restricts(c)),
+function settle(lines: ReadLine[]): void {
+  const read = lines.map(({ body, is }) =>
+    is === 'text' || is === 'title' ? readLine(body) : nothing(),
   );
-  for (const a of places) {
-    if (unclearMode && a.mode === 'remote') a.mode = 'unspecified';
-    if (takenBack) a.residence = { rule: 'unspecified' };
-  }
+  /** The nearest text on one side that is not understood, stepping over what is neutral. */
+  const beside = (i: number, step: 1 | -1, known: (j: number) => boolean | null) => {
+    for (let j = i + step; j >= 0 && j < lines.length; j += step) {
+      // A line ending in a colon belongs to what comes after it.
+      if (step === 1 && /:\W*$/.test(lines[j]!.body)) return null;
+      const k = known(j);
+      if (k !== null) return k ? null : lines[j]!.body;
+      // This far off, neutral lines say nothing sure any more.
+      if (Math.abs(j - i) >= 20) return lines[j]!.body;
+    }
+    return null;
+  };
+
+  const facts = lines.flatMap((l) => l.facts);
+  const places = facts.filter((a) => a.kind === 'location');
+  const modeUnclear = read.some((p) => p.modeUnclear);
+  const noRemote = read.some((p) => p.noRemote);
+  // A place given on a line of its own has to agree with every place offered.
+  const apart = [
+    ...new Map(
+      read
+        .flatMap((p, i) => (lines[i]!.facts.some((a) => a.kind === 'location') ? [] : p.said))
+        .map((r) => [JSON.stringify(r), r]),
+    ).values(),
+  ];
+  const fits = (r: Residence) =>
+    apart.every(
+      (q) =>
+        JSON.stringify(q) === JSON.stringify(r) ||
+        ((q.rule === 'only' || q.rule === 'including') &&
+          (r.rule === 'only' || r.rule === 'including') &&
+          q.states.join() === r.states.join()),
+    );
+  const placeUnclear = read.some((p) => p.placeUnclear) || places.some((a) => !fits(a.residence));
+  lines.forEach((line, i) => {
+    for (const a of line.facts) {
+      if (a.kind !== 'location') continue;
+      const known = (j: number) =>
+        lines[j]!.is !== 'text' || FIGURE.test(lines[j]!.body) || !read[j]!.unread;
+      const open = beside(i, 1, known) ?? beside(i, -1, known);
+      if (modeUnclear || (a.mode === 'remote' && (noRemote || open !== null))) {
+        a.mode = 'unspecified';
+      }
+      if (placeUnclear) a.residence = { rule: 'unspecified' };
+    }
+  });
+
+  // Pay offered for several places, none of them named with a figure.
+  const offered = new Set(read.flatMap((p) => p.said.map((r) => JSON.stringify(r))));
+  const about = lines.find(
+    ({ body, is }) =>
+      is === 'text' &&
+      clauses(body).some(
+        (c) =>
+          !FIGURE.test(c) &&
+          /\b(pay|salar(y|ies)|compensation|wages?|ranges?|rates?|figures?|bands?)\b/i.test(c) &&
+          limits(c) &&
+          !elsewhere(c),
+      ),
+  )?.body;
+  lines.forEach((line, i) => {
+    for (const a of line.facts) {
+      if (
+        a.kind !== 'pay' ||
+        (a.location !== null && !/^[A-Z]{2}(, [A-Z]{2})*$/.test(a.location))
+      ) {
+        continue;
+      }
+      const known = (j: number): boolean | null => {
+        const { body, is } = lines[j]!;
+        if (is === 'other') return true;
+        if (!limits(withoutFigures(body))) return is === 'title' ? true : null;
+        if (is === 'heading') return true;
+        if (is === 'title') return !SOMEWHERE.test(maskPlaces(body).masked);
+        const p = read[j]!;
+        const work = (p.remote || p.attended) && !p.modeUnclear && !p.placeUnclear && !p.unread;
+        return FIGURE.test(body) || work || clauses(body).every(aside);
+      };
+      const by = beside(i, -1, known) ?? beside(i, 1, known) ?? about;
+      const several = a.location === null && offered.size > 1;
+      if (by || several) {
+        a.location = `Not clear: ${by ?? 'several places'}`.slice(0, 200).trim();
+      }
+    }
+  });
 }
 
 function seniority(title: string) {
@@ -532,7 +650,7 @@ function read(line: string, strength: Strength): Draft[] {
       needs: { test: 'credential', name: 'Security clearance', type: 'clearance' },
     });
   }
-  if (/\b(no|not|without|unable to)\b.*\bsponsor/.test(l)) {
+  if (l.includes('sponsor') && /\b(no|not|without|unable to)\b.*\bsponsor/.test(l)) {
     out.push({
       kind: 'requirement',
       strength: 'required',
@@ -574,11 +692,6 @@ function read(line: string, strength: Strength): Draft[] {
       top: upTo ? 'maximum' : 'target',
       location: payPlace(line),
     });
-  }
-
-  const mode = modeOf(line);
-  if (mode) {
-    out.push({ kind: 'location', mode, residence: residenceOf(line).residence });
   }
 
   if (
@@ -626,14 +739,14 @@ export function parsePosting(text: string): Extraction {
   let strength: Strength = 'unclear';
   let titled = false;
   let start = 0;
-  const lines: { body: string; facts: Annotation[] }[] = [];
+  const lines: ReadLine[] = [];
   text.split('\n').forEach((raw, i) => {
     const lead = raw.length - raw.trimStart().length;
     const body = raw.trim();
     const at: Range = { start: start + lead, end: start + lead + body.length };
     start += raw.length + 1;
     if (!body) return;
-    const line = { body, facts: [] as Annotation[] };
+    const line: ReadLine = { body, is: 'heading', facts: [] };
     lines.push(line);
     const add = (d: Draft) => {
       const id = `p${i + 1}-${annotations.length + 1}`;
@@ -666,6 +779,7 @@ export function parsePosting(text: string): Extraction {
     }
     if (!titled && body.length <= 120 && !/[.!?]$/.test(body)) {
       titled = true;
+      line.is = 'title';
       add({ kind: 'title', where: 'advertised', seniority: seniority(body) });
       return;
     }
@@ -674,6 +788,7 @@ export function parsePosting(text: string): Extraction {
       body,
     );
     if (named && !/confidential|undisclosed|withheld/i.test(named[2]!)) {
+      line.is = 'other';
       add({
         kind: 'party',
         role: /client/i.test(named[1]!) ? 'end_client' : 'employer',
@@ -682,6 +797,7 @@ export function parsePosting(text: string): Extraction {
       return;
     }
     if (link && /\b(original|apply (at|on)|full posting)\b/i.test(body)) {
+      line.is = 'other';
       const s = at.start - lead + link.index;
       const id = `p${i + 1}-${annotations.length + 1}`;
       annotations.push({
@@ -691,7 +807,10 @@ export function parsePosting(text: string): Extraction {
       });
       return;
     }
+    line.is = 'text';
     const before = annotations.length;
+    const location = locationOf(readLine(body));
+    if (location) add({ kind: 'location', ...location });
     const ids = read(body, strength).map((d) => ({ d, id: add(d) }));
     line.facts = annotations.slice(before);
     const tests = ids.filter(({ d }) => d.kind === 'requirement');

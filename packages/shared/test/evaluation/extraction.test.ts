@@ -111,7 +111,7 @@ describe('plain-rule reading', () => {
     const only = (t: string) =>
       parsePosting(`Title\n${t}`).annotations.find((a) => a.kind === 'location');
     expect(only('Remote OR hybrid')).toMatchObject({
-      mode: 'hybrid',
+      mode: 'unspecified',
       residence: { rule: 'unspecified' },
     });
     expect(only('Remote, not available in Ohio')).toMatchObject({
