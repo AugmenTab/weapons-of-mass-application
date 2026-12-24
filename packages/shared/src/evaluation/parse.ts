@@ -141,7 +141,7 @@ const amounts = (text: string) =>
 
 /** Words that can stand around a pay figure without limiting where it applies. */
 const PAY_WORDS = new Set(
-  `a about additional addition all also an and annual annualized annually any anywhere applicable
+  `a about additional addition all also an and annual annualized annually annum any anywhere applicable
   approximately are around as at available base based be benefits between bonus bonuses budget but
   by candidate cash commensurate company compensation competitive contract day daily depending
   depends dental discretionary dollars doe dow eligible employees equity estimated excellent
@@ -224,8 +224,9 @@ function figureIs(sentence: string): 'pay' | 'award' | 'mixed' {
   const after = sentence.slice(at + m.length);
   if (/\bpackage\b/i.test(sentence)) return 'mixed';
   if (/\b(includ\w*|with)\b/i.test(sentence) && AWARD.test(sentence)) return 'mixed';
-  // In "$200,000+ equity" the sign may belong to the figure.
-  const extra = /^\+\s/.test(after) ? null : EXTRA.exec(after);
+  // In "$200,000+ equity" the sign may belong to the figure, with or without a space after it.
+  const attached = after.startsWith('+');
+  const extra = attached ? null : EXTRA.exec(after);
   const label = extra ? after.slice(0, extra.index) : after;
   if (!AWARD.test(`${before} ${label}`)) return 'pay';
   const salary = /\b(salary|base|wage)\b/i;
@@ -233,7 +234,7 @@ function figureIs(sentence: string): 'pay' | 'award' | 'mixed' {
   const comma = label.indexOf(',');
   const nearest = `${before} ${comma < 0 ? label : label.slice(0, comma)}`;
   if (!AWARD.test(nearest)) return salary.test(nearest) ? 'pay' : 'mixed';
-  return salary.test(nearest) || /^\+\s/.test(after) ? 'mixed' : 'award';
+  return salary.test(nearest) || attached ? 'mixed' : 'award';
 }
 
 /** Words that join a place to a figure. */
@@ -466,7 +467,9 @@ const aside = (text: string) => elsewhere(text) || ownSubject(text) || !/[\p{L}\
 const withoutFigures = (text: string) => text.replace(/[$€£]?\s?\d[\d,.]*\s?k?\b/gi, ' ');
 
 /** Reads one sentence of the posting, with or without a pay figure in it. */
-function readSentence(c: string): Place {
+function readSentence(sentence: string): Place {
+  // How pay is paid out says nothing about the work.
+  const c = FIGURE.test(sentence) ? sentence.replace(PAYOUT, ' ') : sentence;
   if (!FIGURE.test(c)) {
     const p = readPlace(c);
     if (p.unread && !p.modeUnclear && !p.placeUnclear && (aside(c) || !limits(c))) p.unread = false;
@@ -551,7 +554,6 @@ const COUNTED =
 /** Says nothing that could limit a figure or an offer beside it. */
 const neutral = (text: string) =>
   !limits(withoutFigures(text)) && !COUNTED.test(text) && amounts(text) === 0;
-const YEARLY = /\b(year|yr|yearly|annual)/i;
 /** Neutral, and names no award that a figure beside it could be. */
 const neutralToPay = (text: string) => neutral(text) && !AWARD.test(text);
 
@@ -680,33 +682,52 @@ function addPay(lines: ReadLine[], all: Sentence[], placeClear: boolean): void {
   }
   // A heading after a figure starts something else: "Benefits".
   const next = (s: Sentence) => (s.is === 'heading' ? true : known(s));
-  all.forEach((s, k) => {
+  const found = all.flatMap((s, k) => {
     const pay = s.is === 'text' ? payIn(s.text) : null;
-    const is = figureIs(s.text);
-    if (!pay) return;
+    if (!pay) return [];
+    const covers = periodOf(s.text);
+    // "$65" with no period is hardly a year's pay.
+    const small = Number(pay.max ?? pay.min) < 20_000;
+    const period = covers && (covers.stated || !small) ? covers.period : null;
+    const text = s.text.replace(PAYOUT, ' ');
+    const [is, place] = [figureIs(text), payPlace(text)];
+    return [{ s, k, pay, is, place, period, stated: covers?.stated === true }];
+  });
+  // No fact is suggested for a period nobody stated, but the figure still counts as unread pay:
+  // for every place when it names none, and for the figures that name none.
+  const skipped = found.filter((f) => f.is === 'pay' && f.period === null);
+  const anywhere = skipped.find((f) => f.place === null)?.s.text;
+  const besides = new Map(skipped.map((f) => [f.place, f.s.text]));
+  for (const { s, k, pay, is, place, period, stated } of found) {
+    if (period === null) continue;
+    let basis = is === 'mixed' ? ('total' as const) : pay.basis;
     if (is === 'award') {
-      // Most awards are paid once or over some years. One is only suggested when it is plainly
-      // yearly and of one kind; any other stays with the reader.
+      // Many awards are paid once. One is only suggested when it states a rate and is of one kind.
       const equity = /\b(equity|stock)\b/i.test(s.text);
       const bonus = /\bbonus(es)?\b/i.test(s.text);
-      if (!YEARLY.test(s.text) || /\bsign/i.test(s.text) || equity === bonus) return;
-      pay.basis = equity ? 'equity' : 'variable';
+      if (!stated || /\bsign/i.test(s.text) || equity === bonus) continue;
+      basis = equity ? 'equity' : 'variable';
     }
-    if (is === 'mixed') pay.basis = 'total';
-    // "$65" with no period is hardly a year's pay. Which period it is for is not said.
-    const small = Number(pay.max ?? pay.min) < 20_000;
-    const bare = pay.period === 'year' && small && !YEARLY.test(s.text);
-    let location =
-      is === 'mixed' || bare ? `Not clear: ${s.text}`.slice(0, 200).trim() : payPlace(s.text);
+    let location = is === 'mixed' ? `Not clear: ${s.text}`.slice(0, 200).trim() : place;
     if (location === null || /^[A-Z]{2}(, [A-Z]{2})*$/.test(location)) {
-      const by = beside(all, k, -1, known) ?? beside(all, k, 1, next) ?? under[k] ?? about;
+      const by =
+        beside(all, k, -1, known) ??
+        beside(all, k, 1, next) ??
+        under[k] ??
+        about ??
+        (is === 'pay'
+          ? (anywhere ?? (location === null ? skipped[0]?.s.text : besides.get(location)))
+          : undefined);
       if (by || (location === null && several)) {
         location = `Not clear: ${by ?? 'several places'}`.slice(0, 200).trim();
       }
     }
     // Alone on its line it cites the line; otherwise its own words.
-    lines[s.line]!.add({ ...pay, location }, figures.get(s.line)! > 1 ? s.at : undefined);
-  });
+    lines[s.line]!.add(
+      { ...pay, basis, period, location },
+      figures.get(s.line)! > 1 ? s.at : undefined,
+    );
+  }
 }
 
 function seniority(title: string) {
@@ -730,8 +751,37 @@ const amount = (raw: string, k: string | undefined) => {
   return k ? String(Number(n) * 1000) : n;
 };
 
-/** The first pay figure or range in a sentence. */
-function payIn(line: string): Omit<Extract<Draft, { kind: 'pay' }>, 'location'> | null {
+type Period = Extract<Annotation, { kind: 'pay' }>['period'];
+const RATES: [Period, RegExp][] = [
+  ['hour', /\b(hour|hr|hourly)\b|\/h/i],
+  ['day', /\b(day|daily)\b/i],
+  ['week', /\b(week|weekly)\b/i],
+  ['month', /\b(month|monthly)\b/i],
+  ['year', /\b(year|yr|yearly|annum|annual|annually|annualized)\b/i],
+];
+const OFTEN =
+  '(?:(?:(?:once|twice) )?(?:bi|semi)?-?(?:daily|weekly|monthly|annually)|quarterly|(?:(?:once|twice) )?(?:a|per|each|every)(?: other| two)? (?:day|week|month|quarter|year)s?)';
+/** How often pay is paid out, which is not the period an amount covers. */
+const PAYOUT = new RegExp(
+  `\\b(?:paid|payable)(?: out)?(?: in(?: equal)?| on a)? ${OFTEN}(?: (?:basis|installments?|instalments?|payments?))?\\b|\\b(?:with |in )?(?:equal )?${OFTEN} (?:payments?|payouts?|installments?|instalments?)\\b`,
+  'gi',
+);
+/** Several years, or a period no fact can hold. */
+const SPAN =
+  /\b(years|months|weeks|days|quarter|quarterly|fortnight\w*|project|once|one-time)\b|\b\w+-(year|month|week|day)\b|\b(bi|semi)-?(weekly|monthly|annual\w*)\b/i;
+
+/** The period the figure in a sentence covers, whether it is stated, or null when it is not clear. */
+function periodOf(sentence: string): { period: Period; stated: boolean } | null {
+  const rest = sentence.replace(PAYOUT, ' ');
+  if (SPAN.test(rest)) return null;
+  const rates = RATES.filter(([, r]) => r.test(rest)).map(([p]) => p);
+  if (rates.length === 1) return { period: rates[0]!, stated: true };
+  // "$100,000 paid monthly" may be a rate or a payout. A salary with no period at all is yearly.
+  return rates.length || rest !== sentence ? null : { period: 'year', stated: false };
+}
+
+/** The first pay figure or range in a sentence, without its period. */
+function payIn(line: string): Omit<Extract<Draft, { kind: 'pay' }>, 'location' | 'period'> | null {
   const l = line.toLowerCase();
   const pay =
     /([$€£])\s?(\d[\d,]*(?:\.\d+)?)\s?(k)?(?:\s*(?:-|–|—|to)\s*[$€£]?\s?(\d[\d,]*(?:\.\d+)?)\s?(k)?)?/i.exec(
@@ -742,22 +792,12 @@ function payIn(line: string): Omit<Extract<Draft, { kind: 'pay' }>, 'location'> 
   const low = amount(pay[2]!, pay[3] ?? (pay[4] ? pay[5] : undefined));
   const high = pay[4] ? amount(pay[4], pay[5]) : null;
   const upTo = /\b(up to|maximum|max)\b/.test(l);
-  const period = /\b(hour|hr|hourly)\b|\/h/.test(l)
-    ? 'hour'
-    : /\b(day|daily)\b/.test(l)
-      ? 'day'
-      : /\bmonth/.test(l)
-        ? 'month'
-        : /\bweek/.test(l)
-          ? 'week'
-          : 'year';
   return {
     kind: 'pay',
     min: upTo && !high ? null : low,
     max: high ?? (upTo ? low : null),
     currency,
     basis: /\b(total|ote)\b/.test(l) ? 'total' : /\bcontract\b/.test(l) ? 'contract' : 'base',
-    period,
     top: upTo ? 'maximum' : 'target',
   };
 }

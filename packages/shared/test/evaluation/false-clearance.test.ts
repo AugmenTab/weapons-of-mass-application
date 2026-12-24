@@ -689,7 +689,7 @@ describe('a suggested place counts only where the line says so plainly', () => {
     ],
   });
   /** Judges a listing with every location and pay fact as the parser suggested it. */
-  const suggested = (lines: Line[], more: string[]) => {
+  const suggested = (lines: Line[], more: string[], who = items) => {
     const p: Post = { lines: [...lines, ...more] };
     const { supplied, extraction } = build(p);
     const facts = parsePosting(supplied.text)
@@ -698,7 +698,7 @@ describe('a suggested place counts only where the line says so plainly', () => {
     expect(facts.length).toBeGreaterThan(0);
     const annotations = [...extraction.annotations, ...facts];
     const ignored = extraction.ignored.filter((r) => r.end > r.start);
-    return judge({ ...p, over: { annotations, ignored } }, { items });
+    return judge({ ...p, over: { annotations, ignored } }, { items: who });
   };
   const alone = GOOD.slice(0, 2);
   const pay = (line: string) => {
@@ -1393,6 +1393,122 @@ describe('a suggested place counts only where the line says so plainly', () => {
     for (const plan of ['plus 401(k)', 'plus 401k', 'and 401(k)', 'plus dental, 401k']) {
       expect(reads([`Max $100,000 ${plan}.`]), plan).toEqual(['reject + below_minimum']);
       expect(reads([`Max $200,000 ${plan}.`]), plan).toEqual(['continue + reaches_minimum']);
+    }
+  });
+
+  const facts = (line: string) =>
+    parsePosting(`Engineer\n${line}`).annotations.flatMap((a) =>
+      a.kind === 'pay' ? [`${a.basis} ${a.max ?? a.min} ${a.period}`] : [],
+    );
+  it('how often pay is paid out is not the period it covers', () => {
+    for (const often of [
+      'paid monthly',
+      'paid weekly',
+      'paid out monthly',
+      'paid biweekly',
+      'paid twice a month',
+      'paid twice monthly',
+      'paid every month',
+      'payable in monthly installments',
+      'with monthly payments',
+    ]) {
+      for (const line of [
+        `Base salary up to $100,000 per year, ${often}.`,
+        `Base salary up to $100,000 per year ${often}.`,
+        `Base salary up to $100,000 per year (${often}).`,
+        `Annual base salary up to $100,000, ${often}.`,
+        `Base salary up to $100,000 per annum, ${often}.`,
+      ]) {
+        expect(facts(line), line).toEqual(['base 100000 year']);
+        expect(reads([line]), line).toEqual(['reject + below_minimum']);
+      }
+      for (const line of [
+        `Annual bonus: $20,000 per year, ${often}.`,
+        `Annual bonus up to $20,000 ${often}.`,
+      ]) {
+        expect(facts(line), line).toEqual(['variable 20000 year']);
+      }
+      // Without a rate, the payout may be all there is, so no period is made up.
+      expect(facts(`Base salary up to $100,000, ${often}.`), often).toEqual([]);
+    }
+  });
+  it('a yearly bonus never meets a monthly minimum, and a monthly one does', () => {
+    const monthly = profile({
+      preferences: [
+        ...profile().preferences,
+        {
+          ...known,
+          id: 'min',
+          kind: 'compensation',
+          channel: 'any',
+          arrangement: 'any',
+          employer: null,
+          minimum: { amount: '3000', currency: 'USD' },
+          basis: 'variable',
+          period: 'month',
+        },
+      ],
+    });
+    const codes = (line: string) =>
+      suggested(alone, ['Remote in Ohio', line], monthly)
+        .sources[0]!.findings.filter((f) => f.dimension === 'compensation')
+        .map((f) => f.code);
+    expect(codes('Annual bonus: $20,000 per year, paid monthly.')).toEqual(['pay_not_comparable']);
+    expect(codes('Annual bonus up to $20,000 paid monthly.')).toEqual(['pay_not_comparable']);
+    expect(facts('Monthly bonus of $4,000.')).toEqual(['variable 4000 month']);
+    expect(codes('Monthly bonus of $4,000.')).toEqual(['reaches_minimum']);
+    expect(codes('Bonus up to $2,000 per month.')).toEqual(['below_minimum']);
+  });
+  it('the rate a figure states is kept', () => {
+    expect(facts('Base salary $10,000 per month.')).toEqual(['base 10000 month']);
+    expect(facts('$2,000 weekly.')).toEqual(['base 2000 week']);
+    expect(facts('$75 per hour, paid weekly.')).toEqual(['base 75 hour']);
+    expect(facts('Paid hourly at $75 per hour.')).toEqual(['base 75 hour']);
+    expect(facts('$160,000 - $200,000')).toEqual(['base 200000 year']);
+  });
+  it('an amount over several years, or of no clear period, is not suggested', () => {
+    for (const line of [
+      'Equity: $200,000 over 4 years.',
+      'Equity: $200,000 over four years.',
+      'Equity: $200,000 vesting annually over 4 years.',
+      '$200,000 four-year equity grant.',
+      'Annual equity: $200,000 over 4 years.',
+      'Base salary $200,000 over 2 years.',
+      'Base salary $200,000 every two years.',
+      'Max $65.',
+      '$2,000 per week or month.',
+      'Quarterly bonus of $5,000.',
+    ]) {
+      expect(facts(line), line).toEqual([]);
+      for (const got of reads([line])) expect(got, line).toMatch(/ \+ pay_not_comparable$/);
+    }
+    // It is not forgotten either: another base figure settles nothing beside it.
+    for (const parts of [
+      ['Max $100,000.', 'Base salary $400,000 over 2 years.'],
+      ['Base salary $400,000 over 2 years.', 'Max $100,000.'],
+      ['Max $200,000.', 'Max $65.'],
+    ]) {
+      for (const got of reads(parts)) expect(got).toMatch(/ \+ pay_location_unclear$/);
+    }
+    for (const got of reads(['Max $100,000.', 'Equity: $200,000 over 4 years.'])) {
+      expect(got).toMatch(/ \+ below_minimum$/);
+    }
+    // One for another place leaves a figure that names its own place alone.
+    expect(reads(['Ohio: max $200,000.', 'Canada: max $65.'])).toEqual([
+      'continue + reaches_minimum',
+    ]);
+  });
+  it('a plus sign on the figure is unclear with or without a space after it', () => {
+    for (const kind of ['equity', 'bonus', '(equity)']) {
+      for (const line of [`$200,000+ ${kind}.`, `$200,000+${kind}.`, `$200k+${kind}.`]) {
+        expect(reads(['Base salary max $100,000.', line]), line).toEqual([
+          'reject + below_minimum',
+        ]);
+        expect(reads([line])[0], line).not.toMatch(/minimum/);
+      }
+    }
+    for (const line of ['$200,000 + equity.', '$200,000 +equity.', '$200,000 plus equity.']) {
+      expect(reads([line]), line).toEqual(['continue + reaches_minimum']);
     }
   });
 });
