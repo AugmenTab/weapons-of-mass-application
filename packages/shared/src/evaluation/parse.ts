@@ -122,8 +122,12 @@ const FIGURES = /[$€£]\s?\d[\d,.]*\s?k?\b(?:\s*(?:-|–|—|to)\s*[$€£]?\s
 /** Sentences. "U.S." does not end one. */
 const clauses = (line: string) =>
   line.split(/(?<=[.!?])(?<!\bu\.s\.)\s+|\s*[;|•]\s*/i).filter((c) => c.trim());
-/** Numbers that are no amount: a list marker, "100%", "401(k)". */
-const NO_AMOUNT = /^\W*\d{1,2}[.)](?=\s|$)|\b100\s?%|\b401\s?\(?k\b\)?/gi;
+/**
+ * Numbers that are no amount: a list marker, "100%", and "401(k)" where it is named like a benefit.
+ * "Up to 401k" or "401k USD" may be money.
+ */
+const NO_AMOUNT =
+  /^\W{0,10}\d{1,2}[.)](?=\s|$)|\b100\s?%|(?<=^\W{0,10}|[,(+&]\s*|\b(?:plus|and|with|offer|including)\s+)401\s?\(?k\b\)?(?!\s*(?:usd|dollars|eur|gbp|per|a|an)\b|\s*[/$€£])/gi;
 /**
  * How many separate amounts a text gives. A range is one. Any other number counts too, because
  * "up to 200000" is as much a second amount as "up to $200,000".
@@ -203,19 +207,33 @@ function payPlace(sentence: string): string | null {
 /** Pay on top of the salary, or beside it. */
 const AWARD =
   /\b(bonus(es)?|equity|stock|sign|signing|benefits?|insurance|health|medical|dental|vision|retirement|vacation|budget|discretionary|additional|addition|performance)\b/i;
+/** Something named as an extra: "plus equity", "and a signing bonus". */
+const EXTRA = new RegExp(
+  `(?:\\b(?:plus|and|as well as)\\b|\\+)\\s*(?:\\w+ ){0,4}?${AWARD.source}`,
+  'i',
+);
 /**
- * What the figure in a sentence is: pay, an award beside the pay, or possibly both together. An
- * award named after "plus" or a comma stands beside the figure and does not change it.
+ * What the figure in a sentence is: pay, an award beside the pay, or possibly either. An award
+ * named with the figure is a label for it, as in "$200,000 (equity)", unless it is plainly an
+ * extra, as in "$200,000 (plus equity)".
  */
 function figureIs(sentence: string): 'pay' | 'award' | 'mixed' {
   const m = sentence.match(FIGURES)?.[0] ?? '';
   const at = sentence.indexOf(m);
-  const after = sentence.slice(at + m.length).split(/[,(+]|\b(?:plus|and)\b/i)[0]!;
-  const direct = `${sentence.slice(0, at)} ${after}`;
+  const before = sentence.slice(0, at);
+  const after = sentence.slice(at + m.length);
   if (/\bpackage\b/i.test(sentence)) return 'mixed';
   if (/\b(includ\w*|with)\b/i.test(sentence) && AWARD.test(sentence)) return 'mixed';
-  if (!AWARD.test(direct)) return 'pay';
-  return /\b(salary|base|wage)\b/i.test(direct) ? 'mixed' : 'award';
+  // In "$200,000+ equity" the sign may belong to the figure.
+  const extra = /^\+\s/.test(after) ? null : EXTRA.exec(after);
+  const label = extra ? after.slice(0, extra.index) : after;
+  if (!AWARD.test(`${before} ${label}`)) return 'pay';
+  const salary = /\b(salary|base|wage)\b/i;
+  // "$200,000 base, bonus and stock": the figure has its label, and a list follows.
+  const comma = label.indexOf(',');
+  const nearest = `${before} ${comma < 0 ? label : label.slice(0, comma)}`;
+  if (!AWARD.test(nearest)) return salary.test(nearest) ? 'pay' : 'mixed';
+  return salary.test(nearest) || /^\+\s/.test(after) ? 'mixed' : 'award';
 }
 
 /** Words that join a place to a figure. */
@@ -533,6 +551,7 @@ const COUNTED =
 /** Says nothing that could limit a figure or an offer beside it. */
 const neutral = (text: string) =>
   !limits(withoutFigures(text)) && !COUNTED.test(text) && amounts(text) === 0;
+const YEARLY = /\b(year|yr|yearly|annual)/i;
 /** Neutral, and names no award that a figure beside it could be. */
 const neutralToPay = (text: string) => neutral(text) && !AWARD.test(text);
 
@@ -664,12 +683,19 @@ function addPay(lines: ReadLine[], all: Sentence[], placeClear: boolean): void {
   all.forEach((s, k) => {
     const pay = s.is === 'text' ? payIn(s.text) : null;
     const is = figureIs(s.text);
-    // There is no kind of pay fact for a bonus or equity alone, so it stays with the reader.
-    if (!pay || is === 'award') return;
+    if (!pay) return;
+    if (is === 'award') {
+      // Most awards are paid once or over some years. One is only suggested when it is plainly
+      // yearly and of one kind; any other stays with the reader.
+      const equity = /\b(equity|stock)\b/i.test(s.text);
+      const bonus = /\bbonus(es)?\b/i.test(s.text);
+      if (!YEARLY.test(s.text) || /\bsign/i.test(s.text) || equity === bonus) return;
+      pay.basis = equity ? 'equity' : 'variable';
+    }
     if (is === 'mixed') pay.basis = 'total';
     // "$65" with no period is hardly a year's pay. Which period it is for is not said.
     const small = Number(pay.max ?? pay.min) < 20_000;
-    const bare = pay.period === 'year' && small && !/\b(year|yr|yearly|annual)/i.test(s.text);
+    const bare = pay.period === 'year' && small && !YEARLY.test(s.text);
     let location =
       is === 'mixed' || bare ? `Not clear: ${s.text}`.slice(0, 200).trim() : payPlace(s.text);
     if (location === null || /^[A-Z]{2}(, [A-Z]{2})*$/.test(location)) {

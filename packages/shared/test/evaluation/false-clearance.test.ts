@@ -1327,4 +1327,72 @@ describe('a suggested place counts only where the line says so plainly', () => {
     expect(reads(['Max $2,000 per year.'])).toEqual(['reject + below_minimum']);
     expect(reads(['Max $100,000.'])).toEqual(['reject + below_minimum']);
   });
+
+  it('a label says what an amount is, wherever it stands', () => {
+    const base = 'Base salary max $100,000.';
+    for (const kind of ['equity', 'stock', 'signing bonus', 'annual bonus']) {
+      for (const label of [
+        `(${kind})`,
+        `[${kind}]`,
+        `- ${kind}`,
+        `– ${kind}`,
+        `/ ${kind}`,
+        `in ${kind}`,
+        `per year (${kind})`,
+        `(target ${kind})`,
+      ]) {
+        const [high, low] = [`$200,000 ${label}.`, `Up to $25,000 ${label}.`];
+        expect(reads([base, high]), high).toEqual(['reject + below_minimum']);
+        expect(reads([high, base]), high).toEqual(['reject + below_minimum']);
+        expect(reads([high]), high).toEqual(['continue + pay_not_comparable']);
+        expect(reads([low]), low).toEqual(['continue + pay_not_comparable']);
+      }
+      // Not plainly a label, and not plainly something extra.
+      for (const line of [`Max $100,000, ${kind}.`, `Max $200,000+ ${kind}.`]) {
+        expect(reads([line])[0], line).toMatch(
+          /^continue \+ pay_(not_comparable|location_unclear)$/,
+        );
+      }
+      for (const extra of [
+        `(plus ${kind})`,
+        `plus ${kind}`,
+        `+ ${kind}`,
+        `and ${kind}`,
+        `(and ${kind})`,
+        `plus 401(k) and ${kind}`,
+      ]) {
+        const line = `Base salary up to $100,000 ${extra}.`;
+        expect(reads([line]), line).toEqual(['reject + below_minimum']);
+        expect(reads([`Up to $200,000 ${extra}.`]), extra).toEqual(['continue + reaches_minimum']);
+      }
+    }
+  });
+  it('a yearly award is suggested as what it is, and one of no stated period is not', () => {
+    const pays = (line: string) =>
+      parsePosting(`Engineer\n${line}`).annotations.flatMap((a) =>
+        a.kind === 'pay' ? [[a.basis, a.period, a.max ?? a.min]] : [],
+      );
+    expect(pays('Annual bonus up to $20,000.')).toEqual([['variable', 'year', '20000']]);
+    expect(pays('$200,000 per year (equity).')).toEqual([['equity', 'year', '200000']]);
+    expect(pays('Signing bonus up to $20,000.')).toEqual([]);
+    expect(pays('$200,000 (stock).')).toEqual([]);
+    expect(pays('Bonus and equity up to $50,000 per year.')).toEqual([]);
+  });
+  it('401k is a plan only where it can be nothing else', () => {
+    for (const parts of [
+      ['Max $100,000.', 'Up to 401k USD.'],
+      ['Max $100,000 or 401k USD.'],
+      ['Max $100,000.', 'USD 401k.'],
+      ['Max $100,000, 401k USD.'],
+      ['Max $100,000.', 'Max 401k.'],
+      ['Max $100,000 or 401k.'],
+      ['Max $100,000.', '401k per year.'],
+    ]) {
+      expect(reads(parts), parts.join(' ')).toEqual(['continue + pay_location_unclear']);
+    }
+    for (const plan of ['plus 401(k)', 'plus 401k', 'and 401(k)', 'plus dental, 401k']) {
+      expect(reads([`Max $100,000 ${plan}.`]), plan).toEqual(['reject + below_minimum']);
+      expect(reads([`Max $200,000 ${plan}.`]), plan).toEqual(['continue + reaches_minimum']);
+    }
+  });
 });
