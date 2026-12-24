@@ -5,7 +5,12 @@ Leads are openings you supply yourself. WoMA keeps the text, helps you record wh
 ## Use it
 
 1. **Leads → Add a lead.** Choose the kind of work and paste the full text. You can save an address alone, but it cannot be judged. Sign-in details and tokens are removed from the address.
-2. **Read it.** Each fact cites the line it stands on. *Suggest facts* applies plain rules and always leaves the checking to you. Mark every other line as *Nothing relevant*, say how complete the text is, and tick that you checked it.
+2. **Record what it says.** WoMA does not read the posting for you.
+   - Select words with the mouse, or with Shift and the arrow keys, choose *Record a fact* and say what they state. One passage can hold several facts. *Undo* takes back one step at a time.
+   - *Work line by line* offers the same without selecting anything.
+   - *Import a draft* takes facts you already have in the format below. Each claim is shown beside its words, compared with what you recorded, and added only if you choose it.
+   - A fact accounts for its own words and nothing else. *Go through what is left* lists the passages nobody has read, so you can set them aside together.
+   - Tick that you checked the facts, then *Save and evaluate*. Facts you have not checked never clear or reject a lead, and the last ones you did check still count.
 3. **Evaluate.** The result is one of:
    - **Reject**: a proven reason, with the words it rests on.
    - **Review: look something up**: evidence is missing, unclear or contradictory.
@@ -22,12 +27,14 @@ Leads are openings you supply yourself. WoMA keeps the text, helps you record wh
 - An AI product, an offered assistant, agents that implement, and permission to delegate are four different facts. Only the last two together clear a technology you would not write by hand, and not when the listing is vague or contradicts itself about who repairs it.
 - Your veto on writing or learning a technology by hand holds regardless of pay.
 - Limits you did not set are shown and never enforced.
-- Pay changes the pay finding and nothing else. A figure for your home state is used before one for everywhere, and one for another state never counts. If it is not clear which applies, pay is left to verify. *Suggest facts* keeps words such as "outside Ohio" or "in Canada" with the figure, and such a figure neither meets nor misses your minimum. It settles a place or a way of working only when the whole sentence is in a plain form it knows and nothing beside it is unread. It reads the posting sentence by sentence, and a line break never settles anything a full stop would not. Each sentence with a pay figure becomes its own fact, except a bonus, equity or other award: that is suggested only when it states its own rate, and never as base pay. A figure whose period is not clear is not suggested, but it leaves open any figure of the same kind and currency whose place it may share. How often pay is paid out is not taken for the period. Anything else is left open for you.
+- Pay changes the pay finding and nothing else. A figure for your home state is used before one for everywhere, and one for another state never counts. You say where each figure applies: everywhere, only in some states, everywhere but some states, or unclear. If it is not clear which applies, pay is left to verify.
+- One checked fact that rules the job out rejects it, even if the rest is unread. Clearing a job takes a complete text with every passage read or set aside.
+- What you checked stands. A newer draft, a newer text or a failed look cannot undo a rejection until you check facts for it. It does hold back a lead that was clear.
 - Several listings of one job are judged one by one. A reason found on one never clears or silently rejects another. Waiving a point does not clear a lead while another listing proves a reason to reject the job. Only a waived technology point also counts on the other listings.
 
 ## What is kept
 
-Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by an older set of rules stay readable.
+Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by the older rules (`evaluation/1`) stay readable and still compute to the same result with those rules. New ones use `evaluation/2`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
 
 All of it is in the database, so your encrypted backup includes it.
 
@@ -35,6 +42,58 @@ All of it is in the database, so your encrypted backup includes it.
 
 **Leads → Pilot calculator** projects what a small paid service would leave per period and per hour, before taxes. An empty box means unknown, and the result then says so. Nothing is saved.
 
+## Draft format
+
+A draft is JSON with the facts and, if any, the requirements where one of several is enough:
+
+```json
+{
+  "facts": [
+    { "quote": "Master's degree", "fact": { "kind": "requirement", "strength": "required", "needs": { "test": "education", "level": "master", "field": null } } },
+    { "quote": "or five years with Python.", "fact": { "kind": "requirement", "strength": "required", "needs": { "test": "experience", "competency": "Python", "months": 60, "wording": "at_least" } } }
+  ],
+  "alternatives": [{ "strength": "required", "facts": [0, 1] }]
+}
+```
+
+- `quote` is copied exactly and appears once in the text. Take more words around it if it repeats.
+- `alternatives` names facts by position, counting from 0.
+- `observation_id`, `sha256` and `revision` may be added. They then have to match the text you import into.
+- Nothing else is accepted: no ids, offsets, check marks, completeness or decisions. If one part is wrong, nothing is imported.
+
+Every kind of fact (`?` marks a field that may be left out):
+
+```text
+{ kind: "title", where: "advertised" | "role", seniority: "intern" | "junior" | "mid" | "senior" | "lead" | "staff" | "principal" | "manager" | "director" | "executive" | "unstated" }
+{ kind: "party", role: "employer" | "end_client" | "payroll_agency" | "publisher", name: text }
+{ kind: "party_withheld", role: "employer" | "end_client" }
+{ kind: "hiring_for", value: "own_team" | "client" | "unclear" }
+{ kind: "original_link" }
+{ kind: "duty", duty: "role_work" | "technical_support" | "customer_conversation" | "volunteering" | "field_observation" | "site_visit" | "office_attendance" | "restaurant_service" | "retail_service" | "warehouse_work" | "other_operational_labor" | "unclassified", obligation: "required" | "optional" | "unclear", attendance: "in_person" | "remote" | "unclear" | "not_stated", cadence: "once" | "recurring" | "unclear" | "not_stated", location: text | null }
+{ kind: "presence", what: "offsite" | "onboarding" | "relocation", obligation: "required" | "optional" | "unclear", cadence: "once" | "recurring" | "unclear" | "not_stated" }
+{ kind: "location_badge", mode: "remote" | "hybrid" | "onsite" | "unspecified" }
+{ kind: "location", mode: "remote" | "hybrid" | "onsite" | "unspecified", residence: { rule: "anywhere_us" } | { rule: "only", states: [state code, ...] } | { rule: "except", states: [state code, ...] } | { rule: "including", states: [state code, ...] } | { rule: "outside_us" } | { rule: "unspecified" } }
+{ kind: "requirement", strength: "required" | "preferred" | "unclear", needs: { test: "experience", competency: text | null, months: integer 1-600, wording: "at_least" | "typical" } | { test: "skill", competency: text, level: "familiar" | "proficient" | "independent" } | { test: "education", level: "secondary" | "associate" | "bachelor" | "master" | "doctorate", field: text | null } | { test: "credential", name: text, type: "license" | "certification" | "clearance" | "other" } | { test: "cohort", from: text | null, to: text | null } | { test: "authorization", what: "work_authorization" | "no_sponsorship" | "citizenship" } | { test: "other", summary: text } }
+{ kind: "technology", name: text, demand: "in_use" | "hand_coding" | "learning" | "independent_repair", strength: "required" | "preferred" | "unclear" }
+{ kind: "workflow", fact: "ai_product" | "assistance_offered" | "assistance_required" | "agent_implementation" | "delegation_permitted" | "independent_repair", value: "yes" | "no" | "unclear" }
+{ kind: "workload", what: "typical_hours" | "peak_hours" | "weekend_work" | "on_call" | "response_minutes" | "meeting_hours" | "overtime" | "interruptions" | "customer_load" | "monitoring" | "throughput" | "repair_hours" | "time_zone_overlap_hours", value: number 0-100000 | null, obligation: "required" | "optional" | "unclear" }
+{ kind: "work_style", what: "bounded_tasks" | "heavy_ownership" | "forced_output" | "repetitive_work" }
+{ kind: "pay", min: text | null, max: text | null, currency: text, basis: "base" | "total" | "variable" | "equity" | "contract", period: "hour" | "day" | "week" | "month" | "year" | "project", top: "maximum" | "target", location: text | null, scope?: { applies: "general" } | { applies: "included", states: [state code, ...] } | { applies: "excluded", states: [state code, ...] } | { applies: "unknown" } }
+{ kind: "deadline", on: text }
+{ kind: "term", term: "overlap_hours" | "required_availability" | "exclusivity" | "problem" | "decision_maker" | "budget" | "deliverable" | "escalation_window" | "incident_liability" | "support_capacity" | "billable_unit" | "volume_commitment" | "unit_price" | "input_structure" | "output_schema" | "acceptance_test" | "revision_cap" | "payment_terms" | "fees" | "permitted_tools" | "automation" | "confidentiality" | "reuse_rights" | "demand_signal" | "experiment", says: "stated" | "forbidden" | "unclear" }
+```
+
 ## Models
 
-`packages/llm/src/lead-extraction.ts` can turn a model's reading into an unchecked draft, but no screen or route uses it, and the model gate refuses every live call ([inference.md](inference.md)). It is tested with a fake.
+Reading by a model is switched off, and everything above works without it. `packages/llm/src/lead-extraction.ts` can turn a model's reply into the same kind of unchecked draft, through the same checks as an import. No screen or route uses it, and the model gate refuses every live call ([inference.md](inference.md)). It is tested with a fake only, so how well a model would read real postings is **unmeasured**.
+
+## How the text rules were removed
+
+Until Phase 04R, *Suggest facts* guessed facts from the wording. That code is gone, and nothing replaces it behind the scenes. Its tests were handled as follows.
+
+| | Tests |
+| --- | --- |
+| Removed with the text rules | 220 |
+| Kept, now with recorded facts instead of guessed ones | 82 |
+
+The postings from the removed tests are kept as data in `packages/shared/test/evaluation/corpus`, and 27 evaluations saved by the old code in `packages/shared/test/evaluation/saved` have to compute to the same result.

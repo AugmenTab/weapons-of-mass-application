@@ -1,7 +1,17 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { InferenceDeniedError } from '@wma/shared';
-import type { Extraction } from '@wma/shared/evaluation';
-import { createLlmClient, FakeLlm, readLead, scoreReading } from '../src';
+import { resolveDraft, type Extraction } from '@wma/shared/evaluation';
+import cases from '../../shared/test/evaluation/corpus/cases.json';
+import {
+  createLlmClient,
+  EXAMPLES,
+  FACT_SHAPES,
+  FakeLlm,
+  LEAD_EXTRACTION_PROMPT,
+  readLead,
+  scoreReading,
+} from '../src';
 
 const TEXT = `Tools Engineer
 Master's degree or five years of Haskell.
@@ -32,7 +42,7 @@ describe('model reading (fake only)', () => {
     if (!r.ok) throw new Error(r.reason);
     expect(r.extraction).toMatchObject({
       method: 'model',
-      producer: 'lead-extraction/v1',
+      producer: 'lead-extraction/v2',
       reviewed: false,
       completeness: 'partial',
     });
@@ -89,27 +99,98 @@ describe('model reading (fake only)', () => {
     });
   });
 
-  it('counts what a version missed and made up', async () => {
-    const r = await read(good);
-    if (!r.ok) throw new Error();
-    const reference: Extraction = { ...r.extraction, method: 'manual', reviewed: true };
-    const worse = {
-      ...r.extraction,
-      annotations: [
-        r.extraction.annotations[0]!,
-        { ...r.extraction.annotations[1]!, needs: { ...years.needs, months: 24 } } as never,
-      ],
+  it('a model reply and a pasted draft pass the same checks and say the same', async () => {
+    for (const c of cases) {
+      const model = await readLead(new FakeLlm([c.output]), c.text);
+      const pasted = resolveDraft(c.text, c.output, {
+        method: 'manual',
+        producer: 'owner-draft/1',
+        prefix: 'm',
+      });
+      if (!model.ok || !pasted.ok) throw new Error(c.id);
+      const { method, producer, ...rest } = model.extraction;
+      expect([c.id, method, producer]).toEqual([c.id, 'model', LEAD_EXTRACTION_PROMPT]);
+      expect(pasted.extraction).toMatchObject(rest);
+    }
+  });
+
+  it('the documented draft format is the contract', () => {
+    const doc = readFileSync(
+      new URL('../../../docs/personal/evaluation.md', import.meta.url),
+      'utf8',
+    );
+    const listed = /```text\n([\s\S]*?)\n```/.exec(doc)![1]!.split('\n');
+    expect(listed).toEqual([...FACT_SHAPES]);
+  });
+
+  it('teaches the actual shapes, with examples that pass the same checks', async () => {
+    expect(FACT_SHAPES.length).toBeGreaterThan(15);
+    const llm = new FakeLlm([{ facts: [], alternatives: [] }]);
+    await readLead(llm, TEXT);
+    const { system } = llm.calls[0]!;
+    for (const s of FACT_SHAPES) expect(system).toContain(s);
+    expect(system).toContain('months: integer 1-600');
+    expect(system).toContain('basis: "base" | "total" | "variable" | "equity" | "contract"');
+    for (const e of EXAMPLES) {
+      expect(system).toContain(e.text);
+      expect(await readLead(new FakeLlm([e.output]), e.text)).toMatchObject({ ok: true });
+    }
+    // The answers to the example postings are test data and are never shown to a model.
+    for (const c of cases) expect(system).not.toContain(c.text.split('\n')[1]!);
+  });
+
+  describe('scoring a version', () => {
+    const reference = async () => {
+      const r = await read(good);
+      if (!r.ok) throw new Error();
+      return { ...r.extraction, method: 'manual', reviewed: true } as Extraction;
     };
-    expect(scoreReading(reference, r.extraction)).toMatchObject({
+    const perfect = {
       matched: 2,
       missed: 0,
       unsupported: 0,
+      wrong_evidence: 0,
+      groups: { matched: 1, missed: 0, unsupported: 0 },
+    };
+    it('matches the same facts whatever their ids, order or field order', async () => {
+      const ref = await reference();
+      const [a, b] = ref.annotations;
+      const flipped = Object.fromEntries(Object.entries({ ...b!, id: 'y' }).reverse());
+      const other = {
+        ...ref,
+        annotations: [flipped, { ...a!, id: 'x' }],
+        groups: [{ ...ref.groups[0]!, members: ['y', 'x'] }],
+      } as Extraction;
+      expect(scoreReading(ref, other)).toMatchObject(perfect);
     });
-    expect(scoreReading(reference, worse)).toEqual({
-      producer: 'lead-extraction/v1',
-      matched: 1,
-      missed: 1,
-      unsupported: 1,
+    it('counts a changed value, a repeat, wrong words and a lost group', async () => {
+      const ref = await reference();
+      const [a, b] = ref.annotations;
+      const changed = { ...b!, needs: { ...years.needs, months: 24 } } as typeof b;
+      const score = (over: Partial<Extraction>) => scoreReading(ref, { ...ref, ...over });
+      expect(score({ annotations: [a!, changed!] })).toMatchObject({
+        matched: 1,
+        missed: 1,
+        unsupported: 1,
+        groups: { matched: 0, missed: 1, unsupported: 1 },
+      });
+      expect(score({ annotations: [a!, b!, { ...b!, id: 'again' }] })).toMatchObject({
+        ...perfect,
+        unsupported: 1,
+      });
+      expect(score({ annotations: [a!, { ...b!, evidence: a!.evidence }] })).toMatchObject({
+        ...perfect,
+        wrong_evidence: 1,
+      });
+      expect(score({ groups: [] })).toMatchObject({
+        ...perfect,
+        groups: { matched: 0, missed: 1, unsupported: 0 },
+      });
+      expect(score({ groups: [{ ...ref.groups[0]!, strength: 'preferred' }] }).groups).toEqual({
+        matched: 0,
+        missed: 1,
+        unsupported: 1,
+      });
     });
   });
 });
