@@ -1,0 +1,27 @@
+{
+  "about": "Every ordered choice of three sentences (3360), each joined with a space, a line break or a blank line.",
+  "sentences": [
+    "Remote in Ohio.",
+    "Remote nationwide.",
+    "Fully remote.",
+    "Hybrid in Ohio.",
+    "Hybrid is not available.",
+    "Not remote.",
+    "Except Ohio.",
+    "Must be based in California.",
+    "Ohio residents are eligible.",
+    "Max $100,000.",
+    "Ohio: max $200,000.",
+    "Must live in Texas, max $200,000.",
+    "Applies in Canada.",
+    "This ends in March.",
+    "We make paper.",
+    "Full time."
+  ],
+  "never": [
+    "A line break may leave a decision open. It may not change one decision into another.",
+    "Directly after the only remote offer, a sentence in `leaves_open` keeps the work mode open."
+  ],
+  "leaves_open": ["This ends in March.", "Must be based in California.", "Not remote."],
+  "joins": [" ", "\n", "\n\n"]
+}
