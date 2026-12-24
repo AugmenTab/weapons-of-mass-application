@@ -642,6 +642,10 @@ describe('suggested pay for everywhere but a place', () => {
       'Max $200,000 in Ohio',
       'Base salary range: up to $200,000',
       'Up to $200,000, not negotiable',
+      'The base salary for this role is $200,000 plus equity and benefits.',
+      'Max $200,000 nationwide',
+      'Max $200,000 in the U.S.',
+      'Fully remote in Ohio. Max $200,000.',
     ].map((l) => [l.replaceAll('$', 'USD '), l]),
   )('a figure that does apply still does: %s', (_n, line) => {
     expect(accepted(line)).toEqual(['reaches_minimum']);
@@ -662,7 +666,123 @@ describe('suggested pay for everywhere but a place', () => {
       return a?.kind === 'location' ? a.residence : undefined;
     };
     expect(rule('Remote, outside Ohio')).toEqual({ rule: 'except', states: ['OH'] });
-    expect(rule('Remote everywhere but Ohio')).toEqual({ rule: 'unspecified' });
+    expect(rule('Remote everywhere but Ohio')).toEqual({ rule: 'except', states: ['OH'] });
     expect(rule('Fully remote in Ohio')).toEqual({ rule: 'including', states: ['OH'] });
+  });
+});
+
+describe('a suggested place counts only where the line says so plainly', () => {
+  const items = profile({
+    preferences: [
+      ...profile().preferences,
+      {
+        ...known,
+        id: 'min',
+        kind: 'compensation',
+        channel: 'any',
+        arrangement: 'any',
+        employer: null,
+        minimum: { amount: '150000', currency: 'USD' },
+        basis: 'base',
+        period: 'year',
+      },
+    ],
+  });
+  /** Judges a listing with every location and pay fact as the parser suggested it. */
+  const suggested = (lines: Line[], more: string[]) => {
+    const p: Post = { lines: [...lines, ...more] };
+    const { supplied, extraction } = build(p);
+    const facts = parsePosting(supplied.text)
+      .annotations.filter((a) => a.kind === 'pay' || (a.kind === 'location' && !lines[2]))
+      .map((a, i) => ({ ...a, id: `s-${i}` }));
+    expect(facts.length).toBeGreaterThan(0);
+    const annotations = [...extraction.annotations, ...facts];
+    return judge({ ...p, over: { annotations } }, { items });
+  };
+  const alone = GOOD.slice(0, 2);
+  const pay = (line: string) => {
+    const r = suggested(GOOD, [line]);
+    return [
+      r.action,
+      ...r.sources[0]!.findings.filter((f) => f.dimension === 'compensation').map((f) => f.code),
+    ].join(' ');
+  };
+
+  const cases: ((n: string) => string)[] = [
+    (n) => `Canada: max ${n}`,
+    (n) => `Max ${n} in Canada`,
+    (n) => `Max ${n} (Canada)`,
+    (n) => `Max ${n}, Toronto`,
+    (n) => `In Canada, max ${n}`,
+    (n) => `Max ${n} for Tier 2`,
+    (n) => `Max ${n} for San Francisco hires`,
+    (n) => `Max ${n}. This applies in Canada.`,
+    (n) => `Max ${n} in Canada. Remote in Ohio.`,
+    (n) => `Max ${n} in California`,
+    (n) => `Max ${n} outside Ohio`,
+    (n) => `OR: max ${n}`,
+  ];
+  it.each(cases.map((of) => [of('N'), of] as const))(
+    'pay for elsewhere settles nothing, below or above the minimum: %s',
+    (_n, of) => {
+      expect(pay(of('$100,000'))).toBe('continue pay_location_unclear');
+      expect(pay(of('$200,000'))).toBe('continue pay_location_unclear');
+    },
+  );
+  it('pay without a place, or at home, still settles it', () => {
+    for (const of of [
+      (n: string) => `Max ${n}`,
+      (n: string) => `Max ${n} in Ohio`,
+      (n: string) => `Ohio: max ${n}`,
+      (n: string) => `Max ${n} in Columbus, OH. Canada: max $1.`,
+    ]) {
+      expect(pay(of('$100,000'))).toBe('reject below_minimum');
+      expect(pay(of('$200,000'))).toBe('continue reaches_minimum');
+    }
+  });
+
+  const place = (line: string) => {
+    const a = parsePosting(`Engineer\n${line}`).annotations.find((q) => q.kind === 'location');
+    return a?.kind === 'location' ? [a.mode, a.residence.rule] : undefined;
+  };
+  it.each([
+    ['Remote nationwide. Max N outside Ohio.', 'anywhere_us'],
+    ['Remote only in Ohio. No work outside Ohio.', 'only'],
+    ['Remote in Ohio, up to N.', 'including'],
+    ['Remote nationwide, max N outside Ohio', 'anywhere_us'],
+    ['Outside Ohio, max N. Fully remote.', 'unspecified'],
+    ['Remote, including outside Ohio', 'unspecified'],
+    ['Remote. Work outside Ohio is permitted.', 'unspecified'],
+    ['Remote, not in Ohio office', 'unspecified'],
+    ['Remote in Ohio, not in Texas', 'unspecified'],
+    ['Remote but Ohio residents only', 'unspecified'],
+    ['Remote, no hybrid. Ohio residents are eligible.', 'including'],
+  ])('an eligible resident is never excluded: %s', (line, rule) => {
+    const text = line.replace('N', '$200,000');
+    expect(place(text)).toEqual(['remote', rule]);
+    expect(suggested(alone, [text]).action).not.toBe('reject');
+  });
+  it.each([
+    'Remote except Ohio',
+    'Remote nationwide except Ohio.',
+    'Remote nationwide. Not available in Ohio.',
+    'Fully remote. Ohio residents are not eligible.',
+    'Remote, excluding Texas and Ohio',
+    'Remote in the U.S. except Ohio, Texas, and New York',
+    'Remote, not available in Ohio at this time',
+    'Remote, outside Ohio',
+  ])('a real exclusion still rejects: %s', (line) => {
+    expect(place(line)).toEqual(['remote', 'except']);
+    const r = suggested(alone, [line]);
+    expect([r.action, r.sources[0]!.screening!.reasons.map((q) => q.code)]).toEqual([
+      'reject',
+      ['remote'],
+    ]);
+  });
+  it('a mode is not read from words that rule it out', () => {
+    expect(place('Fully remote, no on-site work')?.[0]).toBe('remote');
+    expect(place('Remote, on-site twice a year')?.[0]).toBe('unspecified');
+    expect(place('Hybrid, two days remote')?.[0]).toBe('hybrid');
+    expect(place('On-site in Ohio')?.[0]).toBe('onsite');
   });
 });

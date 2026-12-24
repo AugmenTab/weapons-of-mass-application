@@ -87,59 +87,180 @@ const NUMBER: Record<string, number> = {
   ten: 10,
 };
 
-/** Codes of the US states a text names. */
-export function statesIn(line: string): string[] {
+/** The text with every US state it names replaced by `§`, and their codes. */
+function maskStates(line: string): { text: string; states: string[] } {
   const found = new Set<string>();
-  const lower = line.toLowerCase();
+  let text = line.replaceAll('§', ' ');
   // The longer name first, so West Virginia is not also Virginia.
-  let rest = lower;
   for (const [name, code] of Object.entries(STATE_NAMES).sort(([a], [b]) => b.length - a.length)) {
-    if (new RegExp(`\\b${name}\\b`).test(rest)) {
+    text = text.replace(new RegExp(`\\b${name}\\b`, 'gi'), () => {
       found.add(code);
-      rest = rest.replaceAll(name, ' ');
-    }
+      return '§';
+    });
   }
-  for (const m of line.matchAll(/\b[A-Z]{2}\b/g)) {
-    if (UsState.safeParse(m[0]).success && !['OR', 'IN', 'ME', 'OK', 'HI'].includes(m[0]))
-      found.add(m[0]);
-    else if (UsState.safeParse(m[0]).success && /,\s*$/.test(line.slice(0, m.index)))
-      found.add(m[0]);
-  }
-  return [...found].sort();
+  text = text.replace(/\b[A-Z]{2}\b/g, (code, at: number, all: string) => {
+    if (!UsState.safeParse(code).success) return code;
+    // These are also words, so they only count after a comma, as in "Portland, OR".
+    if (WORD_CODES.includes(code) && !/,\s*$/.test(all.slice(0, at))) return code;
+    found.add(code);
+    return '§';
+  });
+  return { text, states: [...found].sort() };
 }
+const WORD_CODES = ['OR', 'IN', 'ME', 'OK', 'HI'];
+
+/** Codes of the US states a text names. */
+export const statesIn = (line: string): string[] => maskStates(line).states;
 
 /** Words that turn a named place around, or point somewhere without naming it. */
 export const ELSEWHERE =
   /\b(except\w*|exclud\w*|outside|other|rest|not|non|elsewhere|but|besides|beyond|apart|aside|without|minus)\b/i;
-const PLACES =
-  /\b(us|u\.s\.|usa|united states|states?|locations?|areas?|regions?|markets?|cities|country)\b/i;
-const PAY_LABEL =
-  /^(the|your|our|for|this|role|position|job|is|and|of|in|usd|us|remote|nationwide|estimated|expected|target|starting|new|hire|annual|annualized|yearly|monthly|weekly|daily|hourly|base|total|cash|ote|contract|pay|salary|wage|compensation|rate|range|band|budget|up|to|max|maximum|min|minimum|from|between|[^a-z]*)$/i;
+const NEGATION = /\b(no|not|never|cannot|nobody|none|ineligible|unavailable)\b|n['’]t\b/i;
+const FIGURE = /[$€£]\s?\d/;
+/** One figure or one range. */
+const FIGURES = /[$€£]\s?\d[\d,.]*\s?k?\b(?:\s*(?:-|–|—|to)\s*[$€£]?\s?\d[\d,.]*\s?k?\b)?/gi;
+/** Sentences. "U.S." does not end one. */
+const clauses = (line: string) =>
+  line.split(/(?<=[.!?])(?<!\bu\.s\.)\s+|\s*[;|•]\s*/i).filter((c) => c.trim());
+
+/** Words that can stand around a pay figure without limiting where it applies. */
+const PAY_WORDS = new Set(
+  `a about additional addition all also an and annual annualized annually any anywhere applicable
+  approximately are around as at available base based be benefits between bonus bonuses budget but
+  by candidate cash commensurate company compensation competitive contract day daily depending
+  depends dental discretionary dollars doe dow eligible employees equity estimated excellent
+  expected experience for from full fully gross health hire hiring hour hourly hr in include
+  included includes including individual insurance is job k level listed location locations may max
+  maximum medical min minimum month monthly national nationally nationwide negotiable new not of
+  offer offered offering offers on or ote our package paid pay per performance permanent plus
+  position posted potential pre qualifications range ranges rate remote remotely retirement role
+  salary sign signing skill skills starting starts state states stock target tax the this time to
+  total up us usa usd united vacation vision wage we week weekly will with within year yearly yr
+  you your`.split(/\s+/),
+);
+const limits = (text: string) =>
+  (text.replace(/\bu\.s\.(a\.)?/gi, 'us').match(/[\p{L}§]+/gu) ?? []).some(
+    (w) => WORD_CODES.includes(w) || !PAY_WORDS.has(w.toLowerCase()),
+  );
 
 /**
- * Where the pay on a line applies, or null when the line does not limit it. State codes when they
- * are all there is to say. Otherwise the line's own words, so "outside Ohio" never becomes Ohio.
+ * Where the pay on a line applies, or null when nothing on it limits that. State codes when they
+ * are all there is to say. Anything else is kept in the line's own words, wherever they stand, so
+ * "outside Ohio" never becomes Ohio and "in Canada" never becomes everywhere.
  */
-function payPlace(line: string, figure: RegExpExecArray): string | null {
-  const before = line.slice(0, figure.index);
-  const after = line.slice(figure.index + figure[0].length);
-  const states = statesIn(line);
-  const label = /^([^:]+):/.exec(before)?.[1]!.trim() ?? null;
-  // One figure is read per line. With several, which place it belongs to is not certain.
-  if (states.length && /[$€£]\s?\d/.test(after)) return `Not clear: ${states.join(', ')}`;
-  const rest = `${before} ${after}`;
-  if (ELSEWHERE.test(rest) && (states.length || PLACES.test(rest) || /elsewhere/i.test(rest))) {
-    const words = label !== null && ELSEWHERE.test(label) ? label : rest;
-    const plain = words
+function payPlace(line: string): string | null {
+  const place = (part: string): string | null => {
+    const states = statesIn(part);
+    const all = part.match(FIGURES)?.length ?? 0;
+    const rest = part.replace(/[$€£]?\s?\d[\d,.]*\s?k?\b/gi, ' ');
+    if (!limits(rest) && !(ELSEWHERE.test(rest) && /\b(locations?|states?|us)\b/i.test(rest))) {
+      return null;
+    }
+    // One figure is read per line. With several, which place it belongs to is not certain.
+    if (states.length && all > 1) return `Not clear: ${states.join(', ')}`;
+    if (states.length && !ELSEWHERE.test(rest)) return states.join(', ');
+    const label = /^([^:]+):/.exec(rest)?.[1];
+    const plain = (label && limits(label) ? label : rest)
       .replace(/\s+/g, ' ')
-      .replace(/^[\s:;,.–-]+|[\s:;,.–-]+$/g, '')
-      .trim();
+      .replace(/^[\s:;,.–-]+|[\s:;,.–-]+$/g, '');
     return plain.length <= 200 ? plain : `Not clear: ${states.join(', ') || 'places'}`;
+  };
+  // What the figure's own sentence says goes first; otherwise the rest of the line may limit it.
+  return place(clauses(line).find((c) => FIGURE.test(c)) ?? line) ?? place(line);
+}
+
+type Residence = Extract<Annotation, { kind: 'location' }>['residence'];
+const MODE = /\b(hybrid|on-?site|in[- ]office|in the office|remote(ly)?)\b/i;
+const ELIGIBLE =
+  /\b(residents?|eligib\w*|ineligible|live|living|reside|residing|located|based|(un)?available|hir(e|ing)|candidates?|applicants?|work(ing)?|open to)\b/i;
+const LIST = '§(?:(?:\\s*[,/&]\\s*|\\s+)(?:(?:and|or)\\s+)?§)*';
+const END = '\\W*(?:residents?|applicants?|candidates?|(?:due|because) .*|at this time)?\\W*$';
+const re = (s: string) => new RegExp(s, 'i');
+/** The only wordings read as ruling states out. Each needs all the states it names. */
+const RULED_OUT = [
+  re(`\\b(?:except(?: for| in)?|excluding|other than)\\s+${LIST}${END}`),
+  re(
+    `\\b(?:not|unavailable)(?: currently)?(?: available| open| offered| eligible| hiring| possible)?(?: in| to)(?: residents of)?\\s+${LIST}${END}`,
+  ),
+  re(`\\b(?:all|any|every|everywhere|anywhere)\\b[\\w ]* but(?: in)?\\s+${LIST}${END}`),
+  re(`^\\W*(?:fully |100% )?remote(?:ly)?(?: only| work)?\\W*outside(?: of)?\\s+${LIST}\\W*$`),
+  re(
+    `^\\W*${LIST}(?: residents?| applicants?| candidates?)?(?: is| are)?(?: currently)? (?:not (?:eligible|available|accepted|considered|supported)|ineligible|excluded|unavailable)\\W*$`,
+  ),
+];
+const ONLY_THERE = [
+  re(`\\b(?:no|not|cannot|never)\\b[^,§]{0,30}\\boutside(?: of)?\\s+${LIST}${END}`),
+  re(`\\bonly\\b(?: (?:in|for|to|from|within|open|available|residents|of|the))*\\s+${LIST}`),
+  re(`${LIST}(?: residents?| applicants?| candidates?| based)*\\W* only\\b`),
+];
+
+/** What one clause says about where the person may live; null when it says nothing about it. */
+function clauseResidence(clause: string): Residence | null {
+  const { text, states } = maskStates(clause);
+  if (!states.length) {
+    if (!/\b(anywhere in the (us|u\.s\.|united states)|us-?wide|nationwide)\b/i.test(text)) {
+      return null;
+    }
+    return ELSEWHERE.test(text) || NEGATION.test(text)
+      ? { rule: 'unspecified' }
+      : { rule: 'anywhere_us' };
   }
-  if (states.length) return states.join(', ');
-  // "Tier 1" or "Canada" limits the figure too, even though it names no state.
-  const foreign = label?.split(/[\s/()]+/).some((w) => !PAY_LABEL.test(w));
-  return foreign ? label!.slice(0, 200) : null;
+  const every = (m: RegExpExecArray | null) =>
+    m !== null && !(text.slice(0, m.index) + text.slice(m.index + m[0].length)).includes('§');
+  const [double, ...only] = ONLY_THERE.map((r) => every(r.exec(text)));
+  if (double) return { rule: 'only', states };
+  const out = RULED_OUT.map((r) => r.exec(text)).find(every);
+  if (out && !NEGATION.test(text.slice(0, out.index))) return { rule: 'except', states };
+  if (ELSEWHERE.test(text) || NEGATION.test(text)) return { rule: 'unspecified' };
+  return { rule: only.some(Boolean) ? 'only' : 'including', states };
+}
+
+/**
+ * Who may live where, from the sentences about the work and not the one about pay. Sentences that
+ * do not fit together, and wording that is not plain, leave it unspecified for the reader.
+ */
+function residenceOf(line: string): Residence {
+  const said: Residence[] = [];
+  for (const c of clauses(line)) {
+    let own = c;
+    if (FIGURE.test(c)) {
+      // Up to the figure it may still be about the work: "Remote in Ohio, up to $100,000".
+      const at = c.search(FIGURE);
+      own = c.slice(0, at);
+      if (!MODE.test(own)) {
+        if (MODE.test(c) && statesIn(c).length) said.push({ rule: 'unspecified' });
+        continue;
+      }
+      if (statesIn(own).length && ELSEWHERE.test(own)) {
+        said.push({ rule: 'unspecified' });
+        continue;
+      }
+    } else if (!MODE.test(c) && !ELIGIBLE.test(c)) continue;
+    const r = clauseResidence(own);
+    if (r) said.push(r);
+  }
+  // "Nationwide. Not available in Ohio." and "Remote in Ohio. Ohio residents only." add up.
+  const key = (r: Residence) => JSON.stringify(r);
+  const states = (r: Residence) => ('states' in r ? r.states.join() : '');
+  const rest = said.filter(
+    (r) =>
+      !(r.rule === 'anywhere_us' && said.some((q) => q.rule === 'except')) &&
+      !(r.rule === 'including' && said.some((q) => q.rule === 'only' && states(q) === states(r))),
+  );
+  return rest.length && new Set(rest.map(key)).size === 1 ? rest[0]! : { rule: 'unspecified' };
+}
+
+/** Naming a mode to rule it out, as in "no hybrid", does not make the job that. */
+function modeOf(l: string) {
+  const s = l.replace(
+    /\b(no|not|never|without|non)\b[ -]+(\w+ ){0,2}?(hybrid|on-?site|in[- ]office)\b/g,
+    ' ',
+  );
+  const remote = /\bremote(ly)?\b/.test(s);
+  if (/\bhybrid\b/.test(s)) return 'hybrid';
+  // "Remote, on-site twice a year" is neither, until somebody reads it.
+  if (/\b(on-?site|in[- ]office|in the office)\b/.test(s)) return remote ? 'unspecified' : 'onsite';
+  return remote ? 'remote' : null;
 }
 
 function seniority(title: string) {
@@ -269,31 +390,13 @@ function read(line: string, strength: Strength): Draft[] {
       basis: /\b(total|ote)\b/.test(l) ? 'total' : /\bcontract\b/.test(l) ? 'contract' : 'base',
       period,
       top: upTo ? 'maximum' : 'target',
-      location: payPlace(line, pay),
+      location: payPlace(line),
     });
   }
 
-  const mode = /\bhybrid\b/.test(l)
-    ? 'hybrid'
-    : /\b(on-?site|in[- ]office|in the office)\b/.test(l)
-      ? 'onsite'
-      : /\bremote(ly)?\b/.test(l)
-        ? 'remote'
-        : null;
+  const mode = modeOf(l);
   if (mode) {
-    const states = statesIn(line);
-    const residence = !states.length
-      ? /\b(anywhere in the (us|u\.s\.|united states)|us-?wide|nationwide)\b/.test(l)
-        ? { rule: 'anywhere_us' as const }
-        : { rule: 'unspecified' as const }
-      : /\b(except|excluding|not available in|not in|other than|outside)\b/.test(l)
-        ? { rule: 'except' as const, states }
-        : ELSEWHERE.test(l)
-          ? { rule: 'unspecified' as const }
-          : /\bonly\b/.test(l)
-            ? { rule: 'only' as const, states }
-            : { rule: 'including' as const, states };
-    out.push({ kind: 'location', mode, residence });
+    out.push({ kind: 'location', mode, residence: residenceOf(line) });
   }
 
   if (
