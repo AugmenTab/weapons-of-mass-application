@@ -785,4 +785,141 @@ describe('a suggested place counts only where the line says so plainly', () => {
     expect(place('Hybrid, two days remote')?.[0]).toBe('hybrid');
     expect(place('On-site in Ohio')?.[0]).toBe('onsite');
   });
+
+  const verdict = (...lines: string[]) => {
+    const r = suggested(alone, lines);
+    return [r.action, ...r.sources[0]!.screening!.reasons.map((q) => q.code)].join(' ');
+  };
+  it.each([
+    'Remote nationwide. Except Ohio.',
+    'Remote nationwide. Ohio is excluded.',
+    'Remote nationwide; except Ohio',
+    'Ohio is excluded. Remote nationwide.',
+    'Remote nationwide. Excluding Texas and Ohio.',
+  ])('an exclusion in its own sentence still rejects: %s', (line) => {
+    expect(place(line)).toEqual(['remote', 'except']);
+    expect(verdict(line)).toBe('reject remote');
+  });
+  it.each([
+    [['Remote nationwide. Max PAY. Except Ohio.']],
+    [['Remote nationwide, max PAY, except Ohio']],
+    [['Remote nationwide. Some states are excluded.']],
+    [['Remote nationwide. Not Ohio.']],
+    [['Remote nationwide', 'Except Ohio.']],
+    [['Ohio is excluded.', 'Remote nationwide']],
+    [['Remote nationwide', 'Certain states are excluded.']],
+    [['Remote nationwide', 'Remote. Not Ohio.']],
+    [['Remote nationwide', 'Max PAY. Ohio residents are not eligible.']],
+  ])('a restriction of uncertain scope never clears: %j', (lines) => {
+    const r = verdict(...lines.map((l) => l.replace('PAY', '$200,000')));
+    expect(r).toBe('review remote_unconfirmed');
+  });
+  it('a restriction on pay alone, or on something else, does not touch residence', () => {
+    expect(verdict('Remote nationwide. Max $200,000 outside Ohio.')).toBe('continue');
+    expect(verdict('Remote nationwide', 'Outside Ohio: max $200,000')).toBe('continue');
+    expect(verdict('Remote nationwide. No visa sponsorship.')).toBe('continue');
+    expect(
+      verdict('Remote nationwide', 'Must be authorized to work in the United States, no sponsor'),
+    ).toBe('continue');
+  });
+
+  it.each(
+    [
+      (n: string) => `Remote in Ohio, max ${n} in California`,
+      (n: string) => `Remote in Ohio, max ${n} in Canada`,
+      (n: string) => `Remote in Ohio, Canada max ${n}`,
+      (n: string) => `Max ${n} in Canada, remote in Ohio`,
+      (n: string) => `Remote in Ohio and Texas, max ${n} in Texas`,
+      (n: string) => `Remote in Ohio. Max ${n}. Applies in California.`,
+    ].map((of) => [of('N'), of] as const),
+  )('the place of work is not the place of the pay: %s', (_n, of) => {
+    expect(pay(of('$100,000'))).toBe('continue pay_location_unclear');
+    expect(pay(of('$200,000'))).toBe('continue pay_location_unclear');
+  });
+  it('one place for both, or none, still settles the pay', () => {
+    for (const of of [
+      (n: string) => `Remote in Ohio, max ${n}`,
+      (n: string) => `Remote in Ohio, max ${n} in Ohio`,
+      (n: string) => `Ohio and California: max ${n}`,
+      (n: string) => `Ohio residents only: max ${n}`,
+      (n: string) => `Remote, max ${n}`,
+    ]) {
+      expect(pay(of('$100,000'))).toBe('reject below_minimum');
+      expect(pay(of('$200,000'))).toBe('continue reaches_minimum');
+    }
+  });
+
+  it.each([
+    'This role is not remote.',
+    'Remote is not available.',
+    'Remote work is not an option.',
+    "Remote work isn't possible.",
+    'We do not offer remote work.',
+    'You cannot work remotely.',
+    'Not remote or hybrid.',
+    'Remote or hybrid is not available.',
+    'Remote and hybrid are not available.',
+    'Non-remote.',
+    'Remote: no.',
+    'Remote? No.',
+    'Remote work is no longer offered.',
+    'Remote work is off the table.',
+    'Zero remote work.',
+    'Is this remote? Unfortunately not.',
+  ])('a denied remote option never clears: %s', (denied) => {
+    for (const lines of [
+      [`${denied} Ohio residents are eligible.`],
+      [`Remote in Ohio. ${denied}`],
+      ['Remote in Ohio', denied],
+    ]) {
+      expect(verdict(...lines), lines.join(' / ')).toBe('review remote_unconfirmed');
+    }
+  });
+  it.each([
+    'Hybrid is not available.',
+    "Hybrid isn't offered.",
+    'Hybrid work is not an option.',
+    'On-site work is not required.',
+    'No on-site work.',
+    'Not hybrid or on-site.',
+    'This is not a hybrid role.',
+    'You are not required to work on-site.',
+  ])('a denied hybrid or on-site option leaves a remote offer alone: %s', (denied) => {
+    expect(verdict(`Remote in Ohio. ${denied}`)).toBe('continue');
+    expect(verdict(`${denied} Remote in Ohio.`)).toBe('continue');
+    expect(verdict('Remote in Ohio', denied)).toBe('continue');
+  });
+  it.each([
+    'No on-site work for the first 90 days.',
+    'Not hybrid until March.',
+    'Hybrid schedule is not flexible.',
+    'Hybrid is optional.',
+    'Hybrid was considered.',
+  ])('a denial with conditions is left to the reader: %s', (denied) => {
+    expect(verdict(`Remote in Ohio. ${denied}`)).toBe('review remote_unconfirmed');
+    expect(verdict('Remote in Ohio', denied)).toBe('review remote_unconfirmed');
+  });
+  it.each([
+    'Remote work is available in Ohio.',
+    'This remote role is open to Ohio residents.',
+    'Remote positions are available. Ohio residents are eligible.',
+    'Fully remote and not hybrid. Ohio residents are eligible.',
+  ])('a plain remote offer still clears: %s', (line) => {
+    expect(verdict(line)).toBe('continue');
+  });
+  it('a very long line is left to the reader, without a long wait', () => {
+    const started = performance.now();
+    expect(place(`Remote in Ohio ${'remote '.repeat(70_000)}`)?.[0]).toBe('unspecified');
+    expect(performance.now() - started).toBeLessThan(5000);
+  });
+  it('a role that is hybrid or on-site still rejects', () => {
+    for (const line of [
+      'Hybrid in Ohio',
+      'Hybrid, not remote',
+      'This role is not remote. It is hybrid in Ohio.',
+      'Not remote; on-site in Ohio.',
+    ]) {
+      expect(verdict(line), line).toBe('reject remote');
+    }
+  });
 });
