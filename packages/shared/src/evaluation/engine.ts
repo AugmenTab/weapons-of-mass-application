@@ -25,7 +25,7 @@ import {
 } from './extraction';
 import { blocksRole } from './decide';
 import { missingApprovals, type SkippedCheck } from './input';
-import { statesIn } from './parse';
+import { ELSEWHERE, statesIn } from './parse';
 import { checkRequirements, type RequirementResult } from './requirements';
 import {
   EVALUATION_RULESET,
@@ -138,7 +138,8 @@ class Reader {
     code: string,
     effect: Effect,
     from: Annotation[] = [],
-    more: Partial<Pick<Finding, 'subject' | 'profile_ids' | 'scope'>> = {},
+    /** `of` is the id of the requirement, statement or profile item that sets this one apart. */
+    more: Partial<Pick<Finding, 'subject' | 'profile_ids' | 'scope'>> & { of?: string } = {},
   ) {
     this.findings.push({
       dimension,
@@ -146,6 +147,7 @@ class Reader {
       effect,
       scope: more.scope ?? 'role',
       subject: more.subject ?? null,
+      ref: more.of === undefined ? null : `${this.capture.source_id}/${more.of}`,
       evidence: this.cite(...from),
       profile_ids: more.profile_ids ?? [],
     });
@@ -167,6 +169,21 @@ function readEvidence(r: Reader) {
   }
   for (const a of r.all('deadline')) {
     if (a.on < r.input.profile.as_of) r.add('evidence', 'deadline_passed', 'investigate', [a]);
+  }
+}
+
+/** What a requirement names, when it names something. */
+function named(needs: Of<'requirement'>['needs']): string | null {
+  switch (needs.test) {
+    case 'experience':
+    case 'skill':
+      return needs.competency;
+    case 'education':
+      return needs.field;
+    case 'credential':
+      return needs.name;
+    default:
+      return null;
   }
 }
 
@@ -196,7 +213,11 @@ function readRequirements(r: Reader): RequirementResult {
           ? 'owner_choice'
           : 'investigate',
       why.map((l) => byId.get(l.id)!),
-      { profile_ids: [...new Set(why.flatMap((l) => l.fact_ids))] },
+      {
+        of: o.id,
+        subject: why.length === 1 ? named(byId.get(why[0]!.id)!.needs) : null,
+        profile_ids: [...new Set(why.flatMap((l) => l.fact_ids))],
+      },
     );
   }
   for (const l of result.leaves) {
@@ -205,7 +226,11 @@ function readRequirements(r: Reader): RequirementResult {
         l.code,
       )
     ) {
-      r.add('eligibility', l.code, 'note', [byId.get(l.id)!], { profile_ids: l.fact_ids });
+      r.add('eligibility', l.code, 'note', [byId.get(l.id)!], {
+        of: l.id,
+        subject: named(byId.get(l.id)!.needs),
+        profile_ids: l.fact_ids,
+      });
     }
   }
   return result;
@@ -307,7 +332,7 @@ function readWorkload(r: Reader) {
       'presence_required',
       a.obligation === 'unclear' && effect === 'reject' ? 'investigate' : effect,
       [a],
-      { subject: what, profile_ids: rule ? [rule.id] : [] },
+      { of: a.id, subject: what, profile_ids: rule ? [rule.id] : [] },
     );
   }
   const covered = new Set<string>();
@@ -315,7 +340,7 @@ function readWorkload(r: Reader) {
     if (a.obligation === 'optional') continue;
     covered.add(a.what);
     const limit = r.pref('workload').find((p) => p.what === a.what);
-    const more = { subject: a.what, profile_ids: limit ? [limit.id] : [] };
+    const more = { of: a.id, subject: a.what, profile_ids: limit ? [limit.id] : [] };
     if (!limit) r.add('workload', 'workload_stated', 'note', [a], more);
     else if (limit.limit !== null && a.value === null) {
       r.add(
@@ -353,7 +378,7 @@ function readWorkload(r: Reader) {
     ] as const;
     for (const [rule, applies] of rules) {
       if (role && applies && role[rule] !== 'accept') {
-        r.add('workload', rule, STANCE[role[rule]], [a], { profile_ids: [role.id] });
+        r.add('workload', rule, STANCE[role[rule]], [a], { of: a.id, profile_ids: [role.id] });
       }
     }
   }
@@ -365,6 +390,7 @@ function readWorkload(r: Reader) {
           ? role?.ownership_heavy
           : undefined;
     r.add('workload', a.what, stance ? STANCE[stance] : 'note', [a], {
+      of: a.id,
       profile_ids: stance ? [role!.id] : [],
     });
   }
@@ -383,7 +409,7 @@ function payArea(location: string | null, home: string | null) {
     .replaceAll('.', '')
     .replace(/[^a-z]+/g, ' ')
     .trim();
-  if (/\b(except|exclud\w*|outside|other|rest|not|non|elsewhere)\b/.test(words)) return 'unknown';
+  if (ELSEWHERE.test(words)) return 'unknown';
   if (/^((remote|us|usa|united states|nationwide|the|in|within|anywhere) ?)+$/.test(words)) {
     return 'general';
   }
@@ -441,7 +467,7 @@ function readPay(r: Reader, employer: string | null) {
   } else if (reaches) r.add('compensation', 'reaches_minimum', 'note', [best.a], more);
   else {
     const effect = best.capped ? 'reject' : 'owner_choice';
-    r.add('compensation', 'below_minimum', effect, [best.a], more);
+    r.add('compensation', 'below_minimum', effect, [best.a], { ...more, of: best.a.id });
   }
 }
 
@@ -452,7 +478,7 @@ function readPrecedents(r: Reader): string | null {
   for (const e of r.input.profile.items.employers as readonly EmployerItem[]) {
     const hits = named.filter((a) => partyKey(a.name) === partyKey(e.organization));
     if (!hits.length || e.state !== 'stated') continue;
-    const more = { subject: e.topic, profile_ids: [e.id] };
+    const more = { of: e.id, subject: e.topic, profile_ids: [e.id] };
     const expired = e.expires_on !== null && e.expires_on <= asOf;
     if (e.effective_from > asOf || expired) {
       if (expired) r.add('principles', 'decision_expired', 'owner_choice', hits, more);
@@ -499,6 +525,7 @@ function readTerms(r: Reader, strategy: EvaluationResult['strategy']) {
   if (strategy !== 'primary' && strategy !== 'unclear') {
     for (const c of mine.filter((q) => q.topic === 'exclusivity' || q.topic === 'contract')) {
       r.add('terms', 'own_restriction', 'owner_choice', [], {
+        of: c.id,
         subject: c.topic,
         profile_ids: [c.id],
       });
@@ -560,6 +587,7 @@ function evaluateSource(
       effect,
       scope: 'source',
       subject: null,
+      ref: null,
       evidence: [],
       profile_ids: [],
     });
@@ -624,6 +652,7 @@ const keyOf = (f: Finding) =>
     f.code,
     f.subject ?? '',
     ...f.evidence.map((e) => String(e.start).padStart(7, '0')),
+    f.ref ?? '',
   ].join('|');
 const sorted = (list: Finding[]): Finding[] =>
   list
@@ -685,6 +714,7 @@ function compareSources(input: EvaluateInput, done: SourceEvaluation[]) {
           effect: 'verify',
           scope: 'role',
           subject: null,
+          ref: null,
           evidence: [
             ...cite(
               a,
@@ -790,6 +820,7 @@ export function evaluateLead(input: EvaluateInput): EvaluationResult {
           effect: 'investigate',
           scope: 'role',
           subject: null,
+          ref: null,
           evidence: [],
           profile_ids: [],
         },

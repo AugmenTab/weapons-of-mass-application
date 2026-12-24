@@ -239,6 +239,44 @@ describe('lead screens', () => {
     });
   });
 
+  it('two licenses are two choices, and only the ticked one is sent', async () => {
+    const base = result.sources[0]!;
+    const license = (name: string) => ({
+      dimension: 'eligibility' as const,
+      code: 'credential_type_unconfirmed',
+      effect: 'owner_choice' as const,
+      scope: 'role' as const,
+      subject: name,
+      ref: `src-1/need-${name}`,
+      evidence: [cite],
+      profile_ids: [],
+    });
+    const two = { ...base, findings: [license('X'), license('Y')] };
+    lead.evaluations = [
+      {
+        id: 'ev-1',
+        number: 1,
+        created_at: '',
+        as_of: '2026-12-21',
+        result: { ...result, sources: [two] },
+        decisions: [],
+        effective: { action: 'review', review: 'owner_choice', waived: [] },
+      },
+    ];
+    const user = userEvent.setup();
+    open(`/leads/${ID}`);
+    const p = within(await screen.findByRole('region', { name: 'Evaluation 1' }));
+    const [x, y] = ['X', 'Y'].map((n) =>
+      within(p.getByText(new RegExp(`^${n}: you hold`)).closest('li')!).getByRole('checkbox'),
+    );
+    await user.click(x!);
+    expect(x).toBeChecked();
+    expect(y).not.toBeChecked();
+    await user.type(p.getByLabelText('Why'), 'X only');
+    await user.click(p.getByRole('button', { name: 'Waive 1' }));
+    expect(sent[0]!.body.points).toEqual(['credential_type_unconfirmed@src-1/need-X']);
+  });
+
   it('keeps the form and says what is missing when a lead is refused', async () => {
     const user = userEvent.setup();
     open('/leads/new');

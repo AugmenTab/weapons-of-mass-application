@@ -230,6 +230,37 @@ describe('evaluations', () => {
     expect(later.effective.action).toBe('review');
   });
 
+  it('waiving one of two open requirements leaves the other, now and in later evaluations', async () => {
+    const o = await owner();
+    const needs = (field: string) =>
+      fact.need({ test: 'other', summary: field }, 'required', `need-${field}`);
+    const l = await lead(o, [...LINES, ['X and Y needed.', needs('X'), needs('Y')]]);
+    const e = await judge(o, l.id);
+    expect(e.result).toMatchObject({ action: 'review', review: 'owner_choice' });
+    const point = (id: string) => `owner_must_read@${l.source}/need-${id}`;
+    const waive = (points: string[]) =>
+      leads.decide(
+        o.handle,
+        o.userId,
+        e.id,
+        { decision: 'waive', points, rationale: 'X only', expires_on: null },
+        deps,
+      );
+    // The bare code names neither of them.
+    await expect(waive(['owner_must_read'])).rejects.toMatchObject({
+      issues: [{ code: 'cannot_waive' }],
+    });
+    const open = { action: 'review', review: 'owner_choice', waived: [point('X')] };
+    expect((await waive([point('X')])).effective).toEqual(open);
+    const next = await leads.evaluate(o.handle, o.userId, l.id, '2026-12-22', {
+      now: () => new Date('2026-12-22T12:00:00Z'),
+    });
+    expect(next.id).not.toBe(e.id);
+    expect(next.effective).toEqual(open);
+    expect((await leads.reproduce(o.handle, o.userId, next.id)).matches).toBe(true);
+    expect((await waive([point('Y')])).effective.action).toBe('continue');
+  });
+
   it('a decision lasts into later days, and ends when the facts change', async () => {
     const o = await owner();
     const l = await lead(o, [...LINES, ['We use VueKit.', fact.tech('VueKit', 'in_use')]]);

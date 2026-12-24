@@ -108,6 +108,40 @@ export function statesIn(line: string): string[] {
   return [...found].sort();
 }
 
+/** Words that turn a named place around, or point somewhere without naming it. */
+export const ELSEWHERE =
+  /\b(except\w*|exclud\w*|outside|other|rest|not|non|elsewhere|but|besides|beyond|apart|aside|without|minus)\b/i;
+const PLACES =
+  /\b(us|u\.s\.|usa|united states|states?|locations?|areas?|regions?|markets?|cities|country)\b/i;
+const PAY_LABEL =
+  /^(the|your|our|for|this|role|position|job|is|and|of|in|usd|us|remote|nationwide|estimated|expected|target|starting|new|hire|annual|annualized|yearly|monthly|weekly|daily|hourly|base|total|cash|ote|contract|pay|salary|wage|compensation|rate|range|band|budget|up|to|max|maximum|min|minimum|from|between|[^a-z]*)$/i;
+
+/**
+ * Where the pay on a line applies, or null when the line does not limit it. State codes when they
+ * are all there is to say. Otherwise the line's own words, so "outside Ohio" never becomes Ohio.
+ */
+function payPlace(line: string, figure: RegExpExecArray): string | null {
+  const before = line.slice(0, figure.index);
+  const after = line.slice(figure.index + figure[0].length);
+  const states = statesIn(line);
+  const label = /^([^:]+):/.exec(before)?.[1]!.trim() ?? null;
+  // One figure is read per line. With several, which place it belongs to is not certain.
+  if (states.length && /[$€£]\s?\d/.test(after)) return `Not clear: ${states.join(', ')}`;
+  const rest = `${before} ${after}`;
+  if (ELSEWHERE.test(rest) && (states.length || PLACES.test(rest) || /elsewhere/i.test(rest))) {
+    const words = label !== null && ELSEWHERE.test(label) ? label : rest;
+    const plain = words
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s:;,.–-]+|[\s:;,.–-]+$/g, '')
+      .trim();
+    return plain.length <= 200 ? plain : `Not clear: ${states.join(', ') || 'places'}`;
+  }
+  if (states.length) return states.join(', ');
+  // "Tier 1" or "Canada" limits the figure too, even though it names no state.
+  const foreign = label?.split(/[\s/()]+/).some((w) => !PAY_LABEL.test(w));
+  return foreign ? label!.slice(0, 200) : null;
+}
+
 function seniority(title: string) {
   const t = title.toLowerCase();
   const table = [
@@ -235,7 +269,7 @@ function read(line: string, strength: Strength): Draft[] {
       basis: /\b(total|ote)\b/.test(l) ? 'total' : /\bcontract\b/.test(l) ? 'contract' : 'base',
       period,
       top: upTo ? 'maximum' : 'target',
-      location: statesIn(line).join(', ') || null,
+      location: payPlace(line, pay),
     });
   }
 
@@ -252,11 +286,13 @@ function read(line: string, strength: Strength): Draft[] {
       ? /\b(anywhere in the (us|u\.s\.|united states)|us-?wide|nationwide)\b/.test(l)
         ? { rule: 'anywhere_us' as const }
         : { rule: 'unspecified' as const }
-      : /\b(except|excluding|not available in|other than)\b/.test(l)
+      : /\b(except|excluding|not available in|not in|other than|outside)\b/.test(l)
         ? { rule: 'except' as const, states }
-        : /\bonly\b/.test(l)
-          ? { rule: 'only' as const, states }
-          : { rule: 'including' as const, states };
+        : ELSEWHERE.test(l)
+          ? { rule: 'unspecified' as const }
+          : /\bonly\b/.test(l)
+            ? { rule: 'only' as const, states }
+            : { rule: 'including' as const, states };
     out.push({ kind: 'location', mode, residence });
   }
 

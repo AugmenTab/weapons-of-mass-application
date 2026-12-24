@@ -28,8 +28,13 @@ export interface Finding {
   effect: Effect;
   /** About this listing only, or about the job wherever it is listed. */
   scope: 'source' | 'role';
-  /** What it is about, such as a technology or a limit. Never listing text. */
+  /** What it is about, such as a technology, a credential or a limit, as recorded in the facts. */
   subject: string | null;
+  /**
+   * The one requirement, group, statement or profile item of one source this rests on. Null where
+   * the code and subject already say it all, and mean the same on every listing.
+   */
+  ref: string | null;
   evidence: Cite[];
   /** Approved profile items it rests on. */
   profile_ids: string[];

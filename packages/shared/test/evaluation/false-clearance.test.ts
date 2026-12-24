@@ -87,7 +87,10 @@ describe('a waiver covers one listing, not what another one proved', () => {
       source_id,
     });
     const r = judge([hours(55, 'src-1'), hours(100, 'src-2')], { items });
-    expect(effective(r, [waive('over_limit:peak_hours')], on)).toMatchObject({
+    const chosen = r.sources.findIndex((s) => s.source_id === r.source_id);
+    const over = pointOf(found(r, 'over_limit', chosen)!);
+    expect(effective(r, [waive(over)], on)).toMatchObject({
+      waived: [over],
       action: 'review',
       review: 'investigate',
     });
@@ -445,5 +448,221 @@ describe('suggested facts keep what the checks need', () => {
   it('the states a pay line names', () => {
     expect(of('California: $180,000 - $200,000', 'pay')).toMatchObject({ location: 'CA' });
     expect(of('Pay: $180,000 - $200,000', 'pay')).toMatchObject({ location: null });
+  });
+});
+
+describe('a waiver covers one requirement, not another of the same kind', () => {
+  const cert = (name: string) => ({
+    ...known,
+    id: `cert-${name.toLowerCase()}`,
+    kind: 'credential',
+    name,
+    type: 'certification',
+    expires_on: null,
+  });
+  const license = (name: string) =>
+    fact.need({ test: 'credential', name, type: 'license' }, 'required', `need-${name}`);
+  const items = profile({ facts: [...profile().facts, cert('X'), cert('Y')] });
+  const open = (r: ReturnType<typeof run>) =>
+    r.sources[0]!.findings.filter((f) => f.code === 'credential_type_unconfirmed');
+  const apart = post(['License X.', license('X')], ['License Y.', license('Y')]);
+  const together = post(['Licenses X and Y.', license('X'), license('Y')]);
+
+  it.each([
+    ['on two lines', apart],
+    ['on one line', together],
+  ])('either license waived alone leaves the other open, %s', (_n, p) => {
+    const reversed: Post = {
+      ...p,
+      over: { annotations: [...build(p).extraction.annotations].reverse() },
+    };
+    const [r, back] = [judge(p, { items }), judge(reversed, { items })];
+    const points = open(r).map(pointOf);
+    expect(new Set(points).size).toBe(2);
+    // The same requirement keeps its point however the facts are ordered.
+    expect(open(back).map(pointOf).sort()).toEqual([...points].sort());
+    for (const one of [r, back]) {
+      expect([one.action, one.review]).toEqual(['review', 'owner_choice']);
+      for (const point of points) {
+        expect(effective(one, [waive(point)], on)).toEqual({
+          action: 'review',
+          review: 'owner_choice',
+          waived: [point],
+        });
+      }
+      expect(effective(one, [waive(...points)], on).action).toBe('continue');
+    }
+  });
+
+  it('names the requirement, and does not carry a waiver to another listing', () => {
+    const r = judge(together, { items });
+    expect(open(r).map((f) => f.subject)).toEqual(['X', 'Y']);
+    const [a, b] = ['src-1', 'src-2'].map((source_id) => judge({ ...apart, source_id }, { items }));
+    const points = open(a!).map(pointOf);
+    expect(effective(b!, [waive(...points)], on)).toMatchObject({ action: 'review', waived: [] });
+  });
+
+  it('two groups of alternatives are two points', () => {
+    const degree = (id: string) =>
+      fact.need({ test: 'education', level: 'master', field: id }, 'required', id);
+    const p: Post = {
+      ...post(['A or B, and C or D.', degree('A'), degree('B'), degree('C'), degree('D')]),
+      groups: [
+        { id: 'g1', op: 'any', strength: 'required', members: ['A', 'B'] },
+        { id: 'g2', op: 'any', strength: 'required', members: ['C', 'D'] },
+      ],
+    };
+    const r = judge(p);
+    const points = r.sources[0]!.findings.filter((f) => f.code === 'no_alternative_met').map(
+      pointOf,
+    );
+    expect(new Set(points).size).toBe(2);
+    expect(effective(r, [waive(points[0]!)], on).action).toBe('review');
+  });
+
+  it('two figures over one limit, or two duties of one kind, are two points', () => {
+    const who = profile({
+      preferences: [
+        ...profile().preferences,
+        { ...known, id: 'h', kind: 'workload', what: 'peak_hours', limit: 50, beyond: 'review' },
+        { ...known, id: 'o', kind: 'presence', what: 'office', when_required: 'review' },
+      ],
+    });
+    const visit = {
+      kind: 'presence',
+      what: 'offsite',
+      obligation: 'required',
+      cadence: 'once',
+    } as const;
+    const offsite = profile({
+      preferences: [
+        ...profile().preferences,
+        { ...known, id: 'v', kind: 'presence', what: 'offsite', when_required: 'review' },
+      ],
+    });
+    for (const [p, items] of [
+      [
+        post(
+          ['55 hours.', fact.load('peak_hours', 55)],
+          ['90 hours.', fact.load('peak_hours', 90)],
+        ),
+        who,
+      ],
+      [post(['Offsite in spring.', visit], ['Offsite in fall.', visit]), offsite],
+    ] as const) {
+      const r = judge(p, { items });
+      const points = r.sources[0]!.findings.filter((f) => f.effect === 'owner_choice').map(pointOf);
+      expect(new Set(points).size).toBe(2);
+      expect(effective(r, [waive(points[0]!)], on).action).toBe('review');
+      expect(effective(r, [waive(...points)], on).action).toBe('continue');
+    }
+  });
+
+  it('decisions about two organizations are two points', () => {
+    const hold = (id: string, organization: string) => ({
+      ...known,
+      id,
+      kind: 'precedent',
+      organization,
+      division: null,
+      decision: 'hold',
+      topic: 'conduct',
+      rationale: 'x',
+      effective_from: '2026-01-01',
+      expires_on: null,
+    });
+    const who = profile({
+      employers: [hold('e1', 'Juniper Example'), hold('e2', 'Alder Example')],
+    });
+    const r = judge(
+      post(['Client: Alder Example', { kind: 'party', role: 'end_client', name: 'Alder Example' }]),
+      { items: who },
+    );
+    const points = r.sources[0]!.findings.filter((f) => f.dimension === 'principles').map(pointOf);
+    expect(new Set(points).size).toBe(2);
+    expect(effective(r, [waive(points[0]!)], on).action).toBe('review');
+  });
+});
+
+describe('suggested pay for everywhere but a place', () => {
+  const items = profile({
+    preferences: [
+      ...profile().preferences,
+      {
+        ...known,
+        id: 'min',
+        kind: 'compensation',
+        channel: 'any',
+        arrangement: 'any',
+        employer: null,
+        minimum: { amount: '150000', currency: 'USD' },
+        basis: 'base',
+        period: 'year',
+      },
+    ],
+  });
+  /** Accepts the parser's pay facts unchanged, as the owner could. */
+  const accepted = (...lines: string[]) => {
+    const p = post(...lines);
+    const { supplied, extraction } = build(p);
+    const pay = parsePosting(supplied.text)
+      .annotations.filter((a) => a.kind === 'pay')
+      .map((a, i) => ({ ...a, id: `pay-${i}` }));
+    expect(pay).toHaveLength(lines.length);
+    const r = judge(
+      { ...p, over: { annotations: [...extraction.annotations, ...pay] } },
+      { items },
+    );
+    return r.sources[0]!.findings.filter((f) => f.dimension === 'compensation').map((f) => f.code);
+  };
+
+  it.each(
+    [
+      'Outside Ohio: max $200,000',
+      'All states except Ohio: max $200,000',
+      'US excluding Ohio: max $200,000',
+      'Not in Ohio: max $200,000',
+      'Max $200,000 outside Ohio',
+      'Max $200,000 (all states but Ohio)',
+      'All other states: max $200,000',
+      'Tier 1: max $200,000',
+      'Canada: max $200,000',
+      'California max $200,000, Ohio max $100,000',
+    ].map((l) => [l.replaceAll('$', 'USD '), l]),
+  )('never meets the minimum at home: %s', (_n, elsewhere) => {
+    const home = 'Ohio: max $100,000';
+    for (const lines of [[elsewhere], [home, elsewhere], [elsewhere, home]]) {
+      expect(accepted(...lines)).not.toContain('reaches_minimum');
+    }
+  });
+
+  it.each(
+    [
+      'Ohio: max $200,000',
+      'Max $200,000 in Ohio',
+      'Base salary range: up to $200,000',
+      'Up to $200,000, not negotiable',
+    ].map((l) => [l.replaceAll('$', 'USD '), l]),
+  )('a figure that does apply still does: %s', (_n, line) => {
+    expect(accepted(line)).toEqual(['reaches_minimum']);
+  });
+
+  it('keeps the words that limit it, however long', () => {
+    const place = (line: string) => {
+      const a = parsePosting(`Engineer\n${line}`).annotations.find((q) => q.kind === 'pay');
+      return a?.kind === 'pay' ? a.location : undefined;
+    };
+    expect(place('Outside Ohio: max $200,000')).toBe('Outside Ohio');
+    expect(place(`Ohio ${'x '.repeat(150)} excluded: max $200,000`)).toBe('Not clear: OH');
+  });
+
+  it('remote work outside a state is not remote work in it', () => {
+    const rule = (line: string) => {
+      const a = parsePosting(`Engineer\n${line}`).annotations.find((q) => q.kind === 'location');
+      return a?.kind === 'location' ? a.residence : undefined;
+    };
+    expect(rule('Remote, outside Ohio')).toEqual({ rule: 'except', states: ['OH'] });
+    expect(rule('Remote everywhere but Ohio')).toEqual({ rule: 'unspecified' });
+    expect(rule('Fully remote in Ohio')).toEqual({ rule: 'including', states: ['OH'] });
   });
 });

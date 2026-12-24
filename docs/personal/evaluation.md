@@ -11,7 +11,7 @@ Leads are openings you supply yourself. WoMA keeps the text, helps you record wh
    - **Review: look something up**: evidence is missing, unclear or contradictory.
    - **Review: your choice**: the facts are clear, and only you can decide.
    - **Eligible, pending verification**: nothing speaks against it so far. This is not permission to contact anyone.
-4. **Decide for yourself**, if you like. You can waive a preference or an open choice, with a reason and an end date, or skip the lead. Missing evidence, unmet requirements and the early screen cannot be waived. The original result stays as it was. Your decision also counts for later evaluations until its end date, or until the text, the recorded facts, the kind of work or your approved profile changes.
+4. **Decide for yourself**, if you like. You can waive a preference or an open choice, with a reason and an end date, or skip the lead. Each requirement, figure or duty is its own point, so waiving one license leaves another open. Missing evidence, unmet requirements and the early screen cannot be waived. The original result stays as it was. Your decision also counts for later evaluations until its end date, or until the text, the recorded facts, the kind of work or your approved profile changes.
 
 ## What the rules do
 
@@ -22,7 +22,7 @@ Leads are openings you supply yourself. WoMA keeps the text, helps you record wh
 - An AI product, an offered assistant, agents that implement, and permission to delegate are four different facts. Only the last two together clear a technology you would not write by hand, and not when the listing is vague or contradicts itself about who repairs it.
 - Your veto on writing or learning a technology by hand holds regardless of pay.
 - Limits you did not set are shown and never enforced.
-- Pay changes the pay finding and nothing else. A figure for your home state is used before one for everywhere, and one for another state never counts. If it is not clear which applies, pay is left to verify.
+- Pay changes the pay finding and nothing else. A figure for your home state is used before one for everywhere, and one for another state never counts. If it is not clear which applies, pay is left to verify. *Suggest facts* keeps words such as "outside Ohio" with the figure, and such a figure never meets your minimum.
 - Several listings of one job are judged one by one. A reason found on one never clears or silently rejects another. Waiving a point does not clear a lead while another listing proves a reason to reject the job. Only a waived technology point also counts on the other listings.
 
 ## What is kept

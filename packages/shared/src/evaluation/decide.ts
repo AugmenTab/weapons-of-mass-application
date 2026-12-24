@@ -10,7 +10,7 @@ import type { Action, EvaluationResult, Finding, SourceEvaluation } from './resu
  */
 export const OwnerDecision = z.strictObject({
   decision: z.enum(['skip', 'waive']),
-  /** The points waived, as `code` or `code:subject`. */
+  /** The points waived, as `pointOf` names them. */
   points: z.array(z.string().min(1).max(300)).max(50),
   rationale: z.string().trim().min(1).max(2000),
   expires_on: DayDate.nullable(),
@@ -18,8 +18,12 @@ export const OwnerDecision = z.strictObject({
 export type OwnerDecision = z.infer<typeof OwnerDecision>;
 export type DatedDecision = OwnerDecision & { decided_on: string };
 
-export const pointOf = (f: Pick<Finding, 'code' | 'subject'>): string =>
-  f.subject === null ? f.code : `${f.code}:${f.subject}`;
+/**
+ * Names one finding. Two licenses, or two figures over one limit, are two points, so waiving one
+ * leaves the other open. Only a technology shares its point across listings, on purpose.
+ */
+export const pointOf = (f: Pick<Finding, 'code' | 'subject' | 'ref'>): string =>
+  f.ref ? `${f.code}@${f.ref}` : f.subject === null ? f.code : `${f.code}:${f.subject}`;
 
 /** Facts and evidence are not the owner's to wave through; preferences and open choices are. */
 export function canWaive(f: Finding): boolean {
