@@ -8,9 +8,10 @@ export const EVALUATION_SCHEMA = 'woma.evaluation/1';
 /**
  * 1: saved before Phase 04R. Kept so those evaluations can be computed again.
  * 2: only checked facts count, a fact accounts for its own words, and pay places are data.
+ * 3: a checked reason to reject stands until a later complete text replaces it.
  */
-export type EvaluationRuleset = 'evaluation/1' | 'evaluation/2';
-export const EVALUATION_RULESET = 'evaluation/2' satisfies EvaluationRuleset;
+export type EvaluationRuleset = 'evaluation/1' | 'evaluation/2' | 'evaluation/3';
+export const EVALUATION_RULESET = 'evaluation/3' satisfies EvaluationRuleset;
 
 export type Dimension =
   'eligibility' | 'daily_work' | 'workload' | 'terms' | 'compensation' | 'principles' | 'evidence';

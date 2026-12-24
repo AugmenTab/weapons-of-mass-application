@@ -552,6 +552,61 @@ const LATER: SkippedCheck[] = [
   { check: 'vacancy_is_open', because: 'Needs a fresh look at the original posting.' },
 ];
 
+/** What rules a listing out can be in any part of it, so every reading is asked for these alone. */
+function readReasons(r: Reader, strategy: EvaluationResult['strategy']) {
+  readRequirements(r);
+  readDailyWork(r);
+  readWorkload(r);
+  readPay(r, readPrecedents(r));
+  readTerms(r, strategy);
+}
+
+/**
+ * Reasons to reject that the owner checked in other texts of this listing. They stand until a later
+ * text that is complete, read and not cut off replaces the one they are in, and keep citing it.
+ */
+function standingReasons(
+  input: EvaluateInput,
+  captures: readonly Capture[],
+  main: Capture,
+  shown: readonly Finding[],
+  strategy: EvaluationResult['strategy'],
+  ruleset: EvaluationRuleset,
+): Finding[] {
+  const enough = captures.findLastIndex(
+    (c) =>
+      c.completeness === 'complete' &&
+      input.extractions[c.snapshot_id] !== undefined &&
+      !readingGaps(c.text, input.extractions[c.snapshot_id]!, ruleset).cut,
+  );
+  const texts = new Map(captures.map((c) => [c.snapshot_id, c.text]));
+  // The same words saying the same thing in two copies are one reason.
+  const key = (f: Finding) =>
+    JSON.stringify([
+      f.code,
+      f.subject,
+      f.ref === null
+        ? null
+        : f.evidence.map((e) => texts.get(e.snapshot_id)!.slice(e.start, e.end)).sort(),
+    ]);
+  const seen = new Set(shown.filter((f) => f.effect === 'reject').map(key));
+  const out: Finding[] = [];
+  for (const c of captures.slice(Math.max(enough, 0)).reverse()) {
+    const x = input.extractions[c.snapshot_id];
+    if (c === main || !x) continue;
+    const r = new Reader(input, c, x, ruleset);
+    readReasons(r, strategy);
+    for (const f of sorted(r.findings.filter((q) => q.effect === 'reject'))) {
+      if (seen.has(key(f))) continue;
+      seen.add(key(f));
+      // Two texts may use one id for different facts.
+      const ref = f.ref && `${c.source_id}/${c.snapshot_id}/${f.ref.slice(c.source_id.length + 1)}`;
+      out.push({ ...f, ref });
+    }
+  }
+  return out;
+}
+
 function evaluateSource(
   input: EvaluateInput,
   source: ScreeningSource,
@@ -616,6 +671,11 @@ function evaluateSource(
   if (decision?.vacancy === 'closed') note('vacancy_closed', 'investigate');
   if (strategy === 'unclear') note('kind_of_work_unclear', 'owner_choice');
 
+  const others = (shown: readonly Finding[]) =>
+    capture && x && ruleset !== 'evaluation/1' && ruleset !== 'evaluation/2'
+      ? standingReasons(input, captures, capture, shown, strategy, ruleset)
+      : [];
+
   if (decision?.status === 'reject') {
     // Reasons already in hand are kept. Nothing further is looked up, asked or sent to a model.
     const r = capture && x ? new Reader(input, capture, x, ruleset) : null;
@@ -625,9 +685,10 @@ function evaluateSource(
       readWorkload(r);
       readPrecedents(r);
     }
+    const own = (r?.findings ?? []).filter((f) => f.effect === 'reject');
     return {
       ...base,
-      findings: sorted((r?.findings ?? []).filter((f) => f.effect === 'reject')),
+      findings: sorted([...own, ...others(own)]),
       skipped: none('The early screen already excluded this listing.'),
       action: 'reject',
       review: null,
@@ -649,7 +710,7 @@ function evaluateSource(
   const employer = readPrecedents(r);
   readPay(r, employer);
   readTerms(r, strategy);
-  const findings = sorted([...early, ...r.findings]);
+  const findings = sorted([...early, ...r.findings, ...others(r.findings)]);
   return {
     ...base,
     requirements,

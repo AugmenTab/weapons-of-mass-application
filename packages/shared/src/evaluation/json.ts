@@ -13,6 +13,7 @@ export const compactKey = (v: unknown): string =>
 /** Whether valid JSON gives one object the same key twice. `JSON.parse` would keep the last. */
 export function repeatedKey(json: string): boolean {
   const open: (Set<string> | null)[] = [];
+  const colon = /[ \t\n\r]*:/y;
   const tokens = /"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\]]/g;
   for (let m = tokens.exec(json); m; m = tokens.exec(json)) {
     const t = m[0];
@@ -20,9 +21,9 @@ export function repeatedKey(json: string): boolean {
     else if (t === '[') open.push(null);
     else if (t === '}' || t === ']') open.pop();
     else {
-      const next = /\S/.exec(json.slice(tokens.lastIndex, tokens.lastIndex + 100))?.[0];
       const keys = open.at(-1);
-      if (next !== ':' || !keys) continue;
+      colon.lastIndex = tokens.lastIndex;
+      if (!keys || !colon.test(json)) continue;
       const key = JSON.parse(t) as string;
       if (keys.has(key)) return true;
       keys.add(key);

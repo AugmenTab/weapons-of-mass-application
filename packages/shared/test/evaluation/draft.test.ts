@@ -9,6 +9,7 @@ import {
   mergeDraft,
   OWNER_DRAFT,
   parseDraft,
+  plainAdditions,
   resolveDraft,
   type Extraction,
 } from '../../src/evaluation';
@@ -217,7 +218,7 @@ describe('adding a draft to what is recorded', () => {
   );
   if (!joined.ok) throw new Error();
   const draft = joined.extraction;
-  const all = new Set(['d0', 'd1']);
+  const all = new Set(['dg0']);
   const at = draft.annotations[0]!.evidence;
   const mine = { ...draft.annotations[0]!, id: 'mine' };
   const sound = (x: Extraction) => expect(checkExtraction(TEXT, x)).toEqual([]);
@@ -225,7 +226,7 @@ describe('adding a draft to what is recorded', () => {
   it('keeps every recorded fact, takes the check mark away and says what is new', () => {
     const title = { id: 't', kind: 'title', where: 'role', seniority: 'mid', evidence: at };
     const current = { ...EMPTY_READING, reviewed: true, annotations: [title as Annotation] };
-    expect(compareDraft(current, draft).map((r) => r.status)).toEqual(['new', 'new']);
+    expect(compareDraft(current, draft).map((u) => u.status)).toEqual(['new']);
     const out = mergeDraft(current, draft, all);
     expect(out).toMatchObject({ reviewed: false, producer: OWNER_DRAFT, method: 'manual' });
     expect(out.annotations.map((a) => a.id)).toEqual(['t', 'd0', 'd1']);
@@ -233,23 +234,110 @@ describe('adding a draft to what is recorded', () => {
     expect(current.annotations).toHaveLength(1);
     sound(out);
     // Again: nothing to add.
-    expect(compareDraft(out, draft).map((r) => r.status)).toEqual(['recorded', 'recorded']);
+    expect(compareDraft(out, draft).map((u) => u.status)).toEqual(['recorded']);
     expect(mergeDraft(out, draft, all)).toBe(out);
   });
   it('shows a disagreement and leaves the recorded fact alone', () => {
     const other = { ...mine, needs: { ...good.fact.needs, months: 60 } } as Annotation;
     const current = { ...EMPTY_READING, annotations: [other] };
-    expect(compareDraft(current, draft)[0]).toMatchObject({ status: 'differs', other });
+    const [unit] = compareDraft(current, draft);
+    expect(unit).toMatchObject({ status: 'differs', rows: [{ status: 'differs', other }, {}] });
+    expect(plainAdditions([unit!]).size).toBe(0);
     const out = mergeDraft(current, draft, all);
     expect(out.annotations[0]).toEqual(other);
     sound(out);
   });
   it('alternatives come whole or not at all, and reuse a fact already recorded', () => {
-    expect(mergeDraft(EMPTY_READING, draft, new Set(['d0']))).toBe(EMPTY_READING);
     const out = mergeDraft({ ...EMPTY_READING, annotations: [mine] }, draft, all);
     expect(out.annotations.map((a) => a.id)).toEqual(['mine', 'd1']);
     expect(out.groups[0]!.members).toEqual(['mine', 'd1']);
     sound(out);
+  });
+  describe('requirements that are already recorded', () => {
+    const LINES = ['Six years of Python.', 'Four years of Haskell.', 'Three years of Kubernetes.'];
+    const text = `${LINES.join('\n')}\n`;
+    const facts = [
+      { quote: LINES[0], fact: need('Python', 72) },
+      { quote: LINES[1], fact: need('Haskell', 48) },
+      { quote: LINES[2], fact: need('Kubernetes', 36) },
+    ];
+    const reading = (n: number, ...alternatives: { strength: string; facts: number[] }[]) => {
+      const r = resolveDraft(text, { facts: facts.slice(0, n), alternatives }, by);
+      if (!r.ok) throw new Error(JSON.stringify(r.issues));
+      return r.extraction;
+    };
+    /** Recorded by the owner earlier, so under other ids. */
+    const mine = (x: Extraction): Extraction =>
+      JSON.parse(JSON.stringify(x).replaceAll('"d', '"m')) as Extraction;
+    const or = (...facts: number[]) => ({ strength: 'required', facts });
+    const action = (x: Extraction) => run({ lines: LINES, over: { ...x, reviewed: true } });
+    const status = (a: Extraction, b: Extraction) => compareDraft(a, b).map((u) => u.status);
+
+    it('two that both apply become alternatives only if the owner says so', () => {
+      const both = mine(reading(2));
+      const either = reading(2, or(0, 1));
+      const units = compareDraft(both, either);
+      expect(units).toMatchObject([
+        { status: 'regroups', rows: [{ status: 'recorded' }, { status: 'recorded' }] },
+      ]);
+      const quiet = mergeDraft(both, either, plainAdditions(units));
+      expect(quiet).toBe(both);
+      const eligibility = (x: Extraction) =>
+        action(x).sources[0]!.findings.filter((f) => f.dimension === 'eligibility');
+      expect(eligibility(quiet).map((f) => f.effect)).toEqual(['reject']);
+
+      const out = mergeDraft(both, either, new Set(['dg0']));
+      expect(out.groups).toEqual([
+        { id: 'dg0', op: 'any', strength: 'required', members: ['m0', 'm1'] },
+      ]);
+      expect(out).toMatchObject({ annotations: both.annotations, reviewed: false });
+      expect(eligibility(out)).toEqual([]);
+      // And back: the draft states each by itself.
+      expect(status(out, reading(2))).toEqual(['regroups', 'regroups']);
+      expect(mergeDraft(out, reading(2), plainAdditions(compareDraft(out, reading(2))))).toBe(out);
+      const back = mergeDraft(out, reading(2), new Set(['d0', 'd1']));
+      expect([back.groups, back.annotations]).toEqual([[], both.annotations]);
+    });
+    it('an exact repeat is recorded, whatever its ids and order', () => {
+      const x = mine(reading(2, or(1, 0)));
+      expect(status(x, reading(2, or(0, 1)))).toEqual(['recorded']);
+      expect(mergeDraft(x, reading(2, or(0, 1)), new Set(['dg0']))).toBe(x);
+    });
+    it.each([
+      [
+        'another strength',
+        reading(2, { strength: 'preferred', facts: [0, 1] }),
+        reading(2, or(0, 1)),
+      ],
+      ['fewer alternatives', reading(3, or(0, 1, 2)), reading(2, or(0, 1))],
+      ['more alternatives', reading(2, or(0, 1)), reading(3, or(0, 1, 2))],
+      ['one recorded, one new', reading(1), reading(2, or(0, 1))],
+      [
+        'joined with "and"',
+        {
+          ...reading(2),
+          groups: [{ id: 'dg0', op: 'all', strength: 'required', members: ['d0', 'd1'] }],
+        } as Extraction,
+        reading(2, or(0, 1)),
+      ],
+    ])('%s is a change to choose, not a repeat', (_n, recorded, draft) => {
+      const now = mine(recorded);
+      const unit = compareDraft(now, draft).find((u) => u.group)!;
+      expect(unit.status).toBe('regroups');
+      expect(mergeDraft(now, draft, plainAdditions([unit]))).toBe(now);
+      const out = mergeDraft(now, draft, new Set([unit.id]));
+      expect(checkExtraction(text, out)).toEqual([]);
+      // No copies, and what was recorded is all still there.
+      expect(out.annotations).toHaveLength(
+        Math.max(now.annotations.length, draft.annotations.length),
+      );
+      expect(compareDraft(out, draft).find((u) => u.group)!.status).toBe('recorded');
+    });
+    it('a member left over keeps standing', () => {
+      const now = mine(reading(3, or(0, 1, 2)));
+      const out = mergeDraft(now, reading(2, or(0, 1)), new Set(['dg0']));
+      expect(out.groups.map((g) => g.members)).toEqual([['m2'], ['m0', 'm1']]);
+    });
   });
   it('never reuses an id, and reopens passages a new fact cites', () => {
     const edited = { ...draft.annotations[0]!, strength: 'preferred' } as Annotation;
@@ -260,6 +348,25 @@ describe('adding a draft to what is recorded', () => {
     expect(out.ignored).toEqual([]);
     sound(out);
   });
+});
+
+it('a field given twice is refused, however far its value is', () => {
+  const far = ' '.repeat(100);
+  const rest = '"facts":[],"alternatives":[]';
+  for (const raw of [
+    `{"facts"${far}:[{"quote":"ignored","fact":{}}],${rest}}`,
+    `{"facts"${'\n\t\r '.repeat(30_000)}:[],${rest}}`,
+    `{${rest},"alternatives"${far}: []}`,
+    `{"facts":[{"quote"${far}:"a","fact":{},"quote":"b"}],"alternatives":[]}`,
+    `{"facts":[{"quote":"a","fact":{"kind":"party","na\\u006de"${far}:"A","name":"B"}}],"alternatives":[]}`,
+  ]) {
+    expect(parseDraft(raw)).toMatchObject({ ok: false, issues: [{ code: 'repeated_key' }] });
+  }
+  // The same word as a value, or in another object, is no repeat.
+  expect(
+    parseDraft(`{"facts":[{"quote":"facts","fact":{"quote" ${far}:"quote"}}],"alternatives":[]}`)
+      .ok,
+  ).toBe(true);
 });
 
 it('a draft may state every kind of fact the contract knows', () => {

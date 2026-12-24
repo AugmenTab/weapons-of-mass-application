@@ -303,6 +303,41 @@ describe('what the owner checked stands', () => {
     expect((await judge(o, l.id)).result.action).toBe('review');
   });
 
+  it('a newer partial copy keeps the rejection with its own words, and a complete one lifts it', async () => {
+    const o = await owner();
+    const l = await lead(o, VETO, null, false);
+    await leads.saveExtraction(o.handle, o.userId, l.obs, {
+      expected_revision: 0,
+      extraction: only(l.extraction),
+    });
+    const look = async (completeness: 'partial' | 'complete') => {
+      const p = posting();
+      const { id } = await leads.observe(
+        o.handle,
+        o.userId,
+        l.source,
+        { request_key: key(), method: 'manual', text: p.text },
+        deps,
+      );
+      await leads.saveExtraction(o.handle, o.userId, id, {
+        expected_revision: 0,
+        extraction: { ...p.extraction, completeness },
+      });
+    };
+    await look('partial');
+    const kept = await judge(o, l.id);
+    expect(kept.result.action).toBe('reject');
+    const f = kept.result.sources[0]!.findings.find((q) => q.effect === 'reject')!;
+    expect(f.evidence[0]!.snapshot_id).toBe(l.obs);
+    expect(l.text.slice(f.evidence[0]!.start, f.evidence[0]!.end)).toBe(
+      'Three years of Kubernetes.',
+    );
+    await look('complete');
+    expect((await judge(o, l.id)).result.action).toBe('continue');
+    // The earlier decision still computes to the same result from what it pinned.
+    expect((await leads.reproduce(o.handle, o.userId, kept.id)).matches).toBe(true);
+  });
+
   it('a newer draft holds an eligible lead until it is checked', async () => {
     const o = await owner();
     const l = await lead(o);
@@ -364,7 +399,7 @@ describe('what the owner checked stands', () => {
     const v = await leads.getLead(o.handle, o.userId, l.id, deps);
     expect(v.sources[0]!.observations[0]!.extraction!.body.producer).toBe('plain-rules/1');
     const now = await judge(o, l.id);
-    expect([now.result.ruleset, now.result.action]).toEqual(['evaluation/2', 'review']);
+    expect([now.result.ruleset, now.result.action]).toEqual(['evaluation/3', 'review']);
   });
 });
 

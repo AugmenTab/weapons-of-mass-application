@@ -7,7 +7,7 @@ import {
   type Extraction,
   type Range,
 } from './extraction';
-import type { EvaluationRuleset } from './result';
+import { EVALUATION_RULESET, type EvaluationRuleset } from './result';
 
 export interface SuppliedText {
   source_id: string;
@@ -53,7 +53,7 @@ export function toCapture(
   t: SuppliedText,
   x: Extraction,
   sourceByUrl: ReadonlyMap<string, string> = new Map(),
-  ruleset: EvaluationRuleset = 'evaluation/2',
+  ruleset: EvaluationRuleset = EVALUATION_RULESET,
 ): Capture {
   const span = (r: Range): Span => ({ snapshot_id: t.snapshot_id, start: r.start, end: r.end });
   const cite = (a: Annotation) => a.evidence.map(span);

@@ -7,6 +7,7 @@ import {
   Extraction,
   Strength,
   type Range,
+  type RequirementGroup,
 } from './extraction';
 
 /**
@@ -212,8 +213,20 @@ export interface MergeRow {
   status: 'new' | 'recorded' | 'differs';
   /** The recorded fact it repeats or differs from. */
   other: Annotation | null;
-  /** Facts joined by "or" are taken or left together, because one alone would mean more. */
-  group: string | null;
+  /** The unit it belongs to. Units are taken or left whole. */
+  unit: string;
+}
+/** One "or" of a draft with all its requirements, or one fact that stands by itself. */
+export interface MergeUnit {
+  /** The draft's group, or the fact. */
+  id: string;
+  group: RequirementGroup | null;
+  rows: MergeRow[];
+  /**
+   * `regroups`: recorded requirements would be joined or separated in another way than now, which
+   * changes what the job asks for even though every fact in it is already recorded.
+   */
+  status: 'new' | 'recorded' | 'differs' | 'regroups';
 }
 
 const said = (a: Annotation) => {
@@ -224,44 +237,80 @@ const said = (a: Annotation) => {
 };
 const overlap = (a: Annotation, b: Annotation) =>
   a.evidence.some((r) => b.evidence.some((q) => r.start < q.end && q.start < r.end));
+const groupOf = (x: Extraction, id: string) => x.groups.find((g) => g.members.includes(id));
 
 /** Compares a draft with what is recorded, for the owner to choose from. Changes nothing. */
-export function compareDraft(current: Extraction, draft: Extraction): MergeRow[] {
-  return draft.annotations.map((fact): MergeRow => {
+export function compareDraft(current: Extraction, draft: Extraction): MergeUnit[] {
+  const used = new Set<string>();
+  const rows = draft.annotations.map((fact): MergeRow => {
     const near = current.annotations.filter((a) => a.kind === fact.kind && overlap(a, fact));
-    const same = near.find((a) => said(a) === said(fact));
+    // A recorded fact stands for one fact of the draft at most.
+    const same = near.find((a) => !used.has(a.id) && said(a) === said(fact));
+    if (same) used.add(same.id);
     return {
       fact,
       status: same ? 'recorded' : near.length ? 'differs' : 'new',
       other: same ?? near[0] ?? null,
-      group: draft.groups.find((g) => g.members.includes(fact.id))?.id ?? null,
+      unit: groupOf(draft, fact.id)?.id ?? fact.id,
     };
+  });
+  return [...new Set(rows.map((r) => r.unit))].map((id): MergeUnit => {
+    const mine = rows.filter((r) => r.unit === id);
+    const group = draft.groups.find((g) => g.id === id) ?? null;
+    const has = (s: MergeRow['status']) => mine.some((r) => r.status === s);
+    const status = (): MergeUnit['status'] => {
+      const recorded = mine.flatMap((r) => (r.status === 'recorded' ? [r.other!.id] : []));
+      const now = recorded.map((m) => groupOf(current, m));
+      if (!group) return recorded.length ? (now[0] ? 'regroups' : 'recorded') : mine[0]!.status;
+      const as = now[0];
+      const same =
+        recorded.length === mine.length &&
+        as !== undefined &&
+        now.every((g) => g === as) &&
+        as.members.length === recorded.length &&
+        as.op === group.op &&
+        as.strength === group.strength &&
+        groupOf(current, as.id) === undefined;
+      if (same) return 'recorded';
+      return recorded.length ? 'regroups' : has('differs') ? 'differs' : 'new';
+    };
+    return { id, group, rows: mine, status: status() };
   });
 }
 
+/** The units chosen before the owner looked: only what adds to the recorded facts. */
+export const plainAdditions = (units: readonly MergeUnit[]): Set<string> =>
+  new Set(units.flatMap((u) => (u.status === 'new' ? [u.id] : [])));
+
+/** The groups without these members, and without groups that have none left. */
+export function detach(
+  groups: readonly RequirementGroup[],
+  ids: ReadonlySet<string>,
+): RequirementGroup[] {
+  const left = groups.map((g) => ({ ...g, members: g.members.filter((m) => !ids.has(m)) }));
+  const empty = new Set(left.flatMap((g) => (g.members.length ? [] : [g.id])));
+  return empty.size
+    ? detach(
+        left.filter((g) => !empty.has(g.id)),
+        empty,
+      )
+    : left;
+}
+
 /**
- * Adds the chosen facts to what is recorded. Nothing recorded is changed or removed, and the
- * result has to be checked again. Groups come along only whole.
+ * Adds the chosen units to what is recorded. No recorded fact is changed or removed, and the result
+ * has to be checked again. Choosing a unit that regroups moves the recorded facts it names out of
+ * the group they are in.
  */
 export function mergeDraft(
   current: Extraction,
   draft: Extraction,
   chosen: ReadonlySet<string>,
 ): Extraction {
-  const rows = new Map(compareDraft(current, draft).map((r) => [r.fact.id, r]));
-  const known = (g: (typeof draft.groups)[number]) =>
-    current.groups.some((q) =>
-      g.members.every((m) => {
-        const { status, other } = rows.get(m)!;
-        return status === 'recorded' && q.members.includes(other!.id);
-      }),
-    );
-  const complete = draft.groups.filter((g) => g.members.every((m) => chosen.has(m)));
-  const whole = complete.filter((g) => !known(g));
-  const partial = new Set(
-    draft.groups.filter((g) => !complete.includes(g)).flatMap((g) => g.members),
+  const units = compareDraft(current, draft).filter(
+    (u) => chosen.has(u.id) && u.status !== 'recorded',
   );
-  const joined = new Set(whole.flatMap((g) => g.members));
+  if (!units.length) return current;
   const taken = new Set([...current.annotations, ...current.groups].map((a) => a.id));
   const free = (id: string) => {
     let out = id;
@@ -269,36 +318,28 @@ export function mergeDraft(
     taken.add(out);
     return out;
   };
-  const ids = new Map<string, string>();
+  const moved = new Set<string>();
   const added: Annotation[] = [];
-  for (const fact of draft.annotations) {
-    if (!chosen.has(fact.id) || partial.has(fact.id)) continue;
-    const { status, other } = rows.get(fact.id)!;
-    if (status === 'recorded') {
-      // Already there. An alternative may use it, unless it belongs to another one.
-      const loose = !current.groups.some((g) => g.members.includes(other!.id));
-      if (!joined.has(fact.id)) continue;
-      if (loose) {
-        ids.set(fact.id, other!.id);
-        continue;
+  const groups: RequirementGroup[] = [];
+  for (const u of units) {
+    const members = u.rows.map(({ fact, status, other }) => {
+      if (status === 'recorded') {
+        moved.add(other!.id);
+        return other!.id;
       }
-    }
-    ids.set(fact.id, free(fact.id));
-    added.push({ ...fact, id: ids.get(fact.id)! });
+      const id = free(fact.id);
+      added.push({ ...fact, id });
+      return id;
+    });
+    if (u.group) groups.push({ ...u.group, id: free(u.group.id), members });
   }
-  const groups = whole.map((g) => ({
-    ...g,
-    id: free(g.id),
-    members: g.members.map((m) => ids.get(m)!),
-  }));
-  if (!added.length && !groups.length) return current;
   return {
     ...current,
     method: 'manual',
     producer: draft.producer,
     reviewed: false,
     annotations: [...current.annotations, ...added],
-    groups: [...current.groups, ...groups],
+    groups: [...detach(current.groups, moved), ...groups],
     // Words a new fact cites are no longer irrelevant.
     ignored: current.ignored.filter(
       (r) => !added.some((a) => a.evidence.some((e) => e.start < r.end && r.start < e.end)),
