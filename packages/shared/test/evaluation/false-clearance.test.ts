@@ -1211,4 +1211,120 @@ describe('a suggested place counts only where the line says so plainly', () => {
     expect(wrong).toEqual([]);
     // Thousands of orderings, on a machine that may be busy with the other suites.
   }, 60_000);
+
+  const named = <T extends string | readonly string[]>(cases: T[]) =>
+    cases.map((c) => [[c].flat().join(' ').replaceAll('$', 'USD '), c] as const);
+  const reads = (parts: string[]) => everyJoin(['Remote in Ohio.', ...parts]);
+
+  it('a hiring exclusion beside pay is never lost, whatever joins them', () => {
+    for (const rule of [
+      'Not hiring in Ohio',
+      'Not available in Ohio',
+      'We are not hiring in Ohio',
+      'No hiring in Ohio',
+      'New hires not in Ohio',
+      'Position not offered in Ohio',
+      'Employees in California',
+      'Hiring in Canada',
+    ]) {
+      for (const pay of ['max $200,000', 'base salary $200,000']) {
+        for (const line of [
+          `${rule}, ${pay}.`,
+          `${rule}; ${pay}.`,
+          `${rule} - ${pay}.`,
+          `${rule}: ${pay}.`,
+          `${rule}. ${pay}.`,
+          `${pay}, ${rule}.`,
+          `${pay} (${rule}).`,
+        ]) {
+          for (const got of each(['Remote nationwide.', line], (l) => verdict(...l))) {
+            expect(got, line).not.toBe('continue');
+          }
+        }
+      }
+    }
+    expect(verdict('Remote nationwide. Not hiring in Ohio; max $200,000.')).toBe('reject remote');
+    for (const line of ['Max $200,000 outside Ohio', 'Salary outside Ohio: $200,000']) {
+      expect(whole('Remote nationwide', line)).toBe('continue + pay_location_unclear');
+    }
+  });
+
+  it.each(
+    named([
+      'Equity: $200,000.',
+      'Equity up to $200,000.',
+      'Signing bonus up to $10,000.',
+      '$10,000 signing bonus.',
+      'Annual bonus target $200,000.',
+      'Stock: $200,000 per year.',
+      'Benefits up to $5,000.',
+      'Additional $200,000 in stock.',
+      'Health insurance up to $10,000.',
+      'Discretionary budget max $5,000.',
+      'Total bonus up to $10,000.',
+    ]),
+  )('an award is not base pay, alone or beside it: %s', (_n, award) => {
+    // On its own there is no base pay to compare.
+    expect(reads([award])).toEqual(['continue + pay_not_comparable']);
+    for (const [base, expected] of [
+      ['Base salary max $100,000.', 'reject + below_minimum'],
+      ['Base salary $160,000 - $200,000.', 'continue + reaches_minimum'],
+    ] as const) {
+      expect(reads([base, award])).toEqual([expected]);
+      expect(reads([award, base])).toEqual([expected]);
+    }
+  });
+  it.each(
+    named([
+      ['Equity:', '$200,000'],
+      ['Signing bonus.', 'Up to $10,000.'],
+      ['Up to $10,000.', 'Signing bonus.'],
+      ['Bonus', '$200,000'],
+      ['$200,000 including bonus.'],
+      ['Base salary plus bonus: $200,000.'],
+      ['Compensation package up to $100,000.'],
+      ['$200,000, bonus included.'],
+      ['Total compensation up to $200,000.'],
+    ]),
+  )('a figure that may hold more than base pay settles nothing: %s', (_n, parts) => {
+    for (const got of reads([...parts])) {
+      expect(got).toMatch(/^continue \+ pay_(not_comparable|location_unclear)$/);
+    }
+  });
+  it.each(
+    named([
+      '$200,000 plus equity and benefits.',
+      'Base salary $200,000, plus a signing bonus.',
+      '$200,000 base, bonus and stock.',
+      '$160,000 to $200,000 plus 401(k).',
+    ]),
+  )('base pay with awards named beside it is still base pay: %s', (_n, line) => {
+    expect(reads([line])).toEqual(['continue + reaches_minimum']);
+  });
+
+  it('a second amount is seen however it is written', () => {
+    for (const second of ['200,000', '200000', '200k', '200 k', '200,000.00', '9000']) {
+      for (const parts of [
+        ['Max $100,000.', `Up to ${second} USD.`],
+        [`Up to ${second} USD.`, 'Max $100,000.'],
+        [`Max $100,000 or ${second} USD.`],
+        [`${second} USD or max $100,000.`],
+        ['Max $100,000.', second],
+      ]) {
+        expect(reads(parts), parts.join(' ')).toEqual(['continue + pay_location_unclear']);
+      }
+    }
+    expect(reads(['$50 per hour or 60 per hour.'])[0]).not.toMatch(/minimum/);
+    for (const range of ['$160,000 - 200,000', '$160000-$200000', '$160k to 200k']) {
+      expect(reads([range]), range).toEqual(['continue + reaches_minimum']);
+    }
+  });
+
+  it('a figure is yearly only when it says so or could be', () => {
+    for (const line of ['Max $65.', 'Pay up to $2,000.', '$500 daily.', 'Max $500 per day.']) {
+      expect(reads([line])[0], line).toMatch(/^continue \+ pay_(not_comparable|location_unclear)$/);
+    }
+    expect(reads(['Max $2,000 per year.'])).toEqual(['reject + below_minimum']);
+    expect(reads(['Max $100,000.'])).toEqual(['reject + below_minimum']);
+  });
 });

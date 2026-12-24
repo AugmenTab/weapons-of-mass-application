@@ -122,11 +122,18 @@ const FIGURES = /[$€£]\s?\d[\d,.]*\s?k?\b(?:\s*(?:-|–|—|to)\s*[$€£]?\s
 /** Sentences. "U.S." does not end one. */
 const clauses = (line: string) =>
   line.split(/(?<=[.!?])(?<!\bu\.s\.)\s+|\s*[;|•]\s*/i).filter((c) => c.trim());
-/** An amount without a currency sign, as in "up to 200,000" or "200k". */
-const BARE = /\b\d{1,3}(?:,\d{3})+\b|\b\d{2,3}\s?k\b(?!\()/gi;
-/** How many separate amounts a text gives. A range is one. */
+/** Numbers that are no amount: a list marker, "100%", "401(k)". */
+const NO_AMOUNT = /^\W*\d{1,2}[.)](?=\s|$)|\b100\s?%|\b401\s?\(?k\b\)?/gi;
+/**
+ * How many separate amounts a text gives. A range is one. Any other number counts too, because
+ * "up to 200000" is as much a second amount as "up to $200,000".
+ */
 const amounts = (text: string) =>
-  (text.match(FIGURES)?.length ?? 0) + (text.replace(FIGURES, ' ').match(BARE)?.length ?? 0);
+  (text.match(FIGURES)?.length ?? 0) +
+  (text
+    .replace(FIGURES, ' ')
+    .replace(NO_AMOUNT, ' ')
+    .match(/\d[\d,.]*/g)?.length ?? 0);
 
 /** Words that can stand around a pay figure without limiting where it applies. */
 const PAY_WORDS = new Set(
@@ -193,6 +200,24 @@ function payPlace(sentence: string): string | null {
   return words.length <= 200 ? words : `Not clear: ${states.join(', ') || 'places'}`;
 }
 
+/** Pay on top of the salary, or beside it. */
+const AWARD =
+  /\b(bonus(es)?|equity|stock|sign|signing|benefits?|insurance|health|medical|dental|vision|retirement|vacation|budget|discretionary|additional|addition|performance)\b/i;
+/**
+ * What the figure in a sentence is: pay, an award beside the pay, or possibly both together. An
+ * award named after "plus" or a comma stands beside the figure and does not change it.
+ */
+function figureIs(sentence: string): 'pay' | 'award' | 'mixed' {
+  const m = sentence.match(FIGURES)?.[0] ?? '';
+  const at = sentence.indexOf(m);
+  const after = sentence.slice(at + m.length).split(/[,(+]|\b(?:plus|and)\b/i)[0]!;
+  const direct = `${sentence.slice(0, at)} ${after}`;
+  if (/\bpackage\b/i.test(sentence)) return 'mixed';
+  if (/\b(includ\w*|with)\b/i.test(sentence) && AWARD.test(sentence)) return 'mixed';
+  if (!AWARD.test(direct)) return 'pay';
+  return /\b(salary|base|wage)\b/i.test(direct) ? 'mixed' : 'award';
+}
+
 /** Words that join a place to a figure. */
 const JOINS = new Set(
   `in for within outside except excluding not other all any but the states state of and or
@@ -204,6 +229,8 @@ const JOINS = new Set(
  */
 function onlyScope(text: string): boolean {
   let named = false;
+  let placed = false;
+  let people = false;
   const words = text.replace(/\bbased on experience\b/gi, ' ');
   for (const w of maskPlaces(withoutFigures(words)).masked.match(/[\p{L}§¶]+/gu) ?? []) {
     const small = w.toLowerCase();
@@ -213,9 +240,15 @@ function onlyScope(text: string): boolean {
     if (joins ? named && small === w && !PAY_WORDS.has(small) : !/^\p{Lu}/u.test(w)) return false;
     if (joins && named && /^(in|to|be|of|for|from|at|is|with)$/.test(small)) return false;
     if (!joins) named = true;
+    placed ||= !joins || w === '§' || w === '¶';
+    people ||= HIRING.test(small);
   }
-  return true;
+  // "Not hiring in Ohio, max $200,000": beside a place, these may say who can have the job.
+  return !(placed && people);
 }
+/** The pay words that are also about the job or the people, and not only about the money. */
+const HIRING =
+  /^(available|be|candidate|company|contract|eligible|employees|experience|hire|hiring|job|listed|locations?|new|not|offer|offered|offering|offers|position|posted|remote|remotely|role|starting|starts|will|you|your)$/;
 
 const MODE = /\b(hybrid|on[- ]?site|in[- ](the )?office|remote(ly)?)\b/i;
 const ATTENDED = '(?:hybrid|on[- ]?site|in[- ](?:the )?office)';
@@ -495,10 +528,13 @@ function sentencesOf(lines: ReadLine[]): Sentence[] {
 }
 
 /** Pay words that say how it is counted. A figure read without them would be another figure. */
-const COUNTED = /\b(hour|hourly|hr|day|daily|week|weekly|month|monthly|total|ote|contract)\b/i;
+const COUNTED =
+  /\b(hour|hourly|hr|day|daily|week|weekly|month|monthly|total|ote|contract|package)\b/i;
 /** Says nothing that could limit a figure or an offer beside it. */
 const neutral = (text: string) =>
   !limits(withoutFigures(text)) && !COUNTED.test(text) && amounts(text) === 0;
+/** Neutral, and names no award that a figure beside it could be. */
+const neutralToPay = (text: string) => neutral(text) && !AWARD.test(text);
 
 /**
  * The nearest text on one side that is not understood, or null. `known` says whether a sentence is
@@ -587,8 +623,8 @@ function addLocations(lines: ReadLine[], all: Sentence[]): boolean {
 function addPay(lines: ReadLine[], all: Sentence[], placeClear: boolean): void {
   const known = ({ text, is, place: p }: Sentence): boolean | null => {
     if (is === 'other') return true;
-    if (neutral(text)) return is === 'title' ? true : null;
-    if (is === 'heading') return !COUNTED.test(text);
+    if (neutralToPay(text)) return is === 'title' ? true : null;
+    if (is === 'heading') return !COUNTED.test(text) && !AWARD.test(text);
     if (is === 'title') return !SOMEWHERE.test(maskPlaces(text).masked);
     if (FIGURE.test(text)) return true;
     // "Ohio residents are eligible." names the people the posting is for, not a pay area.
@@ -615,7 +651,7 @@ function addPay(lines: ReadLine[], all: Sentence[], placeClear: boolean): void {
   for (const { text, is } of all) {
     if (is === 'heading') heading = undefined;
     under.push(heading);
-    if (is === 'text' && /:\W*$/.test(text)) heading = neutral(text) ? heading : text;
+    if (is === 'text' && /:\W*$/.test(text)) heading = neutralToPay(text) ? heading : text;
   }
   const figures = new Map<number, number>();
   for (const s of all) {
@@ -623,12 +659,21 @@ function addPay(lines: ReadLine[], all: Sentence[], placeClear: boolean): void {
       figures.set(s.line, (figures.get(s.line) ?? 0) + 1);
     }
   }
+  // A heading after a figure starts something else: "Benefits".
+  const next = (s: Sentence) => (s.is === 'heading' ? true : known(s));
   all.forEach((s, k) => {
     const pay = s.is === 'text' ? payIn(s.text) : null;
-    if (!pay) return;
-    let location = payPlace(s.text);
+    const is = figureIs(s.text);
+    // There is no kind of pay fact for a bonus or equity alone, so it stays with the reader.
+    if (!pay || is === 'award') return;
+    if (is === 'mixed') pay.basis = 'total';
+    // "$65" with no period is hardly a year's pay. Which period it is for is not said.
+    const small = Number(pay.max ?? pay.min) < 20_000;
+    const bare = pay.period === 'year' && small && !/\b(year|yr|yearly|annual)/i.test(s.text);
+    let location =
+      is === 'mixed' || bare ? `Not clear: ${s.text}`.slice(0, 200).trim() : payPlace(s.text);
     if (location === null || /^[A-Z]{2}(, [A-Z]{2})*$/.test(location)) {
-      const by = beside(all, k, -1, known) ?? beside(all, k, 1, known) ?? under[k] ?? about;
+      const by = beside(all, k, -1, known) ?? beside(all, k, 1, next) ?? under[k] ?? about;
       if (by || (location === null && several)) {
         location = `Not clear: ${by ?? 'several places'}`.slice(0, 200).trim();
       }
@@ -673,7 +718,7 @@ function payIn(line: string): Omit<Extract<Draft, { kind: 'pay' }>, 'location'> 
   const upTo = /\b(up to|maximum|max)\b/.test(l);
   const period = /\b(hour|hr|hourly)\b|\/h/.test(l)
     ? 'hour'
-    : /\bday\b/.test(l)
+    : /\b(day|daily)\b/.test(l)
       ? 'day'
       : /\bmonth/.test(l)
         ? 'month'
