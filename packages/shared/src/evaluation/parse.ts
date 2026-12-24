@@ -186,9 +186,13 @@ function onePlace(text: string): boolean {
  * stand, so "outside Ohio" never becomes Ohio and "in Canada" never becomes everywhere.
  */
 function payPlace(sentence: string): string | null {
-  const states = statesIn(sentence);
   // One figure is read per sentence. With several, which one counts is not certain.
   if (amounts(sentence) > 1) return `Not clear: ${sentence}`.slice(0, 200).trim();
+  return placeNamed(sentence);
+}
+/** The same, however many figures the sentence holds. */
+function placeNamed(sentence: string): string | null {
+  const states = statesIn(sentence);
   const rest = withoutFigures(sentence);
   if (!limits(rest) && !(ELSEWHERE.test(rest) && /\b(locations?|states?|us)\b/i.test(rest))) {
     return null;
@@ -202,6 +206,24 @@ function payPlace(sentence: string): string | null {
     .replace(/\s+/g, ' ')
     .replace(/^[\s:;,.–-]+|[\s:;,.–-]+$/g, '');
   return words.length <= 200 ? words : `Not clear: ${states.join(', ') || 'places'}`;
+}
+
+/** Tells whether pay for a place, as `placeNamed` gives it, may also be pay in given states. */
+function covers(place: string | null): (states: string[]) => boolean {
+  if (place === null) return () => true;
+  const words = place.replace(/^Not clear: /, '');
+  const named = statesIn(words);
+  const turn = words.search(ELSEWHERE);
+  if (turn >= 0 && !statesIn(words.slice(0, turn)).length) {
+    // "Outside Texas" takes in Ohio. "Other locations" are not the ones named elsewhere.
+    if (named.length) return (states) => states.some((s) => !named.includes(s));
+    const others = /\b(other|rest|elsewhere)\b/i.test(words);
+    return () => !others;
+  }
+  if (named.length) return (states) => states.some((s) => named.includes(s));
+  // "Canada" is another place. Other words may mean anything.
+  const another = onlyScope(words);
+  return () => !another;
 }
 
 /** Pay on top of the salary, or beside it. */
@@ -469,6 +491,7 @@ const withoutFigures = (text: string) => text.replace(/[$€£]?\s?\d[\d,.]*\s?k
 /** Reads one sentence of the posting, with or without a pay figure in it. */
 function readSentence(sentence: string): Place {
   // How pay is paid out says nothing about the work.
+  if (onlyPayout(sentence)) return nothing();
   const c = FIGURE.test(sentence) ? sentence.replace(PAYOUT, ' ') : sentence;
   if (!FIGURE.test(c)) {
     const p = readPlace(c);
@@ -496,7 +519,8 @@ function readSentence(sentence: string): Place {
   }
   // What is not part of the offer may only say what is paid, and where.
   for (const part of [...(offers || plainly ? [] : [own]), ...tail.split(/[,()–—](?!\d)/)]) {
-    if (onlyScope(part)) continue;
+    // Nor does the time an amount is spread over.
+    if (onlyScope(part.replace(TERM, ' '))) continue;
     p.unread = true;
     if (SOMEWHERE.test(maskPlaces(part).masked) || /\p{Lu}/u.test(part.trim())) {
       p.placeUnclear = true;
@@ -642,6 +666,10 @@ function addLocations(lines: ReadLine[], all: Sentence[]): boolean {
 
 /** Adds one pay fact for each sentence with a figure, and says where it applies if that is sure. */
 function addPay(lines: ReadLine[], all: Sentence[], placeClear: boolean): void {
+  // "Paid weekly." beside a stated rate says nothing about it. Beside any other figure it may be
+  // the rate.
+  const knownTo = (stated: boolean) => (s: Sentence) =>
+    stated && onlyPayout(s.text) ? null : known(s);
   const known = ({ text, is, place: p }: Sentence): boolean | null => {
     if (is === 'other') return true;
     if (neutralToPay(text)) return is === 'title' ? true : null;
@@ -658,14 +686,16 @@ function addPay(lines: ReadLine[], all: Sentence[], placeClear: boolean): void {
   };
   // Pay offered for several places, none of them named with a figure.
   const several = new Set(all.flatMap((s) => s.place.said.map((r) => JSON.stringify(r)))).size > 1;
-  const about = all.find(
-    ({ text, is }) =>
-      is === 'text' &&
-      !FIGURE.test(text) &&
-      /\b(pay|salar(y|ies)|compensation|wages?|ranges?|rates?|figures?|bands?)\b/i.test(text) &&
-      limits(text) &&
-      !elsewhere(text),
-  )?.text;
+  const about = (stated: boolean) =>
+    all.find(
+      ({ text, is }) =>
+        is === 'text' &&
+        !(stated && onlyPayout(text)) &&
+        !FIGURE.test(text) &&
+        /\b(pay|salar(y|ies)|compensation|wages?|ranges?|rates?|figures?|bands?)\b/i.test(text) &&
+        limits(text) &&
+        !elsewhere(text),
+    )?.text;
   /** The heading a sentence stands under, when it may name a place or a level: "California:". */
   const under: (string | undefined)[] = [];
   let heading: string | undefined;
@@ -680,27 +710,52 @@ function addPay(lines: ReadLine[], all: Sentence[], placeClear: boolean): void {
       figures.set(s.line, (figures.get(s.line) ?? 0) + 1);
     }
   }
-  // A heading after a figure starts something else: "Benefits".
-  const next = (s: Sentence) => (s.is === 'heading' ? true : known(s));
   const found = all.flatMap((s, k) => {
     const pay = s.is === 'text' ? payIn(s.text) : null;
     if (!pay) return [];
-    const covers = periodOf(s.text);
+    const rate = periodOf(s.text);
     // "$65" with no period is hardly a year's pay.
     const small = Number(pay.max ?? pay.min) < 20_000;
-    const period = covers && (covers.stated || !small) ? covers.period : null;
+    const period = rate && (rate.stated || !small) ? rate.period : null;
     const text = s.text.replace(PAYOUT, ' ');
     const [is, place] = [figureIs(text), payPlace(text)];
-    return [{ s, k, pay, is, place, period, stated: covers?.stated === true }];
+    const basis = is === 'mixed' ? ('total' as const) : pay.basis;
+    return [{ s, k, pay, is, place, period, basis, stated: rate?.stated === true }];
   });
-  // No fact is suggested for a period nobody stated, but the figure still counts as unread pay:
-  // for every place when it names none, and for the figures that name none.
-  const skipped = found.filter((f) => f.is === 'pay' && f.period === null);
-  const anywhere = skipped.find((f) => f.place === null)?.s.text;
-  const besides = new Map(skipped.map((f) => [f.place, f.s.text]));
-  for (const { s, k, pay, is, place, period, stated } of found) {
+  // Pay that no fact holds, or not all of it: a figure of no clear period, and a sentence with
+  // several. It still counts as unread for any figure it could be compared with.
+  const unread = found.flatMap(({ s, is, period, basis }) => {
+    const text = s.text.replace(PAYOUT, ' ').replace(TERM, ' ');
+    const several = amounts(text) > 1;
+    const salary = /\b(salary|base|wage)\b/i.test(text);
+    if (is === 'award' ? !(several && salary) : period !== null && !several) return [];
+    // A number with no sign may be in any currency.
+    const bare = amounts(text) > (text.match(FIGURES)?.length ?? 0);
+    const signs = bare ? null : (text.match(/[$€£]/g) ?? []).map((c) => CURRENCY[c]);
+    return [
+      {
+        s,
+        covers: covers(placeNamed(text)),
+        currency: (c: string) => !signs || signs.includes(c),
+        // "Total $300,000, base $200,000" holds both kinds.
+        basis: (b: string) => b === (is === 'award' ? 'base' : basis) || (several && salary),
+      },
+    ];
+  });
+  const rival = (f: (typeof found)[number]) => {
+    const states = f.place === null ? null : statesIn(f.place);
+    return unread.find(
+      (u) =>
+        u.s !== f.s &&
+        u.basis(f.basis) &&
+        u.currency(f.pay.currency) &&
+        (states === null || u.covers(states)),
+    )?.s.text;
+  };
+  for (const f of found) {
+    const { s, k, pay, is, place, period, stated } = f;
     if (period === null) continue;
-    let basis = is === 'mixed' ? ('total' as const) : pay.basis;
+    let basis: (typeof f)['basis'] | 'equity' | 'variable' = f.basis;
     if (is === 'award') {
       // Many awards are paid once. One is only suggested when it states a rate and is of one kind.
       const equity = /\b(equity|stock)\b/i.test(s.text);
@@ -710,14 +765,14 @@ function addPay(lines: ReadLine[], all: Sentence[], placeClear: boolean): void {
     }
     let location = is === 'mixed' ? `Not clear: ${s.text}`.slice(0, 200).trim() : place;
     if (location === null || /^[A-Z]{2}(, [A-Z]{2})*$/.test(location)) {
+      const near = knownTo(stated);
       const by =
-        beside(all, k, -1, known) ??
-        beside(all, k, 1, next) ??
+        beside(all, k, -1, near) ??
+        // A heading after a figure starts something else: "Benefits".
+        beside(all, k, 1, (n) => (n.is === 'heading' ? true : near(n))) ??
         under[k] ??
-        about ??
-        (is === 'pay'
-          ? (anywhere ?? (location === null ? skipped[0]?.s.text : besides.get(location)))
-          : undefined);
+        about(stated) ??
+        (is === 'pay' ? rival(f) : undefined);
       if (by || (location === null && several)) {
         location = `Not clear: ${by ?? 'several places'}`.slice(0, 200).trim();
       }
@@ -766,6 +821,18 @@ const PAYOUT = new RegExp(
   `\\b(?:paid|payable)(?: out)?(?: in(?: equal)?| on a)? ${OFTEN}(?: (?:basis|installments?|instalments?|payments?))?\\b|\\b(?:with |in )?(?:equal )?${OFTEN} (?:payments?|payouts?|installments?|instalments?)\\b`,
   'gi',
 );
+/** A sentence that says how often pay is paid out and nothing else: "Salary is paid weekly." */
+const onlyPayout = (text: string) => {
+  const rest = text.replace(PAYOUT, ' ¤ ');
+  return /^\W*(?:(?:(?:the|this|your|our|all) )?(?:(?:base )?(?:salary|salaries|pay|wages)|it|you|employees)(?: (?:is|are|will be))? )?\s*¤\W*$/i.test(
+    rest,
+  );
+};
+/** The time an amount is spread over: "vesting annually over 4 years", "a four-year grant". */
+const TERM = new RegExp(
+  `(?:\\bvest(?:s|ed|ing)?\\b\\s*)?(?:\\b(?:annually|monthly|quarterly)\\s+)?\\b(?:(?:over|across|every)\\s+(?:a\\s+)?)?(?:\\d{1,2}|${Object.keys(NUMBER).join('|')})[- ](?:years?|months?)\\b|\\bquarterly\\b|(?<=\\b(?:equity|stock) )grants?\\b`,
+  'gi',
+);
 /** Several years, or a period no fact can hold. */
 const SPAN =
   /\b(years|months|weeks|days|quarter|quarterly|fortnight\w*|project|once|one-time)\b|\b\w+-(year|month|week|day)\b|\b(bi|semi)-?(weekly|monthly|annual\w*)\b/i;
@@ -780,6 +847,7 @@ function periodOf(sentence: string): { period: Period; stated: boolean } | null 
   return rates.length || rest !== sentence ? null : { period: 'year', stated: false };
 }
 
+const CURRENCY: Record<string, string> = { $: 'USD', '€': 'EUR', '£': 'GBP' };
 /** The first pay figure or range in a sentence, without its period. */
 function payIn(line: string): Omit<Extract<Draft, { kind: 'pay' }>, 'location' | 'period'> | null {
   const l = line.toLowerCase();
@@ -788,7 +856,7 @@ function payIn(line: string): Omit<Extract<Draft, { kind: 'pay' }>, 'location' |
       line,
     );
   if (!pay) return null;
-  const currency = { $: 'USD', '€': 'EUR', '£': 'GBP' }[pay[1]!]!;
+  const currency = CURRENCY[pay[1]!]!;
   const low = amount(pay[2]!, pay[3] ?? (pay[4] ? pay[5] : undefined));
   const high = pay[4] ? amount(pay[4], pay[5]) : null;
   const upTo = /\b(up to|maximum|max)\b/.test(l);

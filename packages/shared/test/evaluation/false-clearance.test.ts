@@ -1480,7 +1480,8 @@ describe('a suggested place counts only where the line says so plainly', () => {
       'Quarterly bonus of $5,000.',
     ]) {
       expect(facts(line), line).toEqual([]);
-      for (const got of reads([line])) expect(got, line).toMatch(/ \+ pay_not_comparable$/);
+      // The work is as clear as it is without the pay line.
+      expect(reads([line]), line).toEqual(['continue + pay_not_comparable']);
     }
     // It is not forgotten either: another base figure settles nothing beside it.
     for (const parts of [
@@ -1497,6 +1498,101 @@ describe('a suggested place counts only where the line says so plainly', () => {
     expect(reads(['Ohio: max $200,000.', 'Canada: max $65.'])).toEqual([
       'continue + reaches_minimum',
     ]);
+  });
+  const both = (a: string, b: string, expected: string) => {
+    expect(reads([a, b]), `${a} ${b}`).toEqual([expected]);
+    expect(reads([b, a]), `${b} ${a}`).toEqual([expected]);
+  };
+  const unclear = 'continue + pay_location_unclear';
+  const rejects = 'reject + below_minimum';
+  const reaches = 'continue + reaches_minimum';
+
+  it('a skipped figure counts wherever its places overlap', () => {
+    for (const [here, there] of [
+      ['Ohio', 'Ohio'],
+      ['Ohio', 'Ohio and Texas'],
+      ['Ohio and Texas', 'Ohio'],
+      ['Ohio and Texas', 'Iowa, Ohio'],
+      ['Ohio', 'All states except Texas'],
+      ['Ohio', 'Outside Texas'],
+    ]) {
+      both(`${here}: max $100,000.`, `${there}: max $200,000 paid monthly.`, unclear);
+    }
+    both('Ohio: max $100,000.', 'Max $200,000 paid monthly.', unclear);
+    both('Ohio: max $100,000.', 'Base salary $400,000 over 2 years.', unclear);
+    for (const there of ['Texas', 'Texas and Iowa', 'Outside Ohio', 'Canada']) {
+      both('Ohio: max $100,000.', `${there}: max $200,000 paid monthly.`, rejects);
+      both('Ohio: max $200,000.', `${there}: max $100,000 paid monthly.`, reaches);
+    }
+    both('Ohio: max $100,000.', 'Texas: max $400,000 over 2 years.', rejects);
+  });
+  it('a skipped figure counts only against pay it could be compared with', () => {
+    const cap = 'Max $100,000.';
+    for (const other of [
+      'Total compensation $200,000 per year.',
+      'Total compensation $200,000 paid monthly.',
+      'Total compensation $400,000 over 2 years.',
+      'Compensation package $200,000 paid monthly.',
+      'Contract rate $200,000 paid monthly.',
+      '€65.',
+      '€200,000 paid monthly.',
+      'Equity: $200,000 over 4 years.',
+    ]) {
+      both(cap, other, rejects);
+    }
+    for (const other of [
+      '$65.',
+      '$200,000 paid monthly.',
+      'Base salary $200,000 paid monthly.',
+      // A second amount in the sentence may be in either currency, or of either kind.
+      '€65 or $200,000.',
+      '€65 or 200,000.',
+      'Total $300,000, base $200,000 paid monthly.',
+      'Max $90,000 or $200,000.',
+      'Bonus $10,000, base $200,000.',
+    ]) {
+      both(cap, other, unclear);
+    }
+  });
+  it('the time an award is spread over does not hide what limits the work', () => {
+    expect(
+      verdict('Remote in Ohio.', 'Equity: $200,000 over 4 years.', 'Not hiring in Ohio.'),
+    ).toMatch(/^(review|reject)/);
+    expect(verdict('Remote in Ohio.', 'Equity: $200,000 over 4 years, in the office.')).toBe(
+      'review remote_unconfirmed',
+    );
+  });
+  it('a sentence that only says how often pay is paid out leaves a stated rate alone', () => {
+    for (const payout of [
+      'Paid weekly',
+      'Paid twice a month',
+      'Payable in monthly installments',
+      'Salary is paid monthly',
+      'You will be paid biweekly',
+    ]) {
+      for (const [n, expected] of [
+        ['100,000', rejects],
+        ['200,000', reaches],
+      ] as const) {
+        both(`Annual salary max $${n}.`, `${payout}.`, expected);
+        expect(reads([`Annual salary max $${n}; ${payout}.`])).toEqual([expected]);
+        // With no stated rate it may be the period itself.
+        for (const got of reads([`Max $${n}.`, `${payout}.`])) {
+          expect(got, payout).toMatch(/pay_(not_comparable|location_unclear)$/);
+        }
+      }
+    }
+    for (const more of [
+      'Paid weekly in Canada.',
+      'Paid weekly for Tier 2.',
+      'Or paid weekly.',
+      'Paid weekly outside Ohio.',
+      'Bonus paid monthly.',
+    ]) {
+      for (const got of reads(['Annual salary max $100,000.', more])) {
+        expect(got, more).toMatch(/ \+ pay_location_unclear$/);
+      }
+    }
   });
   it('a plus sign on the figure is unclear with or without a space after it', () => {
     for (const kind of ['equity', 'bonus', '(equity)']) {
