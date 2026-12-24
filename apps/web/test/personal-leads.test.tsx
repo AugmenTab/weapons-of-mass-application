@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router-dom';
@@ -338,6 +338,173 @@ describe('lead screens', () => {
     expect(facts().getAllByRole('listitem')).toHaveLength(2);
     expect(facts().getByText('From a draft')).toBeInTheDocument();
     expect(screen.getByLabelText('I checked these facts against the text')).not.toBeChecked();
+  });
+
+  describe('requirements and their alternatives', () => {
+    const LINES = ['Six years of Python.', 'Four years of Haskell.', 'We make paper.'];
+    const years = (competency: string, months: number, strength = 'required') => ({
+      kind: 'requirement',
+      strength,
+      needs: { test: 'experience', competency, months, wording: 'at_least' },
+    });
+    const claims = (strength = 'required') => [
+      { quote: LINES[0]!, fact: years('Python', 72, strength) },
+      { quote: LINES[1]!, fact: years('Haskell', 48, strength) },
+    ];
+    const either = { facts: claims(), alternatives: [{ strength: 'required', facts: [0, 1] }] };
+    /** Opens the page with these claims already recorded. */
+    const recorded = (facts: unknown[], alternatives: unknown[] = []) => {
+      const text = LINES.join('\n');
+      const d = resolveDraft(
+        text,
+        { facts, alternatives },
+        { method: 'manual', producer: null, prefix: 'mine' },
+      );
+      if (!d.ok) throw new Error(JSON.stringify(d.issues));
+      observation().text = text;
+      observation().extraction = { revision: 1, body: { ...d.extraction, reviewed: true } };
+      open(`/leads/${ID}`);
+    };
+    const type = (draft: unknown) =>
+      fireEvent.change(screen.getByLabelText('Draft'), {
+        target: { value: JSON.stringify(draft) },
+      });
+    const preview = () => screen.queryByRole('region', { name: 'Claims in the draft' });
+    const saved = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByRole('button', { name: 'Save facts' }));
+      await screen.findByText(/Saved as a draft/);
+      return sent.at(-1)!.body.extraction as Extraction;
+    };
+
+    it('joining preferred ones stays preferred, and mixed ones ask', async () => {
+      const user = userEvent.setup();
+      recorded([claims('preferred')[0], claims('preferred')[1]]);
+      const alternatives = within(await screen.findByRole('group', { name: 'Alternatives' }));
+      for (const box of alternatives.getAllByRole('checkbox')) await user.click(box);
+      expect(alternatives.getByLabelText('How firmly is one of them asked?')).toHaveValue(
+        'preferred',
+      );
+      await user.click(alternatives.getByRole('button', { name: 'Any one of these is enough' }));
+      expect(alternatives.getByText(/^Any one is enough \(preferred\): /)).toBeInTheDocument();
+      expect((await saved(user)).groups).toMatchObject([{ op: 'any', strength: 'preferred' }]);
+      // It can be changed afterwards, and undone.
+      const firm = () => screen.getByLabelText('Group 1: how firmly it is asked');
+      await user.selectOptions(firm(), 'required');
+      expect(screen.getByText(/^Any one is enough \(required\): /)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Undo' }));
+      expect(firm()).toHaveValue('preferred');
+    });
+
+    it('mixed strengths need an answer before they are joined', async () => {
+      const user = userEvent.setup();
+      recorded([claims()[0], claims('preferred')[1]]);
+      const alternatives = within(await screen.findByRole('group', { name: 'Alternatives' }));
+      for (const box of alternatives.getAllByRole('checkbox')) await user.click(box);
+      const join = alternatives.getByRole('button', { name: 'Any one of these is enough' });
+      expect(join).toBeDisabled();
+      await user.selectOptions(
+        alternatives.getByLabelText('How firmly is one of them asked?'),
+        'required',
+      );
+      await user.click(join);
+      expect((await saved(user)).groups).toMatchObject([{ strength: 'required' }]);
+    });
+
+    it('an import never regroups recorded requirements unless that is ticked', async () => {
+      const user = userEvent.setup();
+      recorded(claims());
+      await screen.findByLabelText('Draft');
+      type(either);
+      await user.click(screen.getByRole('button', { name: 'Check draft' }));
+      const list = within(await screen.findByRole('region', { name: 'Claims in the draft' }));
+      const box = list.getByRole('checkbox', { name: /Any one of these 2 is enough, required/ });
+      expect(box).not.toBeChecked();
+      expect(list.getByRole('button', { name: 'Add 0 to the recorded facts' })).toBeDisabled();
+      expect(list.getAllByText(/^By itself: .*Python|^By itself: .*Haskell/)).toHaveLength(2);
+      expect(
+        list.getByText(/^Any one is enough \(required\): .*Python.* \/ .*Haskell/),
+      ).toBeInTheDocument();
+      await user.click(box);
+      await user.click(list.getByRole('button', { name: 'Regroup the recorded facts' }));
+      const x = await saved(user);
+      expect(x.annotations.map((a) => a.id)).toEqual(['mine0', 'mine1']);
+      expect(x.groups).toMatchObject([{ op: 'any', members: ['mine0', 'mine1'] }]);
+      expect(x.reviewed).toBe(false);
+    });
+
+    it('editing the pasted draft drops its preview, choices and problems', async () => {
+      const user = userEvent.setup();
+      recorded([]);
+      await screen.findByLabelText('Draft');
+      type(either);
+      await user.click(screen.getByRole('button', { name: 'Check draft' }));
+      await screen.findByRole('region', { name: 'Claims in the draft' });
+      type({ facts: [{ quote: 'Not there', fact: claims()[0]!.fact }], alternatives: [] });
+      expect(preview()).toBeNull();
+      expect(screen.getByRole('status')).toHaveTextContent('The draft changed. Check it again.');
+      await user.click(screen.getByRole('button', { name: 'Check draft' }));
+      await screen.findByText(/Nothing was imported/);
+      type({ facts: claims().slice(0, 1), alternatives: [] });
+      expect(screen.queryByText(/Nothing was imported/)).toBeNull();
+      expect(facts().queryAllByRole('listitem')).toHaveLength(0);
+      await user.click(screen.getByRole('button', { name: 'Check draft' }));
+      await user.click(await screen.findByRole('button', { name: 'Add 1 to the recorded facts' }));
+      expect(facts().getAllByRole('listitem')).toHaveLength(1);
+    });
+
+    it('an answer for an older draft is ignored, whichever comes first', async () => {
+      for (const order of [
+        [0, 1],
+        [1, 0],
+      ]) {
+        const answer: ((r: Response) => void)[] = [];
+        server.use(
+          http.post(
+            `${L}/observations/obs-1/draft`,
+            () => new Promise<Response>((done) => answer.push(done)) as never,
+          ),
+        );
+        const user = userEvent.setup();
+        recorded([]);
+        await screen.findByLabelText('Draft');
+        const bodies = [claims()[0], claims()[1]].map((c) => {
+          const d = resolveDraft(
+            observation().text,
+            { facts: [c], alternatives: [] },
+            { method: 'manual', producer: 'owner-draft/1', prefix: 'd' },
+          );
+          return d.ok ? { extraction: d.extraction, revision: 1 } : null;
+        });
+        for (const [i, c] of [claims()[0], claims()[1]].entries()) {
+          type({ facts: [c], alternatives: [] });
+          await user.click(screen.getByRole('button', { name: 'Check draft' }));
+          await waitFor(() => expect(answer).toHaveLength(i + 1));
+        }
+        for (const i of order) {
+          answer[i]!(HttpResponse.json(bodies[i]));
+          await new Promise((r) => setTimeout(r, 20));
+          if (i === 0 && order[0] === 0) expect(preview()).toBeNull();
+        }
+        const list = within(await screen.findByRole('region', { name: 'Claims in the draft' }));
+        expect(list.getByRole('checkbox', { name: /Haskell/ })).toBeChecked();
+        expect(list.queryByRole('checkbox', { name: /Python/ })).toBeNull();
+        cleanup();
+      }
+    });
+
+    it('changing the recorded facts asks for the draft to be checked again', async () => {
+      const user = userEvent.setup();
+      recorded(claims());
+      await screen.findByLabelText('Draft');
+      type(either);
+      await user.click(screen.getByRole('button', { name: 'Check draft' }));
+      await screen.findByRole('region', { name: 'Claims in the draft' });
+      await user.click(facts().getAllByRole('button', { name: 'Remove' })[0]!);
+      expect(preview()).toBeNull();
+      expect(screen.getByRole('status')).toHaveTextContent('Your recorded facts changed.');
+      await user.click(screen.getByRole('button', { name: 'Check draft' }));
+      await screen.findByRole('region', { name: 'Claims in the draft' });
+    });
   });
 
   it('any change takes the check mark away', async () => {

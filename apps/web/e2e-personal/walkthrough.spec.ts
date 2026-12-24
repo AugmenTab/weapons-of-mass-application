@@ -178,3 +178,60 @@ test('04-A: a prepared draft is compared, a broken one changes nothing, and the 
   await shot(page, '04r-6-eligible.png');
   done();
 });
+
+test('04-A: a draft cannot quietly turn two requirements into a choice, and an edited draft has to be checked again', async ({
+  page,
+}) => {
+  const done = guardEgress(page);
+  await signIn(page);
+  const c = counter(page);
+  await add(
+    page,
+    c,
+    'Synthetic two-requirement job',
+    'Six years of Python.\nFour years of Haskell.',
+  );
+  const need = (competency: string, months: number) => ({
+    kind: 'requirement',
+    strength: 'required',
+    needs: { test: 'experience', competency, months, wording: 'at_least' },
+  });
+  const facts = [
+    { quote: 'Six years of Python.', fact: need('Python', 72) },
+    { quote: 'Four years of Haskell.', fact: need('Haskell', 48) },
+  ];
+  await page.getByText('Import a draft', { exact: true }).click();
+  const draft = page.getByLabel('Draft', { exact: true });
+  const preview = page.getByRole('region', { name: 'Claims in the draft' });
+  await draft.fill(JSON.stringify({ facts, alternatives: [] }));
+  await c.click('Check draft');
+  await c.click('Add 2 to the recorded facts');
+
+  await draft.fill(
+    JSON.stringify({ facts, alternatives: [{ strength: 'required', facts: [0, 1] }] }),
+  );
+  await c.click('Check draft');
+  const regroup = preview.getByRole('checkbox', { name: /Any one of these 2 is enough/ });
+  await expect(regroup).not.toBeChecked();
+  await expect(preview.getByText(/^By itself: /)).toHaveCount(2);
+  await shot(page, '04r-7-regrouping.png');
+
+  await draft.press('Control+End');
+  await draft.press('Space');
+  await expect(preview).toHaveCount(0);
+  await expect(page.getByText('The draft changed. Check it again.')).toBeVisible();
+  await shot(page, '04r-8-edited-draft.png');
+
+  await c.click('Check draft');
+  await regroup.check();
+  await c.click('Regroup the recorded facts');
+  await expect(page.getByRole('group', { name: 'Group 1', exact: true })).toContainText(
+    'Any one is enough (required)',
+  );
+  await page.getByLabel('Group 1: how firmly it is asked').selectOption('preferred');
+  await expect(page.getByRole('group', { name: 'Group 1', exact: true })).toContainText(
+    'Any one is enough (preferred)',
+  );
+  await shot(page, '04r-9-group-strength.png');
+  done();
+});

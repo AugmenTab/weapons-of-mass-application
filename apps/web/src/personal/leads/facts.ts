@@ -6,6 +6,7 @@ import {
   TermName,
   WorkflowFact,
   type Annotation,
+  type Extraction,
 } from '@wma/shared/evaluation';
 import { words, type Field } from '../profile/fields';
 
@@ -371,4 +372,37 @@ export function describe(a: Annotation): string {
     parts.push(APPLIES[scope.applies] + states + written);
   }
   return parts.length ? `${f.label}: ${parts.join(', ')}` : f.label;
+}
+
+/** One requirement, or one group with everything in it. */
+export function describePart(x: Extraction, id: string): string {
+  const g = x.groups.find((q) => q.id === id);
+  if (!g) {
+    const a = x.annotations.find((q) => q.id === id);
+    return a ? describe(a) : 'a missing fact';
+  }
+  const list = g.members.map((m) => describePart(x, m)).join(' / ');
+  return `${g.op === 'any' ? 'Any one is enough' : 'All together'} (${g.strength}): ${list}`;
+}
+/** How a requirement is joined with others, from the outermost group in. */
+function describeJoin(x: Extraction, id: string): string {
+  const up = x.groups.find((g) => g.members.includes(id));
+  if (up) return describeJoin(x, up.id);
+  return x.groups.some((g) => g.id === id)
+    ? describePart(x, id)
+    : `By itself: ${describePart(x, id)}`;
+}
+/** The ways these requirements are joined, each once. */
+export const joinsOf = (x: Extraction, ids: readonly string[]): string[] => [
+  ...new Set(ids.map((id) => describeJoin(x, id))),
+];
+/** Every requirement joined with one of these, directly or further out. */
+export function joinedWith(x: Extraction, ids: readonly string[]): string[] {
+  const up = (id: string): string => {
+    const g = x.groups.find((q) => q.members.includes(id));
+    return g ? up(g.id) : id;
+  };
+  const down = (id: string): string[] =>
+    x.groups.find((g) => g.id === id)?.members.flatMap(down) ?? [id];
+  return [...new Set(ids.map(up))].flatMap(down);
 }

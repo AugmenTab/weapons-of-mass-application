@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Annotation,
+  detach,
   mergeDraft,
+  Strength,
   uncoveredPassages,
   type Extraction,
   type Range,
+  type RequirementGroup,
 } from '@wma/shared/evaluation';
 import { Choice, FieldInput } from '../profile/ItemForm';
-import { describe, FACTS, finish, getPath, setPath, shows, startOf } from './facts';
+import { describe, describePart, FACTS, finish, getPath, setPath, shows, startOf } from './facts';
 import { ImportDraft } from './ImportDraft';
 import { PostingText } from './PostingText';
 
@@ -133,6 +136,8 @@ export function FactEditor({
   const [show, setShow] = useState<Range | null>(null);
   const [rest, setRest] = useState<Set<number> | null>(null);
   const [joined, setJoined] = useState<Set<string>>(new Set());
+  /** Chosen by the owner for the group being made. Otherwise its members decide, if they agree. */
+  const [firm, setFirm] = useState<string | null>(null);
   const dirty = x !== initial;
   useEffect(() => {
     if (!dirty) return;
@@ -182,10 +187,7 @@ export function FactEditor({
     });
     setEditing(null);
   }
-  const without = (id: string) =>
-    x.groups
-      .map((g) => ({ ...g, members: g.members.filter((m) => m !== id) }))
-      .filter((g) => g.members.length > 0);
+  const without = (id: string) => detach(x.groups, new Set([id]));
   const drop = (id: string) =>
     change({ annotations: x.annotations.filter((a) => a.id !== id), groups: without(id) });
   const alsoCite = (a: Annotation, r: Range) =>
@@ -198,6 +200,15 @@ export function FactEditor({
   const loose = x.annotations.filter(
     (a) => a.kind === 'requirement' && !x.groups.some((g) => g.members.includes(a.id)),
   );
+  const picks = loose.filter((a) => joined.has(a.id));
+  const agreed = new Set(picks.map((a) => (a.kind === 'requirement' ? a.strength : 'unclear')));
+  const strength = firm ?? (agreed.size === 1 ? [...agreed][0]! : '');
+  const asked = (id: string, v: string) =>
+    change({
+      groups: x.groups.map((g) =>
+        g.id === id ? { ...g, strength: v as RequirementGroup['strength'] } : g,
+      ),
+    });
   const form = (at: Editing['at'], name: string, words?: string) =>
     editing?.at === at && (
       <FactForm
@@ -319,24 +330,28 @@ export function FactEditor({
         <fieldset className="stack">
           <legend>Alternatives</legend>
           <p className="muted small">Join requirements when any one of them is enough.</p>
-          {x.groups.map((g) => (
-            <div key={g.id} className="row small">
-              {g.op === 'any' ? 'Any of: ' : 'All of: '}
-              {g.members
-                .map((m) => x.annotations.find((a) => a.id === m))
-                .map((a) => (a ? describe(a) : 'another group'))
-                .join(' / ')}
-              <button
-                type="button"
-                className="link"
-                onClick={() =>
-                  change({
-                    groups: x.groups.filter((q) => q.id !== g.id && !q.members.includes(g.id)),
-                  })
-                }
-              >
-                Separate
-              </button>
+          {x.groups.map((g, i) => (
+            <div key={g.id} className="stack small" role="group" aria-label={`Group ${i + 1}`}>
+              <span>{describePart(x, g.id)}</span>
+              <Choice
+                label={`Group ${i + 1}: how firmly it is asked`}
+                value={g.strength}
+                options={Strength.options}
+                onChange={(v) => asked(g.id, v)}
+              />
+              <div className="row">
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() =>
+                    change({
+                      groups: x.groups.filter((q) => q.id !== g.id && !q.members.includes(g.id)),
+                    })
+                  }
+                >
+                  Separate
+                </button>
+              </div>
             </div>
           ))}
           {loose.map((a) => (
@@ -344,29 +359,48 @@ export function FactEditor({
               <input
                 type="checkbox"
                 checked={joined.has(a.id)}
-                onChange={() =>
+                onChange={() => {
+                  setFirm(null);
                   setJoined((s) => {
                     const n = new Set(s);
                     if (!n.delete(a.id)) n.add(a.id);
                     return n;
-                  })
-                }
+                  });
+                }}
               />
               {describe(a)}
             </label>
           ))}
+          {picks.length > 1 && (
+            <Choice
+              label="How firmly is one of them asked?"
+              value={strength}
+              options={Strength.options}
+              onChange={setFirm}
+              help={
+                strength
+                  ? 'Preferred: having none of them does not count against the job.'
+                  : 'They are not asked equally firmly, so this is for you to say.'
+              }
+            />
+          )}
           <button
             type="button"
-            disabled={loose.filter((a) => joined.has(a.id)).length < 2}
+            disabled={picks.length < 2 || !strength}
             onClick={() => {
-              const members = loose.filter((a) => joined.has(a.id)).map((a) => a.id);
               change({
                 groups: [
                   ...x.groups,
-                  { id: crypto.randomUUID(), op: 'any', strength: 'required', members },
+                  {
+                    id: crypto.randomUUID(),
+                    op: 'any',
+                    strength: strength as RequirementGroup['strength'],
+                    members: picks.map((a) => a.id),
+                  },
                 ],
               });
               setJoined(new Set());
+              setFirm(null);
             }}
           >
             Any one of these is enough

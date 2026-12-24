@@ -8,7 +8,8 @@ Leads are openings you supply yourself. WoMA keeps the text, helps you record wh
 2. **Record what it says.** WoMA does not read the posting for you.
    - Select words with the mouse, or with Shift and the arrow keys, choose *Record a fact* and say what they state. One passage can hold several facts. *Undo* takes back one step at a time.
    - *Work line by line* offers the same without selecting anything.
-   - *Import a draft* takes facts you already have in the format below. Each claim is shown beside its words, compared with what you recorded, and added only if you choose it.
+   - *Import a draft* takes facts you already have in the format below. Each claim is shown beside its words, compared with what you recorded, and added only if you choose it. If a draft would join or separate requirements you already recorded, it shows how they belong together now and afterwards, and is not ticked for you. After any edit the draft has to be checked again.
+   - Join requirements when any one of them is enough, and say how firmly that is asked. *Preferred* never counts against a job.
    - A fact accounts for its own words and nothing else. *Go through what is left* lists the passages nobody has read, so you can set them aside together.
    - Tick that you checked the facts, then *Save and evaluate*. Facts you have not checked never clear or reject a lead, and the last ones you did check still count.
 3. **Evaluate.** The result is one of:
@@ -29,12 +30,12 @@ Leads are openings you supply yourself. WoMA keeps the text, helps you record wh
 - Limits you did not set are shown and never enforced.
 - Pay changes the pay finding and nothing else. A figure for your home state is used before one for everywhere, and one for another state never counts. You say where each figure applies: everywhere, only in some states, everywhere but some states, or unclear. If it is not clear which applies, pay is left to verify.
 - One checked fact that rules the job out rejects it, even if the rest is unread. Clearing a job takes a complete text with every passage read or set aside.
-- What you checked stands. A newer draft, a newer text or a failed look cannot undo a rejection until you check facts for it. It does hold back a lead that was clear.
+- What you checked stands. If you checked a reason to reject in one text, a later text lifts it only when that text is complete, fully read, checked and not cut off. Drafts, partial copies and failed looks never do. Correcting the facts of the text it stands in lifts it too. It does hold back a lead that was clear.
 - Several listings of one job are judged one by one. A reason found on one never clears or silently rejects another. Waiving a point does not clear a lead while another listing proves a reason to reject the job. Only a waived technology point also counts on the other listings.
 
 ## What is kept
 
-Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by the older rules (`evaluation/1`) stay readable and still compute to the same result with those rules. New ones use `evaluation/2`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
+Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1`, `evaluation/2`) stay readable and still compute to the same result with those rules. New ones use `evaluation/3`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
 
 All of it is in the database, so your encrypted backup includes it.
 

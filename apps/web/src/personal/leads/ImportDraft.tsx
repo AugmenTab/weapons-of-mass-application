@@ -1,12 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   compareDraft,
+  mergeDraft,
+  plainAdditions,
   uncoveredPassages,
   type Annotation,
   type Extraction,
   type MergeRow,
+  type MergeUnit,
 } from '@wma/shared/evaluation';
-import { describe } from './facts';
+import { describe, joinedWith, joinsOf } from './facts';
 
 const EXAMPLE = `{
   "facts": [
@@ -38,6 +41,49 @@ function Source({ text, fact }: { text: string; fact: Annotation }) {
   });
 }
 
+/** What choosing a unit would do to requirements that are already recorded. */
+function Regrouping({
+  current,
+  draft,
+  unit,
+}: {
+  current: Extraction;
+  draft: Extraction;
+  unit: MergeUnit;
+}) {
+  const after = mergeDraft(current, draft, new Set([unit.id]));
+  const ids = joinedWith(
+    current,
+    unit.rows.flatMap((r) => (r.status === 'recorded' ? [r.other!.id] : [])),
+  );
+  const list = (x: Extraction) => (
+    <ul>
+      {joinsOf(x, ids).map((t) => (
+        <li key={t}>{t}</li>
+      ))}
+    </ul>
+  );
+  return (
+    <div className="banner small">
+      <p>
+        <strong>This changes how requirements you recorded belong together.</strong> It can turn a
+        rejection into a pass, or the other way round. Choose it only if the text says so.
+      </p>
+      <p>Now</p>
+      {list(current)}
+      <p>If you choose it</p>
+      {list(after)}
+    </div>
+  );
+}
+
+interface Preview {
+  draft: Extraction;
+  /** The recorded facts it was compared with. Any change to them asks for a new check. */
+  annotations: Extraction['annotations'];
+  groups: Extraction['groups'];
+}
+
 /** Paste a prepared draft, look at every claim beside its words, then add the ones that hold. */
 export function ImportDraft({
   text,
@@ -54,44 +100,66 @@ export function ImportDraft({
   onAdd: (draft: Extraction, chosen: Set<string>) => void;
 }) {
   const [raw, setRaw] = useState('');
-  const [draft, setDraft] = useState<Extraction | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [problems, setProblems] = useState<string[]>([]);
   const [checking, setChecking] = useState(false);
-  async function check() {
-    setChecking(true);
+  const [dropped, setDropped] = useState(false);
+  /** Counts what makes an answer that is still on its way obsolete. */
+  const turn = useRef(0);
+  const latest = useRef(current);
+  useEffect(() => {
+    latest.current = current;
+  }, [current]);
+
+  /** The preview, its choices and its problems belong to one exact draft. */
+  function forget() {
+    turn.current++;
+    setPreview(null);
+    setChosen(new Set());
     setProblems([]);
-    setDraft(null);
+    setChecking(false);
+  }
+  async function check() {
+    forget();
+    setDropped(false);
+    const mine = turn.current;
+    setChecking(true);
     const r = await onCheck(raw);
+    if (mine !== turn.current) return;
     setChecking(false);
     if ('problems' in r) return setProblems(r.problems);
-    const rows = compareDraft(current, r.extraction);
-    // One that differs from a recorded fact is never chosen for the owner, nor what it is joined to.
-    const held = new Set(rows.flatMap((q) => (q.status === 'differs' && q.group ? [q.group] : [])));
-    setChosen(
-      new Set(
-        rows
-          .filter((q) => (q.status === 'new' || q.group) && !(q.group && held.has(q.group)))
-          .filter((q) => q.status !== 'differs')
-          .map((q) => q.fact.id),
-      ),
-    );
-    setDraft(r.extraction);
+    const { annotations, groups } = latest.current;
+    setChosen(plainAdditions(compareDraft(latest.current, r.extraction)));
+    setPreview({ draft: r.extraction, annotations, groups });
   }
-  const rows = draft ? compareDraft(current, draft) : [];
-  const toggle = (row: MergeRow) =>
+  const moved =
+    preview !== null &&
+    (preview.annotations !== current.annotations || preview.groups !== current.groups);
+  const draft = moved ? null : (preview?.draft ?? null);
+  const units = draft ? compareDraft(current, draft) : [];
+  const facts = units.flatMap((u) => (chosen.has(u.id) ? u.rows : []));
+  const fresh = facts.filter((r) => r.status !== 'recorded').length;
+  const regroups = units.filter((u) => u.status === 'regroups' && chosen.has(u.id)).length;
+  const toggle = (id: string) =>
     setChosen((s) => {
       const n = new Set(s);
-      const ids = row.group
-        ? rows.filter((q) => q.group === row.group).map((q) => q.fact.id)
-        : [row.fact.id];
-      const on = !s.has(row.fact.id);
-      for (const id of ids)
-        if (on) n.add(id);
-        else n.delete(id);
+      if (!n.delete(id)) n.add(id);
       return n;
     });
   const left = draft ? uncoveredPassages(text, draft) : [];
+  const total = units.reduce((n, u) => n + u.rows.length, 0);
+  const row = (r: MergeRow) => (
+    <>
+      <span className={r.status === 'differs' ? 'badge missing' : 'badge partial'}>
+        {STATUS[r.status]}
+      </span>
+      <Source text={text} fact={r.fact} />
+      {r.status === 'differs' && (
+        <p className="small">You recorded: {describe(r.other!)}. It stays as it is.</p>
+      )}
+    </>
+  );
   return (
     <details className="card">
       <summary>Import a draft</summary>
@@ -116,7 +184,11 @@ export function ImportDraft({
             rows={6}
             spellCheck={false}
             value={raw}
-            onChange={(e) => setRaw(e.target.value)}
+            onChange={(e) => {
+              setRaw(e.target.value);
+              setDropped(preview !== null || checking || (dropped && e.target.value !== ''));
+              forget();
+            }}
           />
         </div>
         <div className="row">
@@ -127,6 +199,13 @@ export function ImportDraft({
           >
             Check draft
           </button>
+          {(dropped || moved) && (
+            <span role="status" className="small">
+              {moved
+                ? 'Your recorded facts changed. Check the draft again.'
+                : 'The draft changed. Check it again.'}
+            </span>
+          )}
         </div>
         {problems.length > 0 && (
           <div role="alert" className="banner error">
@@ -140,35 +219,39 @@ export function ImportDraft({
         )}
         {draft && (
           <section className="stack" aria-label="Claims in the draft">
-            <h4>{rows.length === 1 ? '1 claim' : `${rows.length} claims`}, none checked yet</h4>
+            <h4>{total === 1 ? '1 claim' : `${total} claims`}, none checked yet</h4>
             <p className="muted small">
               Each quote is in the text. That does not make the claim true: compare them.
             </p>
             <ul className="plain stack">
-              {rows.map((row) => (
-                <li key={row.fact.id} className="claim">
+              {units.map((u) => (
+                <li key={u.id} className="claim">
                   <label className="inline">
                     <input
                       type="checkbox"
-                      checked={chosen.has(row.fact.id)}
-                      disabled={row.status === 'recorded' && !row.group}
-                      onChange={() => toggle(row)}
+                      checked={chosen.has(u.id)}
+                      disabled={u.status === 'recorded'}
+                      onChange={() => toggle(u.id)}
                     />
-                    <span>{describe(row.fact)}</span>
+                    <span>
+                      {u.group
+                        ? `Any one of these ${u.rows.length} is enough, ${u.group.strength}`
+                        : describe(u.rows[0]!.fact)}
+                    </span>
                   </label>{' '}
-                  <span className={row.status === 'differs' ? 'badge missing' : 'badge partial'}>
-                    {STATUS[row.status]}
-                  </span>
-                  <Source text={text} fact={row.fact} />
-                  {row.status === 'differs' && (
-                    <p className="small">
-                      You recorded: {describe(row.other!)}. It stays as it is.
-                    </p>
+                  {u.group ? (
+                    <ul>
+                      {u.rows.map((r) => (
+                        <li key={r.fact.id}>
+                          {describe(r.fact)} {row(r)}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    row(u.rows[0]!)
                   )}
-                  {row.group && (
-                    <p className="muted small">
-                      One of several alternatives. They are added together or not at all.
-                    </p>
+                  {u.status === 'regroups' && (
+                    <Regrouping current={current} draft={draft} unit={u} />
                   )}
                 </li>
               ))}
@@ -189,16 +272,18 @@ export function ImportDraft({
             <div className="row">
               <button
                 type="button"
-                disabled={!chosen.size}
+                disabled={!fresh && !regroups}
                 onClick={() => {
                   onAdd(draft, chosen);
-                  setDraft(null);
+                  forget();
                   setRaw('');
                 }}
               >
-                Add {chosen.size} to the recorded facts
+                {fresh || !regroups
+                  ? `Add ${fresh} to the recorded facts${regroups ? ' and regroup' : ''}`
+                  : 'Regroup the recorded facts'}
               </button>
-              <button type="button" onClick={() => setDraft(null)}>
+              <button type="button" onClick={forget}>
                 Leave them out
               </button>
             </div>
