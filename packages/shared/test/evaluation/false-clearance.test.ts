@@ -747,11 +747,11 @@ describe('a suggested place counts only where the line says so plainly', () => {
     return a?.kind === 'location' ? [a.mode, a.residence.rule] : undefined;
   };
   it.each([
-    ['Remote nationwide. Max N outside Ohio.', 'anywhere_us'],
+    ['Remote nationwide. Max PAY outside Ohio.', 'anywhere_us'],
     ['Remote only in Ohio. No work outside Ohio.', 'only'],
-    ['Remote in Ohio, up to N.', 'including'],
-    ['Remote nationwide, max N outside Ohio', 'anywhere_us'],
-    ['Outside Ohio, max N. Fully remote.', 'unspecified'],
+    ['Remote in Ohio, up to PAY.', 'including'],
+    ['Remote nationwide, max PAY outside Ohio', 'anywhere_us'],
+    ['Outside Ohio, max PAY. Fully remote.', 'unspecified'],
     ['Remote, including outside Ohio', 'unspecified'],
     ['Remote. Work outside Ohio is permitted.', 'unspecified'],
     ['Remote, not in Ohio office', 'unspecified'],
@@ -759,7 +759,7 @@ describe('a suggested place counts only where the line says so plainly', () => {
     ['Remote but Ohio residents only', 'only'],
     ['Remote, no hybrid. Ohio residents are eligible.', 'including'],
   ])('an eligible resident is never excluded: %s', (line, rule) => {
-    const text = line.replace('N', '$200,000');
+    const text = line.replace('PAY', '$200,000');
     // Where the place is open, the way of working may be left open with it.
     expect(place(text)?.[1]).toBe(rule);
     expect(place(text)?.[0]).toMatch(
@@ -1027,4 +1027,188 @@ describe('a suggested place counts only where the line says so plainly', () => {
       expect(of('$200,000')).toBe('reaches_minimum');
     }
   });
+
+  /** The whole decision, with every location and pay fact as suggested. */
+  const whole = (...lines: string[]) => {
+    const r = suggested(alone, lines);
+    const pays = r.sources[0]!.findings.filter((f) => f.dimension === 'compensation');
+    return [verdict(...lines), ...pays.map((f) => f.code)].join(' + ');
+  };
+  const everyJoin = (parts: string[]) => each(parts, (l) => whole(...l));
+
+  it.each(
+    [
+      [['Max $100,000.', 'Ohio: max $200,000.'], 'continue + reaches_minimum'],
+      [['Ohio: max $200,000.', 'Max $100,000.'], 'continue + reaches_minimum'],
+      [['Max $200,000.', 'Ohio: max $100,000.'], 'continue + pay_location_unclear'],
+      [['Max $100,000.', 'California: max $200,000.'], 'reject + below_minimum'],
+      [['Up to $100,000 or $200,000.'], 'continue + pay_location_unclear'],
+      [['Max $100,000.', 'Up to 200,000.'], 'continue + pay_location_unclear'],
+      [['$160,000 - $200,000'], 'continue + reaches_minimum'],
+    ].map(
+      ([p, e]) =>
+        [(p as string[]).join(' ').replaceAll('$', 'USD '), p as string[], e as string] as const,
+    ),
+  )('every figure counts, however they are separated: %s', (_n, parts, expected) => {
+    const got = each(parts, (l) => whole('Remote in Ohio', ...l));
+    expect(got).toEqual([expected]);
+  });
+  it('words that say how pay is counted are not lost at a line break', () => {
+    for (const label of ['Total compensation:', 'Hourly:', 'OTE:']) {
+      for (const got of everyJoin(['Remote in Ohio.', label, '$200,000'])) {
+        expect(got).toMatch(/^continue \+ pay_(location_unclear|not_comparable)$/);
+      }
+    }
+  });
+  it('two figures on one line are two facts, each citing its own words', () => {
+    const line = 'Max $100,000. Ohio: max $200,000.';
+    const text = `Engineer\n${line}`;
+    const found = parsePosting(text).annotations.filter((a) => a.kind === 'pay');
+    expect(found.map((a) => [a.location, a.max])).toEqual([
+      [null, '100000'],
+      ['OH', '200000'],
+    ]);
+    expect(found.map((a) => a.evidence.map((r) => text.slice(r.start, r.end)))).toEqual([
+      ['Max $100,000.'],
+      ['Ohio: max $200,000.'],
+    ]);
+  });
+
+  it.each([
+    'Must be based in California, max $200,000.',
+    'Must be based in California; max $200,000.',
+    'Max $200,000, must be based in California.',
+    'Must be in Canada, max $200,000',
+    'California residents only: max $200,000',
+    'Max $200,000 - California only',
+    'Relocation to Texas, max $200,000',
+    'Max $200,000 for candidates based in Texas',
+  ])('pay on the same line does not hide where one must live: %s', (line) => {
+    expect(each(['Remote nationwide.', line], (l) => verdict(...l))).toEqual([
+      'review remote_unconfirmed',
+    ]);
+  });
+  it.each([
+    [['California: max $200,000']],
+    [['California:', 'Max $200,000']],
+    [['Canada:', 'Max $200,000']],
+    [['In Canada, max $200,000']],
+    [['Max $200,000 in California']],
+    [['Max $200,000 in California, based on experience']],
+    [['Max $200,000.', 'Applies in Canada.']],
+  ])('where pay applies says nothing about who may live where: %j', (parts) => {
+    for (const offer of ['Remote in Ohio', 'Remote nationwide']) {
+      expect(everyJoin([`${offer}.`, ...parts]), offer).toEqual([
+        'continue + pay_location_unclear',
+      ]);
+    }
+  });
+
+  it.each([
+    ['Location: Remote in Ohio.', 'Fully remote.'],
+    ['Fully remote.', 'Location: Remote in Ohio.'],
+    ['Remote in Ohio.', 'Full time.', 'Fully remote.'],
+  ])('a limit on one offer holds for every other: %s %s', (...offers) => {
+    const parts = offers.filter((o) => typeof o === 'string');
+    expect(everyJoin(parts)).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^continue/)]) as string[],
+    );
+    expect(everyJoin([...parts, 'This ends in March.'])).toEqual([
+      expect.stringMatching(/^review remote_unconfirmed/),
+    ]);
+    expect(everyJoin(['For the first 90 days:', ...parts])).toEqual([
+      expect.stringMatching(/^review remote_unconfirmed/),
+    ]);
+  });
+
+  it.each(['This is optional.', 'Only for some teams.', 'Remote is fine too.'])(
+    'attendance with anything unread beside it is not mandatory: %s',
+    (after) => {
+      for (const offer of ['Hybrid in Ohio.', 'On-site in Ohio.']) {
+        expect(each([offer, after], (l) => verdict(...l))).toEqual(['review remote_unconfirmed']);
+      }
+    },
+  );
+  it('plain attendance still rejects', () => {
+    for (const parts of [
+      ['Hybrid in Ohio.'],
+      ['Hybrid in Ohio.', 'We make paper.'],
+      ['On-site in Ohio.', 'Max $200,000.'],
+      ['Not remote.', 'Hybrid in Ohio.'],
+      ['Hybrid is required.', '5+ years of Haskell'],
+    ]) {
+      expect(
+        each(parts, (l) => verdict(...l)),
+        parts.join(),
+      ).toEqual(['reject remote']);
+    }
+  });
+
+  it('a heading names a pay area only when a figure under it has no place of its own', () => {
+    expect(verdict('California:', 'Remote nationwide.', 'Ohio: max $200,000.')).toBe(
+      'review remote_unconfirmed',
+    );
+    expect(whole('Remote in Ohio', 'California:', 'We make paper.', 'Max $100,000')).toMatch(
+      /pay_location_unclear$/,
+    );
+    expect(whole('Remote in Ohio', 'California:', 'Max $100,000')).toBe(
+      'continue + pay_location_unclear',
+    );
+  });
+  it('no line break decides anything, in any order of these sentences', () => {
+    const said = [
+      'Remote in Ohio.',
+      'Remote nationwide.',
+      'Fully remote.',
+      'Hybrid in Ohio.',
+      'Hybrid is not available.',
+      'Not remote.',
+      'Except Ohio.',
+      'Must be based in California.',
+      'Ohio residents are eligible.',
+      'Max $100,000.',
+      'Ohio: max $200,000.',
+      'Must live in Texas, max $200,000.',
+      'Applies in Canada.',
+      'This ends in March.',
+      'We make paper.',
+      'Full time.',
+    ];
+    const unread = ['This ends in March.', 'Must be based in California.', 'Not remote.'];
+    const wrong: string[] = [];
+    /** What is decided about the work, and about the pay once the work is not turned down. */
+    const decided = (l: string[]) => {
+      const { supplied } = build({ lines: [...alone, ...l] });
+      const kinds = parsePosting(supplied.text).annotations.map((a) => a.kind);
+      if (!kinds.includes('pay') && !kinds.includes('location')) return null;
+      const source = suggested(alone, l).sources[0]!;
+      const work = source.screening!.reasons.map((q) => q.code).join() || 'clear';
+      const pays = source.findings.filter((f) => f.dimension === 'compensation');
+      return [work, pays.map((f) => f.code).join()];
+    };
+    const open = ['remote_unconfirmed', 'pay_location_unclear'];
+    for (const a of said) {
+      for (const b of said) {
+        for (const c of said) {
+          if (a === b || b === c || a === c) continue;
+          const joined = decided([[a, b, c].join(' ')]);
+          const split = decided([a, b, c]);
+          if (!joined || !split) continue;
+          [0, 1].forEach((i) => {
+            if (joined[i] && split[i] && split[i] !== joined[i] && split[i] !== open[i]) {
+              wrong.push(`${a} | ${b} | ${c}: ${joined[i]} became ${split[i]}`);
+            }
+          });
+          // Next to the only offer, any of these leaves the work open however it is written.
+          if (a.startsWith('Remote') && unread.includes(b)) {
+            for (const d of [joined, split]) {
+              if (d[0] === 'clear') wrong.push(`${a} | ${b} | ${c}: cleared`);
+            }
+          }
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+    // Thousands of orderings, on a machine that may be busy with the other suites.
+  }, 60_000);
 });
