@@ -51,9 +51,12 @@ export function PostingText({
   cited,
   aside,
   show,
+  help,
   onSelect,
 }: {
   text: string;
+  /** The id of the text that explains how to select. */
+  help: string;
   cited: readonly Range[];
   aside: readonly Range[];
   /** Selects these words, once per new object. */
@@ -100,7 +103,7 @@ export function PostingText({
         onChange={() => undefined}
         spellCheck={false}
         aria-label="Posting text"
-        aria-describedby="posting-help"
+        aria-describedby={help}
         value={map.shown}
         onSelect={(e) => {
           const t = e.currentTarget;

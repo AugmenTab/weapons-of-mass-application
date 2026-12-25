@@ -27,6 +27,10 @@ export interface LeadSource {
   url: string | null;
   observations: Observation[];
 }
+export const newestText = (s: LeadSource): Observation | undefined =>
+  s.observations.findLast((o) => o.text !== null);
+export const lookName = (s: LeadSource, o: Observation): string =>
+  `look ${s.observations.indexOf(o) + 1}, ${new Date(o.observed_at).toLocaleDateString('en-CA')}`;
 export interface Evaluation {
   id: string;
   number: number;

@@ -235,3 +235,66 @@ test('04-A: a draft cannot quietly turn two requirements into a choice, and an e
   await shot(page, '04r-9-group-strength.png');
   done();
 });
+
+test('04-A: a mistaken reason in an earlier text is opened from the evaluation and corrected', async ({
+  page,
+}) => {
+  const done = guardEgress(page);
+  await signIn(page);
+  const c = counter(page);
+  await add(
+    page,
+    c,
+    'Synthetic corrected job',
+    'Widget Platform Engineer\nYou write VueKit screens by hand, or let an agent do it.',
+  );
+  await c.select('You write VueKit screens by hand');
+  await c.click('Record a fact');
+  await c.pick('Fact', 'technology');
+  await c.fill('Technology', 'VueKit');
+  await c.pick('What is asked of you', 'hand_coding');
+  await c.click('Keep fact');
+  await c.check('I checked these facts against the text');
+  await c.click('Save and evaluate');
+  const heading = (n: number) =>
+    page
+      .getByRole('region', { name: `Evaluation ${n}`, exact: true })
+      .getByRole('heading', { level: 3 });
+  await expect(heading(1)).toHaveText('Reject');
+
+  // A later partial copy does not say it. The reason stands and names the text it comes from.
+  await page.getByText('Record another look', { exact: true }).click();
+  await page.getByLabel('Newer text').fill('Widget Platform Engineer\nWe make paper.');
+  await c.click('Save newer text');
+  const newer = page.getByRole('group', { name: /^Facts from look 2/ });
+  const older = page.getByRole('group', { name: /^Facts from look 1/ });
+  await newer.getByLabel('I checked these facts against the text').check();
+  await newer.getByRole('button', { name: 'Save and evaluate' }).click();
+  await expect(heading(2)).toHaveText('Reject');
+  const panel = page.getByRole('region', { name: 'Evaluation 2', exact: true });
+  await expect(panel.getByText(/From an earlier text \(look 1/)).toBeVisible();
+  await shot(page, '04r-10-earlier-reason.png');
+
+  // Unsaved work on the newer text is still there after a visit to the older one.
+  await newer.getByLabel('How much of the listing is this?').selectOption('conflicting');
+  await panel.getByRole('button', { name: 'Open its facts' }).click();
+  await expect(older).toBeFocused();
+  await expect(newer).toBeHidden();
+  await older.getByRole('button', { name: 'Change' }).click();
+  await older.getByLabel('What is asked of you').selectOption('in_use');
+  await older.getByRole('button', { name: 'Keep fact' }).click();
+  await older.getByLabel('I checked these facts against the text').check();
+  await shot(page, '04r-11-correcting.png');
+  await older.getByRole('button', { name: 'Save and evaluate' }).click();
+  await expect(heading(3)).toHaveText('Review: look something up');
+  await page.getByLabel('Text to read').selectOption({ index: 0 });
+  await expect(newer.getByLabel('How much of the listing is this?')).toHaveValue('conflicting');
+
+  // The evaluation from before still says what it said, and computes to it.
+  await page.getByLabel('Compare with').selectOption({ index: 1 });
+  await page.getByRole('button', { name: 'Compute evaluation 2 again' }).click();
+  await expect(page.getByText('Evaluation 2 gives the same result')).toBeVisible();
+  await expect(heading(2)).toHaveText('Reject');
+  await shot(page, '04r-12-corrected.png');
+  done();
+});

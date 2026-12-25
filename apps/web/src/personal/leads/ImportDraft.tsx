@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   compareDraft,
   mergeDraft,
@@ -99,6 +99,7 @@ export function ImportDraft({
   onCheck: (draft: string) => Promise<{ extraction: Extraction } | { problems: string[] }>;
   onAdd: (draft: Extraction, chosen: Set<string>) => void;
 }) {
+  const box = useId();
   const [raw, setRaw] = useState('');
   const [preview, setPreview] = useState<Preview | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
@@ -178,9 +179,9 @@ export function ImportDraft({
           </p>
         </details>
         <div className="field">
-          <label htmlFor="draft">Draft</label>
+          <label htmlFor={box}>Draft</label>
           <textarea
-            id="draft"
+            id={box}
             rows={6}
             spellCheck={false}
             value={raw}

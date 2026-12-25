@@ -11,7 +11,14 @@ import { ApiError, errorMessage } from '../../api';
 import { Loading } from '../../components/Loading';
 import { Choice } from '../profile/ItemForm';
 import { words } from '../profile/fields';
-import { leadsApi, type Lead, type LeadSummary, type Observation } from './api';
+import {
+  leadsApi,
+  lookName,
+  newestText,
+  type Lead,
+  type LeadSummary,
+  type Observation,
+} from './api';
 import { EvaluationPanel } from './EvaluationPanel';
 import { OUTCOME } from './explain';
 import { FactEditor } from './FactEditor';
@@ -227,7 +234,26 @@ export function LeadPage() {
   const [paste, setPaste] = useState<Record<string, string>>({});
   const [more, setMore] = useState({ url: '', role: 'unknown' });
 
-  const load = useCallback(async () => setLead(await leadsApi.get(id!)), [id]);
+  /** The text shown for each source, when it is not the newest one. */
+  const [shown, setShown] = useState<Record<string, string>>({});
+  /** Texts opened so far. Their editors stay, hidden, so moving between texts loses nothing. */
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  const [unsaved, setUnsaved] = useState<ReadonlySet<string>>(new Set());
+  const [goTo, setGoTo] = useState<{ id: string } | null>(null);
+
+  const load = useCallback(async () => {
+    const next = await leadsApi.get(id!);
+    const newest = next.sources.flatMap((s) => newestText(s)?.id ?? []);
+    setOpened((was) => new Set([...was, ...newest]));
+    setLead(next);
+  }, [id]);
+  useEffect(() => {
+    if (goTo) document.getElementById(`reading-${goTo.id}`)?.focus();
+  }, [goTo]);
+  const show = (sourceId: string, textId: string) => {
+    setOpened((was) => new Set([...was, textId]));
+    setShown((was) => ({ ...was, [sourceId]: textId }));
+  };
   useEffect(() => {
     load().catch((e) => setError(errorMessage(e)));
   }, [load]);
@@ -277,6 +303,11 @@ export function LeadPage() {
           lead={lead}
           evaluation={latest}
           onDecide={(d) => act(async () => void (await leadsApi.decide(latest.id, d)))}
+          onOpen={(textId) => {
+            const s = lead.sources.find((q) => q.observations.some((o) => o.id === textId))!;
+            show(s.id, textId);
+            setGoTo({ id: textId });
+          }}
         />
       )}
       {latest && (
@@ -333,7 +364,9 @@ export function LeadPage() {
 
       <h2>Sources</h2>
       {lead.sources.map((s, i) => {
-        const text = [...s.observations].reverse().find((o) => o.text !== null);
+        const texts = s.observations.filter((o) => o.text !== null).reverse();
+        const newest = texts[0];
+        const text = texts.find((o) => o.id === shown[s.id]) ?? newest;
         const last = s.observations.at(-1);
         return (
           <section key={s.id} className="card stack" aria-label={`Source ${i + 1}`}>
@@ -343,30 +376,72 @@ export function LeadPage() {
               {s.observations.length === 1 ? 'look' : 'looks'} recorded.
               {last?.outcome && ` The last one failed: ${words(last.outcome).toLowerCase()}.`}
             </p>
-            {text && (
-              <Reading
-                key={text.id}
-                observation={text}
-                busy={busy}
-                onSave={async (revision, x, evaluate) => {
-                  let saved: number | null = null;
-                  // Two steps: facts that were saved stay saved when evaluating fails.
-                  await act(async () => {
-                    saved = (await leadsApi.saveFacts(text.id, revision, x)).revision;
-                    return x.reviewed
-                      ? 'Facts saved. Evaluate again to use them.'
-                      : 'Saved as a draft. It decides nothing until you check it.';
-                  });
-                  if (saved !== null && evaluate) {
-                    await act(async () => {
-                      await leadsApi.evaluate(lead.id, today());
-                      return 'Facts saved and evaluated.';
-                    });
-                  }
-                  return saved;
-                }}
-              />
+            {text && texts.length > 1 && (
+              <div className="field">
+                <label htmlFor={`text-${s.id}`}>Text to read</label>
+                <select
+                  id={`text-${s.id}`}
+                  value={text.id}
+                  onChange={(e) => show(s.id, e.target.value)}
+                >
+                  {texts.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o === newest ? 'Newest' : 'Earlier'}: {lookName(s, o)}
+                      {unsaved.has(o.id) ? ' (unsaved changes)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
+            {texts
+              .filter((o) => opened.has(o.id) || o === text)
+              .map((o) => (
+                <div
+                  key={o.id}
+                  id={`reading-${o.id}`}
+                  role="group"
+                  aria-label={`Facts from ${lookName(s, o)}`}
+                  tabIndex={-1}
+                  className={o === text ? 'stack' : undefined}
+                  hidden={o !== text}
+                >
+                  {o !== newest && (
+                    <p className="banner">
+                      This is an earlier text ({lookName(s, o)}). A reason to reject that you
+                      checked here counts until you correct it, or check a later complete text.
+                    </p>
+                  )}
+                  <Reading
+                    observation={o}
+                    busy={busy}
+                    onDirty={(dirty) =>
+                      setUnsaved((was) => {
+                        const next = new Set(was);
+                        if (dirty) next.add(o.id);
+                        else next.delete(o.id);
+                        return next;
+                      })
+                    }
+                    onSave={async (revision, x, evaluate) => {
+                      let saved: number | null = null;
+                      // Two steps: facts that were saved stay saved when evaluating fails.
+                      await act(async () => {
+                        saved = (await leadsApi.saveFacts(o.id, revision, x)).revision;
+                        return x.reviewed
+                          ? 'Facts saved. Evaluate again to use them.'
+                          : 'Saved as a draft. It decides nothing until you check it.';
+                      });
+                      if (saved !== null && evaluate) {
+                        await act(async () => {
+                          await leadsApi.evaluate(lead.id, today());
+                          return 'Facts saved and evaluated.';
+                        });
+                      }
+                      return saved;
+                    }}
+                  />
+                </div>
+              ))}
             <details>
               <summary>Record another look</summary>
               <div className="stack">
@@ -391,6 +466,11 @@ export function LeadPage() {
                           text: paste[s.id],
                         });
                         setPaste({ ...paste, [s.id]: '' });
+                        // The new text is shown next. Work on the earlier one stays as it was.
+                        setShown(({ ...was }) => {
+                          delete was[s.id];
+                          return was;
+                        });
                         return 'Text saved. The earlier text is kept.';
                       })
                     }
@@ -460,10 +540,12 @@ export function LeadPage() {
 function Reading({
   observation: o,
   busy,
+  onDirty,
   onSave,
 }: {
   observation: Observation;
   busy: boolean;
+  onDirty: (dirty: boolean) => void;
   onSave: (revision: number, x: Extraction, evaluate: boolean) => Promise<number | null>;
 }) {
   const revision = o.extraction?.revision ?? 0;
@@ -489,6 +571,7 @@ function Reading({
         text={o.text!}
         initial={base.body}
         busy={busy}
+        onDirty={onDirty}
         onSave={(x, evaluate) => {
           setSaving(true);
           void onSave(base.revision, x, evaluate).then((made) => {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Annotation,
   detach,
@@ -46,6 +46,7 @@ function FactForm({
   const [form, setForm] = useState(start?.form ?? 'title');
   const [values, setValues] = useState<Values>(start?.values ?? blank('title'));
   const [problem, setProblem] = useState<string | null>(null);
+  const kind = useId();
   function submit(e: FormEvent) {
     e.preventDefault();
     const v = finish(values);
@@ -60,9 +61,9 @@ function FactForm({
   return (
     <form className="card stack" onSubmit={submit} aria-label={name}>
       <div className="field">
-        <label htmlFor="fact-kind">Fact</label>
+        <label htmlFor={kind}>Fact</label>
         <select
-          id="fact-kind"
+          id={kind}
           value={form}
           onChange={(e) => {
             setForm(e.target.value);
@@ -121,12 +122,15 @@ export function FactEditor({
   busy,
   onSave,
   onCheckDraft,
+  onDirty,
 }: {
   text: string;
   initial: Extraction;
   busy: boolean;
   onSave: (x: Extraction, evaluate: boolean) => void;
   onCheckDraft: (draft: string) => Promise<{ extraction: Extraction } | { problems: string[] }>;
+  /** Told when there is unsaved work, and when there is none any more. */
+  onDirty: (dirty: boolean) => void;
 }) {
   const [x, setX] = useState(initial);
   const [past, setPast] = useState<Extraction[]>([]);
@@ -139,6 +143,12 @@ export function FactEditor({
   /** Chosen by the owner for the group being made. Otherwise its members decide, if they agree. */
   const [firm, setFirm] = useState<string | null>(null);
   const dirty = x !== initial;
+  const help = useId();
+  const tell = useRef(onDirty);
+  useEffect(() => {
+    tell.current = onDirty;
+  }, [onDirty]);
+  useEffect(() => tell.current(dirty), [dirty]);
   useEffect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -223,11 +233,12 @@ export function FactEditor({
 
   return (
     <div className="stack reading">
-      <p id="posting-help" className="muted small">
+      <p id={help} className="muted small">
         Select words with the mouse, or with Shift and the arrow keys, and say what they state.
         Facts you recorded are marked; what you set aside is faded.
       </p>
       <PostingText
+        help={help}
         text={text}
         cited={cited}
         aside={x.ignored}

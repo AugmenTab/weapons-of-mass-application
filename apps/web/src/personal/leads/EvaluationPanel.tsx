@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { canWaive, pointOf, type Cite, type OwnerDecision } from '@wma/shared/evaluation';
 import { words } from '../profile/fields';
-import type { Evaluation, Lead } from './api';
+import { lookName, newestText, type Evaluation, type Lead } from './api';
 import { OUTCOME, question, reason, REASON } from './explain';
 
 const EFFECT: Record<string, string> = {
@@ -18,10 +18,13 @@ export function EvaluationPanel({
   lead,
   evaluation,
   onDecide,
+  onOpen,
 }: {
   lead: Lead;
   evaluation: Evaluation;
   onDecide?: (d: OwnerDecision) => Promise<boolean>;
+  /** Opens the recorded facts of one text. */
+  onOpen?: (observationId: string) => void;
 }) {
   const [points, setPoints] = useState<Set<string>>(new Set());
   const [why, setWhy] = useState('');
@@ -40,6 +43,26 @@ export function EvaluationPanel({
         ))}
       </ul>
     );
+  /** Where a reason rests on an earlier text, which is not the one the page shows first. */
+  const from = (cites: Pick<Cite, 'snapshot_id'>[]) =>
+    [...new Set(cites.map((c) => c.snapshot_id))].map((id) => {
+      const s = lead.sources.find((q) => q.observations.some((o) => o.id === id));
+      const o = s?.observations.find((q) => q.id === id);
+      if (!s || !o || newestText(s) === o) return null;
+      return (
+        <div key={id} className="row small">
+          <span className="muted">
+            From an earlier text ({lookName(s, o)}).
+            {o.extraction?.body.form === 'summary' && ' It is a summary, so it decides nothing.'}
+          </span>
+          {onOpen && (
+            <button type="button" className="link" onClick={() => onOpen(id)}>
+              Open its facts
+            </button>
+          )}
+        </div>
+      );
+    });
   const send = async (decision: OwnerDecision['decision']) => {
     const ok = await onDecide!({
       decision,
@@ -102,6 +125,7 @@ export function EvaluationPanel({
                 <li key={`02-${r.code}`}>
                   <span className="badge">Early screen</span> {REASON[r.code]}
                   {quotes(r.evidence.flatMap((e) => (e.kind === 'excerpt' ? [e] : [])))}
+                  {from(r.evidence.flatMap((e) => (e.kind === 'excerpt' ? [e] : [])))}
                 </li>
               ))}
               {findings.map((f, j) => {
@@ -114,6 +138,7 @@ export function EvaluationPanel({
                     </span>{' '}
                     {reason(f)}
                     {quotes(f.evidence)}
+                    {from(f.evidence)}
                     {waivable && (
                       <label className="inline small">
                         <input

@@ -126,10 +126,10 @@ beforeEach(() => {
         ? HttpResponse.json({ extraction: d.extraction, revision: 0 })
         : HttpResponse.json({ code: 'invalid', message: 'no', issues: d.issues }, { status: 422 });
     }),
-    http.post(`${L}/observations/obs-1/extractions`, async ({ request }) => {
+    http.post(`${L}/observations/:obs/extractions`, async ({ request, params }) => {
       await record(request);
       const { expected_revision, extraction } = sent.at(-1)!.body;
-      const o = observation();
+      const o = observation(params.obs as string);
       if (expected_revision !== (o.extraction?.revision ?? 0)) {
         return HttpResponse.json(
           { code: 'stale_revision', message: 'These facts changed.' },
@@ -159,8 +159,9 @@ beforeEach(() => {
     }),
   );
 });
-/* eslint-disable-next-line @typescript-eslint/no-explicit-any */
-const observation = () => (lead as any).sources[0].observations[0];
+ 
+const observation = (id = 'obs-1') =>
+  (lead as any).sources[0].observations.find((o: any) => o.id === id); // eslint-disable-line @typescript-eslint/no-explicit-any
 /** Selects words in the posting the way a mouse or Shift with the arrow keys does. */
 const select = async (words: string, from = 0) => {
   const box = (await screen.findByLabelText('Posting text')) as HTMLTextAreaElement;
@@ -571,6 +572,127 @@ describe('lead screens', () => {
     expect(say(pay('OH'))).toMatch(/only in OH$/);
     expect(say(pay(null))).toMatch(/everywhere$/);
     expect(say(pay('Outside Ohio'))).toMatch(/place unclear \(“Outside Ohio”\)$/);
+  });
+
+  describe('a reason that rests on an earlier text', () => {
+    const LATER = 'Tools Engineer\nWe make paper.';
+    const veto = Annotation.parse({
+      id: 'hand',
+      kind: 'technology',
+      name: 'VueKit',
+      demand: 'hand_coding',
+      strength: 'required',
+      evidence: [{ start: 15, end: 29 }],
+    });
+    beforeEach(() => {
+      const old = observation();
+      const body = { ...EMPTY_READING, reviewed: true, annotations: [veto] };
+      old.extraction = { revision: 3, body };
+      /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
+      (lead as any).sources[0].observations.push({
+        ...old,
+        id: 'obs-2',
+        text: LATER,
+        extraction: { revision: 1, body: { ...EMPTY_READING, reviewed: true } },
+      });
+      const finding = {
+        ...result.sources[0]!.findings[0]!,
+        dimension: 'daily_work',
+        code: 'vetoed_hand_coding',
+        effect: 'reject',
+      };
+      lead.evaluations = [
+        {
+          id: 'ev-1',
+          number: 1,
+          created_at: '2026-12-21T00:00:00Z',
+          as_of: '2026-12-21',
+          result: {
+            ...result,
+            sources: [{ ...result.sources[0]!, snapshot_id: 'obs-2', findings: [finding] }],
+          },
+          decisions: [],
+          effective: { action: 'reject', review: null, waived: [] },
+        },
+      ];
+    });
+    const shown = () => screen.getByRole('group', { name: /^Facts from look/ });
+
+    it('is opened from the evaluation, corrected and saved to that text and revision', async () => {
+      const user = userEvent.setup();
+      open(`/leads/${ID}`);
+      expect(await screen.findByText(/From an earlier text \(look 1,/)).toBeInTheDocument();
+      expect(shown()).toHaveAccessibleName(/look 2/);
+      await user.click(screen.getByRole('button', { name: 'Open its facts' }));
+      expect(shown()).toHaveAccessibleName(/look 1/);
+      expect(shown()).toHaveFocus();
+      expect(within(shown()).getByLabelText('Posting text')).toHaveValue(TEXT);
+      await user.click(within(shown()).getByRole('button', { name: 'Remove' }));
+      await user.click(within(shown()).getByLabelText('I checked these facts against the text'));
+      await user.click(within(shown()).getByRole('button', { name: 'Save and evaluate' }));
+      await waitFor(() => expect(sent).toHaveLength(2));
+      expect(sent[0]).toMatchObject({
+        path: `${L}/observations/obs-1/extractions`,
+        body: { expected_revision: 3, extraction: { annotations: [], reviewed: true } },
+      });
+      expect(sent[1]!.path).toBe(`${L}/${ID}/evaluate`);
+      expect(observation('obs-2').extraction.revision).toBe(1);
+    });
+
+    it('moving between texts keeps the unsaved work of each, and says where it is', async () => {
+      const user = userEvent.setup();
+      open(`/leads/${ID}`);
+      await screen.findByText(/From an earlier text/);
+      const aside = async (words: string) => {
+        const box = within(shown()).getByLabelText('Posting text') as HTMLTextAreaElement;
+        const start = box.value.indexOf(words);
+        box.setSelectionRange(start, start + words.length);
+        fireEvent.select(box);
+        await user.click(within(shown()).getByRole('button', { name: 'Nothing relevant here' }));
+      };
+      const pick = screen.getByLabelText('Text to read');
+      await aside('We make paper.');
+      expect(within(pick).getByRole('option', { name: /look 2.*unsaved changes/ })).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'Open its facts' }));
+      expect(within(shown()).getByRole('button', { name: 'Undo' })).toBeDisabled();
+      await aside('Tools Engineer');
+      await user.selectOptions(pick, 'obs-2');
+      expect(within(shown()).getByRole('button', { name: 'Undo' })).toBeEnabled();
+      await user.click(within(shown()).getByRole('button', { name: 'Save facts' }));
+      await waitFor(() => expect(sent).toHaveLength(1));
+      // Each save carries its own text's facts, and saving one leaves the other as it was.
+      expect(sent[0]).toMatchObject({
+        path: `${L}/observations/obs-2/extractions`,
+        body: { expected_revision: 1, extraction: { ignored: [{ start: 15, end: 29 }] } },
+      });
+      await waitFor(() =>
+        expect(within(pick).queryByRole('option', { name: /look 2.*unsaved/ })).toBeNull(),
+      );
+      expect(within(pick).getByRole('option', { name: /look 1.*unsaved changes/ })).toBeTruthy();
+      await user.selectOptions(pick, 'obs-1');
+      expect(within(shown()).getByRole('button', { name: 'Undo' })).toBeEnabled();
+    });
+
+    it('recording a newer text keeps unsaved work on the one before', async () => {
+      const user = userEvent.setup();
+      server.use(
+        http.post(`${L}/sources/src-1/observations`, () => {
+          const next = { ...observation('obs-2'), id: 'obs-3', extraction: null };
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (lead as any).sources[0].observations.push(next);
+          return HttpResponse.json({ id: 'obs-3' }, { status: 201 });
+        }),
+      );
+      open(`/leads/${ID}`);
+      await user.click(await screen.findByRole('button', { name: 'Open its facts' }));
+      await user.click(within(shown()).getByRole('button', { name: 'Remove' }));
+      await user.type(screen.getByLabelText('Newer text'), 'Newer');
+      await user.click(screen.getByRole('button', { name: 'Save newer text' }));
+      await waitFor(() => expect(shown()).toHaveAccessibleName(/look 3/));
+      await user.selectOptions(screen.getByLabelText('Text to read'), 'obs-1');
+      expect(within(shown()).getByRole('button', { name: 'Undo' })).toBeEnabled();
+      expect(sent).toEqual([]);
+    });
   });
 
   it('explains a result with its words, and waives only an open choice', async () => {
