@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { OpportunityType, OpportunityVariant } from './ledger';
-import { DayDate } from './owner-profile/dates';
-import { SECTIONS, type SectionName } from './owner-profile/contract';
+import { OpportunityType, OpportunityVariant } from '../ledger';
+import { DayDate } from '../owner-profile/dates';
+import { SECTIONS, type SectionName } from '../owner-profile/contract';
 
 /**
  * What every later decision pins, so it can be reproduced after the profile, the posting or the

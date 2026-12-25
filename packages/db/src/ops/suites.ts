@@ -419,21 +419,34 @@ export const reportsSuite: PersonalSuite = async (ctx) => {
 
 const profileSeen: { digest?: string; manifest?: string; pinned?: string; pub?: string } = {};
 
-/** Every private profile row, by content. */
-async function profileFingerprint(home: string): Promise<{ digest: string; revisions: number }> {
+const PROFILE_TABLES = [
+  'profile_sources',
+  'profile_drafts',
+  'profile_revisions',
+  'profile_manifests',
+  'inference_operations',
+];
+const LEAD_TABLES = [
+  'leads',
+  'lead_sources',
+  'lead_observations',
+  'lead_extractions',
+  'lead_evaluations',
+  'lead_decisions',
+];
+
+/** Every row of these tables, by content. */
+async function rowsFingerprint(
+  home: string,
+  tables: string[],
+): Promise<{ digest: string; counts: Record<string, number> }> {
   const db = new pg.Client({
     connectionString: ownerUrl(readPersonalConfig(personalPaths(home))!),
   });
   await db.connect();
   try {
     const rows: Record<string, string[]> = {};
-    for (const t of [
-      'profile_sources',
-      'profile_drafts',
-      'profile_revisions',
-      'profile_manifests',
-      'inference_operations',
-    ]) {
+    for (const t of tables) {
       const r = await db.query<{ row: string }>(
         `select to_jsonb(t)::text as row from ${t} t order by 1`,
       );
@@ -441,7 +454,7 @@ async function profileFingerprint(home: string): Promise<{ digest: string; revis
     }
     return {
       digest: createHash('sha256').update(JSON.stringify(rows)).digest('hex'),
-      revisions: rows.profile_revisions!.length,
+      counts: Object.fromEntries(tables.map((t) => [t, rows[t]!.length])),
     };
   } finally {
     await db.end();
@@ -506,21 +519,21 @@ export const profileSuite: PersonalSuite = async (ctx) => {
     );
     profileSeen.pinned = (await call('GET', `${P}/manifests/${profileSeen.manifest}`)).text;
     profileSeen.pub = pub.text;
-    const before = await profileFingerprint(ctx.home);
+    const before = await rowsFingerprint(ctx.home, PROFILE_TABLES);
     const url = await ctx.restart();
     call = api(url, await session(url, ctx.secretFile));
-    const after = await profileFingerprint(ctx.home);
+    const after = await rowsFingerprint(ctx.home, PROFILE_TABLES);
     profileSeen.digest = after.digest;
     check(
       '03-F',
       'the profile is unchanged across a restart, and the ledger was never touched',
       before.digest === after.digest &&
         (await ledgerFingerprint(ctx.home)).digest === ledgerBefore.digest,
-      `${after.revisions} approved versions`,
+      `${after.counts.profile_revisions} approved versions`,
     );
     return;
   }
-  const fp = await profileFingerprint(ctx.home);
+  const fp = await rowsFingerprint(ctx.home, PROFILE_TABLES);
   const pinned = await call('GET', `${P}/manifests/${profileSeen.manifest}`);
   const pub = await call('POST', `${P}/public-view`, day);
   check(
@@ -529,6 +542,88 @@ export const profileSuite: PersonalSuite = async (ctx) => {
     fp.digest === profileSeen.digest &&
       pinned.text === profileSeen.pinned &&
       pub.text === profileSeen.pub,
-    `${fp.revisions} approved versions`,
+    `${fp.counts.profile_revisions} approved versions`,
+  );
+};
+
+const leadSeen: { digest?: string; id?: string; text?: string } = {};
+
+/**
+ * 04: a frozen evaluation, its evidence and the decision on it are the same after a restart and
+ * after a restore somewhere else, compute again to the same result, and leave the ledger alone.
+ */
+export const evaluationSuite: PersonalSuite = async (ctx) => {
+  const { check } = ctx;
+  const L = '/api/leads';
+  let call = api(ctx.url, await session(ctx.url, ctx.secretFile));
+  const reproduces = async () =>
+    (
+      (await call('POST', `${L}/evaluations/${leadSeen.id}/reproduce`, {})).body as unknown as {
+        matches: boolean;
+      }
+    ).matches;
+  if (ctx.phase === 'original') {
+    const ledgerBefore = await ledgerFingerprint(ctx.home);
+    const text = 'Synthetic Engineer\nCompany: Juniper Example\nSENTINEL-LEAD last line.';
+    const made = await call('POST', L, {
+      request_key: 'suite-lead-0001',
+      label: 'Synthetic lead',
+      context: {
+        type: 'employment',
+        variant: 'primary',
+        engagement: 'employee',
+        channel: 'direct',
+      },
+      source: {
+        role: 'self_hiring_employer',
+        url: 'https://juniper.example/jobs/1?token=SENTINEL',
+      },
+      text,
+    });
+    const lead = (made.body as unknown as { id: string }).id;
+    const view = (await call('GET', `${L}/${lead}`)).text;
+    const e = await call('POST', `${L}/${lead}/evaluate`, { as_of: '2026-12-21' });
+    const body = e.body as unknown as { id: string; effective: { action: string } };
+    leadSeen.id = body.id;
+    const skip = await call('POST', `${L}/evaluations/${leadSeen.id}/decisions`, {
+      decision: 'skip',
+      points: [],
+      rationale: 'Synthetic decision',
+      expires_on: null,
+    });
+    check(
+      '04-A',
+      'pasted text is kept, the address loses its token, and text nobody read is not cleared',
+      made.status === 201 &&
+        view.includes('SENTINEL-LEAD') &&
+        !view.includes('token=') &&
+        e.status === 201 &&
+        body.effective.action === 'review' &&
+        skip.status === 201,
+      `lead ${made.status}, evaluation ${e.status}, decision ${skip.status}`,
+    );
+    leadSeen.text = (await call('GET', `${L}/evaluations/${leadSeen.id}`)).text;
+    const before = await rowsFingerprint(ctx.home, LEAD_TABLES);
+    const url = await ctx.restart();
+    call = api(url, await session(url, ctx.secretFile));
+    const after = await rowsFingerprint(ctx.home, LEAD_TABLES);
+    leadSeen.digest = after.digest;
+    check(
+      '04-F',
+      'leads are unchanged across a restart, compute again the same, and never touched the ledger',
+      before.digest === after.digest &&
+        (await reproduces()) &&
+        (await ledgerFingerprint(ctx.home)).digest === ledgerBefore.digest,
+      `${after.counts.lead_evaluations} evaluations`,
+    );
+    return;
+  }
+  const fp = await rowsFingerprint(ctx.home, LEAD_TABLES);
+  const same = (await call('GET', `${L}/evaluations/${leadSeen.id}`)).text === leadSeen.text;
+  check(
+    '04-F',
+    'restored leads match: evidence, facts, evaluations and decisions, and compute again the same',
+    fp.digest === leadSeen.digest && same && (await reproduces()),
+    `${fp.counts.lead_observations} observations, ${fp.counts.lead_evaluations} evaluations`,
   );
 };

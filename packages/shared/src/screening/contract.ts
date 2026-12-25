@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { DutyKind, PartyRole, Residence, Seniority, SourceRole, WorkMode } from './vocabulary';
 import { checkContext, OpportunityType, OpportunityVariant, UsState } from '../ledger';
 
 /**
@@ -14,6 +15,7 @@ import { checkContext, OpportunityType, OpportunityVariant, UsState } from '../l
  */
 
 export { UsState };
+export * from './vocabulary';
 
 export const SCREENING_SCHEMA = 'woma.screening/1';
 export const SCREENING_RULESET = 'early-screen/1';
@@ -49,16 +51,6 @@ export const ScreeningOpportunity = z.strictObject({
 });
 export type ScreeningOpportunity = z.infer<typeof ScreeningOpportunity>;
 
-export const SourceRole = z.enum([
-  'self_hiring_employer',
-  'recruiting_firm',
-  'staffing_supplier',
-  'job_board',
-  'aggregator',
-  'unknown',
-]);
-export type SourceRole = z.infer<typeof SourceRole>;
-
 export const Span = z.strictObject({
   snapshot_id: Id,
   start: z.number().int().min(0),
@@ -66,9 +58,6 @@ export const Span = z.strictObject({
 });
 export type Span = z.infer<typeof Span>;
 const Evidence = z.array(Span).min(1).max(20);
-
-export const PartyRole = z.enum(['employer', 'end_client', 'payroll_agency', 'publisher']);
-export type PartyRole = z.infer<typeof PartyRole>;
 
 export const PartyStatement = z.discriminatedUnion('disclosure', [
   /** The text names the party. The name must appear in the cited span. */
@@ -93,25 +82,6 @@ export const PartyStatement = z.discriminatedUnion('disclosure', [
 ]);
 export type PartyStatement = z.infer<typeof PartyStatement>;
 
-export const LABOR_KINDS = [
-  'restaurant_service',
-  'retail_service',
-  'warehouse_work',
-  'other_operational_labor',
-] as const;
-export const DutyKind = z.enum([
-  'role_work',
-  'technical_support',
-  'customer_conversation',
-  'volunteering',
-  'field_observation',
-  'site_visit',
-  'office_attendance',
-  ...LABOR_KINDS,
-  'unclassified',
-]);
-export type DutyKind = z.infer<typeof DutyKind>;
-
 /** One duty. Contradictory wording about the same duty is kept as several statements. */
 export const Duty = z.strictObject({
   kind: DutyKind,
@@ -130,20 +100,6 @@ export const Duty = z.strictObject({
 });
 export type Duty = z.infer<typeof Duty>;
 
-export const WorkMode = z.enum(['remote', 'hybrid', 'onsite', 'unspecified']);
-const States = z.array(UsState).min(1).max(51);
-export const Residence = z.discriminatedUnion('rule', [
-  z.strictObject({ rule: z.literal('anywhere_us') }),
-  z.strictObject({ rule: z.literal('only'), states: States }),
-  z.strictObject({ rule: z.literal('except'), states: States }),
-  /** These states are named as eligible; the text does not say the list is exhaustive. */
-  z.strictObject({ rule: z.literal('including'), states: States }),
-  z.strictObject({ rule: z.literal('outside_us') }),
-  /** Includes a bare country name, which says nothing about where staff may live. */
-  z.strictObject({ rule: z.literal('unspecified') }),
-]);
-export type Residence = z.infer<typeof Residence>;
-
 export const LocationFacts = z.strictObject({
   /** Badges from an alert or board. Preserved, never used as confirmation. */
   labels: z.array(z.strictObject({ mode: WorkMode, evidence: Evidence })).max(20),
@@ -153,19 +109,6 @@ export const LocationFacts = z.strictObject({
     .max(20),
 });
 
-export const Seniority = z.enum([
-  'intern',
-  'junior',
-  'mid',
-  'senior',
-  'lead',
-  'staff',
-  'principal',
-  'manager',
-  'director',
-  'executive',
-  'unstated',
-]);
 const Title = z.strictObject({ seniority: Seniority, evidence: Evidence });
 
 export const SectionName = z.enum([

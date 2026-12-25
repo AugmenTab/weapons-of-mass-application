@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createUser, reports } from '../src';
 import { runMigrations } from '../src/migrate';
 import { createScratchDatabase, type ScratchDatabase } from '../src/ops/scratch-db';
+import { approveAll } from './profile-fixture';
 import { seedOracle } from './report-fixture';
 
 const testOwnerUrl = process.env.TEST_DATABASE_URL ?? 'postgres://wma:wma@127.0.0.1:55432/wma_test';
@@ -97,73 +98,81 @@ describe('upgrade from the pre-phase schema (00-F)', () => {
   });
 });
 
-describe('upgrade of an instance already in use before phase 03', () => {
-  it('adds tables only: the recorded history and frozen reports keep every byte', async () => {
-    const used = await createScratchDatabase(testOwnerUrl, { migrate: false });
-    const pool = new pg.Pool({ connectionString: used.ownerUrl });
-    const root = mkdtempSync(join(tmpdir(), 'woma-upgrade-'));
-    const old = migrationsUpTo('0024_reports');
-    try {
-      const c = await pool.connect();
+describe('upgrade of an instance already in use', () => {
+  it.each<[string, string, string[]]>([
+    ['before phase 03', '0024_reports', ['inference_operations', 'profile_revisions', 'leads']],
+    ['before phase 04, with an approved profile', '0026_owner_profile', ['leads']],
+  ])(
+    '%s: adds tables only, and every earlier row keeps every byte',
+    async (_n, tag, expected) => {
+      const used = await createScratchDatabase(testOwnerUrl, { migrate: false });
+      const pool = new pg.Pool({ connectionString: used.ownerUrl });
+      const root = mkdtempSync(join(tmpdir(), 'woma-upgrade-'));
+      const old = migrationsUpTo(tag);
       try {
-        await c.query("select set_config('wma.app_password', 'wma_app', false)");
-        await migrate(drizzle(c), { migrationsFolder: old.dir });
-      } finally {
-        c.release();
-      }
-      const db = createDb(used.appUrl);
-      const handle = db.forTenant(await db.createTenant());
-      const user = await createUser(handle, {
-        email: 'upgrade@example.test',
-        googleSub: 'upgrade-1',
-        displayName: 'Synthetic',
-      });
-      const o = { id: handle.tenantId, handle, userId: user.id };
-      const deps = { now: () => new Date('2026-12-21T18:00:00Z'), filesDir: root };
-      await seedOracle(o, root, deps);
-      await reports.createReport(
-        handle,
-        user.id,
-        {
-          version: 1,
-          request_key: 'upgrade-report-1',
-          type: 'employment',
-          start: '2026-12-06',
-          end: '2026-12-12',
-          zone: 'America/Chicago',
-        },
-        deps,
-      );
-      const everything = async () => {
-        const { rows } = await pool.query<{ name: string }>(
-          `select table_name as name from information_schema.tables
-            where table_schema = 'public' and table_type = 'BASE TABLE' order by 1`,
-        );
-        const out: Record<string, string[]> = {};
-        for (const { name } of rows) {
-          const r = await pool.query<{ row: string }>(
-            `select to_jsonb(t)::text as row from "${name}" t order by 1`,
-          );
-          out[name] = r.rows.map((x) => x.row);
+        const c = await pool.connect();
+        try {
+          await c.query("select set_config('wma.app_password', 'wma_app', false)");
+          await migrate(drizzle(c), { migrationsFolder: old.dir });
+        } finally {
+          c.release();
         }
-        return out;
-      };
-      const before = await everything();
-      expect(before.ledger_events!.length).toBeGreaterThan(12);
-      await runMigrations({ url: used.ownerUrl, appPassword: 'wma_app' });
-      const after = await everything();
-      const added = Object.keys(after).filter((t) => !(t in before));
-      expect(added.every((t) => after[t]!.length === 0)).toBe(true);
-      expect(added).toEqual(expect.arrayContaining(['inference_operations', 'profile_revisions']));
-      expect(Object.fromEntries(Object.entries(after).filter(([t]) => t in before))).toEqual(
-        before,
-      );
-      await db.close();
-    } finally {
-      old.cleanup();
-      await pool.end();
-      await used.drop();
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 120_000);
+        const db = createDb(used.appUrl);
+        const handle = db.forTenant(await db.createTenant());
+        const user = await createUser(handle, {
+          email: 'upgrade@example.test',
+          googleSub: 'upgrade-1',
+          displayName: 'Synthetic',
+        });
+        const o = { id: handle.tenantId, handle, userId: user.id };
+        const deps = { now: () => new Date('2026-12-21T18:00:00Z'), filesDir: root };
+        await seedOracle(o, root, deps);
+        await reports.createReport(
+          handle,
+          user.id,
+          {
+            version: 1,
+            request_key: 'upgrade-report-1',
+            type: 'employment',
+            start: '2026-12-06',
+            end: '2026-12-12',
+            zone: 'America/Chicago',
+          },
+          deps,
+        );
+        if (tag !== '0024_reports') await approveAll(o, deps.now);
+        const everything = async () => {
+          const { rows } = await pool.query<{ name: string }>(
+            `select table_name as name from information_schema.tables
+            where table_schema = 'public' and table_type = 'BASE TABLE' order by 1`,
+          );
+          const out: Record<string, string[]> = {};
+          for (const { name } of rows) {
+            const r = await pool.query<{ row: string }>(
+              `select to_jsonb(t)::text as row from "${name}" t order by 1`,
+            );
+            out[name] = r.rows.map((x) => x.row);
+          }
+          return out;
+        };
+        const before = await everything();
+        expect(before.ledger_events!.length).toBeGreaterThan(12);
+        await runMigrations({ url: used.ownerUrl, appPassword: 'wma_app' });
+        const after = await everything();
+        const added = Object.keys(after).filter((t) => !(t in before));
+        expect(added.every((t) => after[t]!.length === 0)).toBe(true);
+        expect(added).toEqual(expect.arrayContaining(expected));
+        expect(Object.fromEntries(Object.entries(after).filter(([t]) => t in before))).toEqual(
+          before,
+        );
+        await db.close();
+      } finally {
+        old.cleanup();
+        await pool.end();
+        await used.drop();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    120_000,
+  );
 });

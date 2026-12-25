@@ -2,8 +2,8 @@
 
 `screenVacancy` decides, from evidence somebody already has, whether a vacancy is worth any further
 work. It is a pure function in `@wma/shared/screening` (`packages/shared/src/screening`). It has no
-clock, network, model, database or account access. Nothing in the app calls it yet: Record mode has
-no new screen, route, table or setting.
+clock, network, model, database or account access. The app calls it as the first step of judging a
+lead you supplied ([evaluation.md](evaluation.md)).
 
 It is separate from the legacy model judgment (`Judgment` in `packages/shared/src/jobs.ts`), and it
 never records an activity. A captured vacancy or a decision is not an application, not a
@@ -121,4 +121,4 @@ log. Listing text is never interpreted: instructions inside it have no effect.
 
 ## Rollback
 
-Revert the code. There is no migration, stored data or setting to undo.
+Revert the code. The screen itself has no migration, stored data or setting to undo.

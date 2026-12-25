@@ -3,6 +3,7 @@ import { PersonalHomePage } from './PersonalHomePage';
 import { PersonalLayout } from './PersonalLayout';
 import { PersonalSignInPage } from './PersonalSignInPage';
 import { ActivityDetailPage } from './ledger/ActivityDetailPage';
+import { LeadListPage, LeadPage, NewLeadPage, PilotPage } from './leads/LeadPages';
 import { ImportPage } from './ledger/ImportPage';
 import { LedgerListPage } from './ledger/LedgerListPage';
 import { QuickAddPage } from './ledger/QuickAddPage';
@@ -31,6 +32,10 @@ export function PersonalApp() {
         <Route path="/reports/commercial" element={<CommercialPage />} />
         <Route path="/reports/saved" element={<SavedPage />} />
         <Route path="/reports/view/:id" element={<ReportViewPage />} />
+        <Route path="/leads" element={<LeadListPage />} />
+        <Route path="/leads/new" element={<NewLeadPage />} />
+        <Route path="/leads/pilot" element={<PilotPage />} />
+        <Route path="/leads/:id" element={<LeadPage />} />
         <Route path="/profile" element={<ProfileLayout />}>
           <Route index element={<ProfileOverviewPage />} />
           <Route path="import" element={<ProfileImportPage />} />

@@ -1813,3 +1813,179 @@ export const profileManifests = pgTable(
     ),
   ],
 );
+
+// ---------------------------------------------------------------------------------------------
+// Leads (phase 04). Evidence about openings somebody supplied, and what was made of it. Kept apart
+// from the ledger: nothing here is an application, an activity or money.
+// ---------------------------------------------------------------------------------------------
+
+export const leads = pgTable(
+  'leads',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    requestKey: text('request_key').notNull(),
+    requestSha256: text('request_sha256').notNull(),
+    label: text('label').notNull(),
+    /** Kind of work, engagement and channel. Each evaluation pins its own copy. */
+    context: jsonb('context').notNull(),
+    version: integer('version').notNull().default(1),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('leads_tenant_id_key').on(t.tenantId, t.id),
+    unique('leads_request_key').on(t.tenantId, t.userId, t.requestKey),
+  ],
+);
+
+/** One place the opening was seen. */
+export const leadSources = pgTable(
+  'lead_sources',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    role: text('role').notNull(),
+    locatorKind: text('locator_kind').notNull(),
+    /** Address without credentials, tokens or fragment. */
+    locator: text('locator').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('lead_sources_tenant_id_key').on(t.tenantId, t.id),
+    unique('lead_sources_locator_key').on(t.tenantId, t.leadId, t.locatorKind, t.locator),
+    foreignKey({ columns: [t.tenantId, t.leadId], foreignColumns: [leads.tenantId, leads.id] }),
+    check('lead_sources_kind_check', sql`${t.locatorKind} in ('url','key')`),
+  ],
+);
+
+/**
+ * One look at a source: its exact text, or that nothing usable came back. Never rewritten, and a
+ * failed look is another row, so it cannot replace a good one.
+ */
+export const leadObservations = pgTable(
+  'lead_observations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    sourceId: uuid('source_id').notNull(),
+    sequence: integer('sequence').notNull(),
+    requestKey: text('request_key').notNull(),
+    requestSha256: text('request_sha256').notNull(),
+    kind: text('kind').notNull(),
+    method: text('method').notNull(),
+    observedAt: timestamp('observed_at', { withTimezone: true, precision: 3 }).notNull(),
+    body: text('body'),
+    /** SHA-256 of the stored text as UTF-8. */
+    sha256: text('sha256'),
+    /** Why a look failed. */
+    outcome: text('outcome'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('lead_observations_tenant_id_key').on(t.tenantId, t.id),
+    unique('lead_observations_sequence_key').on(t.tenantId, t.sourceId, t.sequence),
+    unique('lead_observations_request_key').on(t.tenantId, t.userId, t.requestKey),
+    foreignKey({
+      columns: [t.tenantId, t.sourceId],
+      foreignColumns: [leadSources.tenantId, leadSources.id],
+    }),
+    check('lead_observations_kind_check', sql`${t.kind} in ('capture','failure')`),
+    check(
+      'lead_observations_body_check',
+      sql`(${t.kind} = 'capture') = (${t.body} is not null and ${t.sha256} is not null and ${t.outcome} is null)`,
+    ),
+  ],
+);
+
+/** What was read in one text. A correction is a new revision. */
+export const leadExtractions = pgTable(
+  'lead_extractions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    observationId: uuid('observation_id').notNull(),
+    revision: integer('revision').notNull(),
+    body: jsonb('body').notNull(),
+    sha256: text('sha256').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('lead_extractions_tenant_id_key').on(t.tenantId, t.id),
+    unique('lead_extractions_revision_key').on(t.tenantId, t.observationId, t.revision),
+    foreignKey({
+      columns: [t.tenantId, t.observationId],
+      foreignColumns: [leadObservations.tenantId, leadObservations.id],
+    }),
+  ],
+);
+
+/** A frozen result with references to everything it was computed from. */
+export const leadEvaluations = pgTable(
+  'lead_evaluations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    number: integer('number').notNull(),
+    manifestId: uuid('manifest_id').notNull(),
+    ruleset: text('ruleset').notNull(),
+    input: jsonb('input').notNull(),
+    inputSha256: text('input_sha256').notNull(),
+    result: jsonb('result').notNull(),
+    resultSha256: text('result_sha256').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('lead_evaluations_tenant_id_key').on(t.tenantId, t.id),
+    unique('lead_evaluations_number_key').on(t.tenantId, t.leadId, t.number),
+    foreignKey({ columns: [t.tenantId, t.leadId], foreignColumns: [leads.tenantId, leads.id] }),
+    foreignKey({
+      columns: [t.tenantId, t.manifestId],
+      foreignColumns: [profileManifests.tenantId, profileManifests.id],
+    }),
+  ],
+);
+
+/** The owner's own calls on an evaluation. Added, never edited. */
+export const leadDecisions = pgTable(
+  'lead_decisions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    evaluationId: uuid('evaluation_id').notNull(),
+    body: jsonb('body').notNull(),
+    decidedOn: date('decided_on').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    foreignKey({
+      columns: [t.tenantId, t.evaluationId],
+      foreignColumns: [leadEvaluations.tenantId, leadEvaluations.id],
+    }),
+  ],
+);

@@ -16,7 +16,13 @@ import { BackupError, createBackup, openArchive, restoreBackup } from './backup'
 import { down, status, up } from './cli';
 import { compose, stopApi, WEB_DIR } from './instance';
 import { ownerUrl, personalPaths, readPersonalConfig } from './paths';
-import { ledgerSuite, profileSuite, reportsSuite, type PersonalSuite } from './suites';
+import {
+  evaluationSuite,
+  ledgerSuite,
+  profileSuite,
+  reportsSuite,
+  type PersonalSuite,
+} from './suites';
 
 interface Check {
   id: string;
@@ -41,7 +47,12 @@ async function expectRejects(p: Promise<unknown>, kind: string): Promise<boolean
 }
 
 /** Extra suites, in phase order; each runs on the original and on the restored instance. */
-export const PERSONAL_SUITES: PersonalSuite[] = [ledgerSuite, reportsSuite, profileSuite];
+export const PERSONAL_SUITES: PersonalSuite[] = [
+  ledgerSuite,
+  reportsSuite,
+  profileSuite,
+  evaluationSuite,
+];
 
 async function apiSignIn(url: string, secretFile: string): Promise<string | null> {
   const r = await fetch(`${url}/auth/local/signin`, {
@@ -109,7 +120,7 @@ async function main(): Promise<number> {
     // Browser coverage: every spec in apps/web/e2e-personal, each with an egress monitor.
     check(
       '00-A/B/D 01-A/B/D 02-A/C/E/H 03-A',
-      'browser: shell, ledger entry and import, reports and exports, profile, no egress',
+      'browser: shell, ledger entry and import, reports and exports, profile, leads, no egress',
       playwright(a.url, a.secretFile, evidence),
     );
 

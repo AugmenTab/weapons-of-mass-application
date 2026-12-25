@@ -1,0 +1,70 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { checkExtraction, Extraction, type EvaluationResult } from '../../src/evaluation';
+import { toCapture } from '../../src/evaluation/capture';
+import { evaluateLead } from '../../src/evaluation/engine';
+import { build, input } from './post';
+import { withFloor } from './floor';
+
+/**
+ * Readings and results saved by the version before Phase 04R, some of them made by the removed
+ * parser (`plain-rules/1`). They have to open and compute again exactly, without that parser.
+ */
+interface Saved {
+  name: string;
+  home: string;
+  text: string;
+  extraction: Extraction;
+  result: EvaluationResult;
+}
+const saved = readFileSync(new URL('./saved/evaluation-1.jsonl', import.meta.url), 'utf8')
+  .trim()
+  .split('\n')
+  .map((l) => JSON.parse(l) as Saved);
+
+const again = (s: Saved, ruleset?: 'evaluation/1') => {
+  const lines = s.text.slice(0, -1).split('\n');
+  const made = input({ lines, over: s.extraction }, { items: withFloor(s.home) });
+  const { supplied } = build({ lines });
+  expect(supplied.text).toBe(s.text);
+  if (ruleset) {
+    made.sources[0]!.observations = [toCapture(supplied, s.extraction, new Map(), ruleset)];
+  }
+  return evaluateLead(made, ruleset);
+};
+
+describe('evaluations saved by the earlier rules', () => {
+  it.each(saved.map((s) => [s.name, s] as const))('compute again exactly: %s', (_n, s) => {
+    expect(JSON.parse(JSON.stringify(Extraction.parse(s.extraction)))).toEqual(s.extraction);
+    expect(checkExtraction(s.text, s.extraction)).toEqual([]);
+    expect(JSON.parse(JSON.stringify(again(s, 'evaluation/1')))).toEqual(s.result);
+  });
+
+  it('a parser’s unchecked facts no longer decide anything when judged anew', () => {
+    const drafts = saved.filter((s) => s.name.startsWith('plain-rules/1, unchecked'));
+    expect(drafts.map((s) => s.result.action)).toContain('reject');
+    for (const s of drafts) {
+      const r = again(s);
+      expect([s.extraction.producer, r.ruleset, r.action]).toEqual([
+        'plain-rules/1',
+        'evaluation/4',
+        'review',
+      ]);
+      expect(r.sources[0]!.findings.map((f) => f.code)).toContain('not_checked_by_owner');
+    }
+  });
+
+  it('a place in words is left open when judged anew, and codes are read as codes', () => {
+    const now = (name: string) => {
+      const s = saved.find((q) => q.name === `written place: ${name}`)!;
+      return again(s).sources[0]!.findings.find((f) => f.dimension === 'compensation')!.code;
+    };
+    expect(['Ohio for OH', 'Outside Ohio for OH', 'Tier 2 for OH'].map(now)).toEqual(
+      Array(3).fill('pay_location_unclear'),
+    );
+    expect(['OR for OR', 'CA, OR for OR', 'HI, TX for HI', 'OK for OK'].map(now)).toEqual(
+      Array(4).fill('below_minimum'),
+    );
+    expect(now('OK for TX')).toBe('pay_location_unclear');
+  });
+});
