@@ -7,7 +7,7 @@ import {
   type Extraction,
   type Range,
 } from './extraction';
-import { EVALUATION_RULESET, type EvaluationRuleset } from './result';
+import { EVALUATION_RULESET, since, type EvaluationRuleset } from './result';
 
 export interface SuppliedText {
   source_id: string;
@@ -98,12 +98,12 @@ export function toCapture(
     evidence: cite(a),
   }));
 
-  // Unread passages, or no title, mean the text was not fully accounted for, whatever was declared.
+  // Unread passages, no title or a cut-off end mean the text was not fully accounted for, whatever
+  // was declared. Both the early screen and the later checks go by this.
   const titled = title('advertised') !== null || title('role') !== null;
-  const completeness =
-    x.completeness === 'complete' && (!titled || readingGaps(t.text, x, ruleset).unread.length > 0)
-      ? 'partial'
-      : x.completeness;
+  const { unread, cut } = readingGaps(t.text, x, ruleset);
+  const gaps = !titled || unread.length > 0 || (cut && since(ruleset, 4));
+  const completeness = x.completeness === 'complete' && gaps ? 'partial' : x.completeness;
   const whole = { snapshot_id: t.snapshot_id, start: 0, end: t.text.length };
   const stated = (role: string) => parties.some((p) => p.role === role);
   const absences: Capture['absences'] =

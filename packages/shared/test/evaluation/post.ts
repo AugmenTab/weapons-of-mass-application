@@ -193,6 +193,13 @@ export const EMPLOYEE: LeadContext = {
   channel: 'direct',
 };
 
+export const CONSULT: LeadContext = {
+  type: 'consulting',
+  variant: null,
+  engagement: 'scoped_work',
+  channel: 'direct',
+};
+
 export function input(
   posts: Post | Post[],
   over: Partial<EvaluateInput> & { items?: SectionItems } = {},

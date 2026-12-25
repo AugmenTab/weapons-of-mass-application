@@ -1,43 +1,24 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { Extraction } from '../../src/evaluation';
+import type { EvaluationResult, EvaluationRuleset } from '../../src/evaluation';
 import { evaluateLead, type EvaluateInput } from '../../src/evaluation/engine';
 import { withFloor } from './floor';
-import { fact, GOOD, input, type Line, type Post } from './post';
+import {
+  cut,
+  duty,
+  good,
+  goodPart,
+  looks,
+  onsite,
+  part,
+  SEQUENCES,
+  summary,
+  veto,
+  whole,
+  type Look,
+} from './looks';
+import { CONSULT, fact, GOOD, type Line, type Post } from './post';
 
-/** Several looks at one listing, oldest first. */
-function looks(
-  posts: Omit<Post, 'source_id'>[],
-  over: Parameters<typeof input>[1] = {},
-): EvaluateInput {
-  const each = posts.map((p) => input(p, over));
-  const id = (i: number) => `src-1.v${i + 1}`;
-  const source = each[0]!.sources[0]!;
-  return {
-    ...each[0]!,
-    sources: [
-      {
-        ...source,
-        observations: each.map((e, i) =>
-          JSON.parse(
-            JSON.stringify({ ...e.sources[0]!.observations[0]!, sequence: i + 1 }).replaceAll(
-              'src-1.v1',
-              id(i),
-            ),
-          ),
-        ),
-      },
-    ],
-    extractions: Object.fromEntries(each.map((e, i) => [id(i), e.extractions['src-1.v1']!])),
-  };
-}
-const HAND: Line = [
-  'You write every WebKitUI screen by hand.',
-  fact.tech('WebKitUI', 'hand_coding'),
-];
-const part: Partial<Extraction> = { completeness: 'partial' };
-const good = { lines: GOOD };
-const goodPart = { lines: GOOD, over: part };
-const veto = { lines: [...GOOD, HAND], over: part };
 const rejects = (e: EvaluateInput) => {
   const r = evaluateLead(e);
   return [
@@ -65,7 +46,6 @@ describe('a checked reason to reject stands until a complete text replaces it', 
   it('a later complete text lifts it, unless it is cut off or not fully read', () => {
     expect(rejects(looks([veto, good]))).toEqual(['continue', []]);
     expect(rejects(looks([good, veto, good]))).toEqual(['continue', []]);
-    const cut = { lines: [...GOOD, 'We make paper and…'] };
     expect(rejects(looks([veto, cut]))).toEqual(kept('src-1.v1'));
     const unread = { lines: [...GOOD, 'Nobody read this.'], over: { ignored: [] } };
     expect(rejects(looks([veto, unread]))).toEqual(kept('src-1.v1'));
@@ -107,12 +87,89 @@ describe('a checked reason to reject stands until a complete text replaces it', 
       [['below_minimum', 'src-1.v1']],
     ]);
   });
-  it('evaluations saved under the rules before still compute to what they were', () => {
-    for (const e of [looks([veto, goodPart]), looks([good, veto])]) {
-      expect(evaluateLead(e, 'evaluation/2')).toMatchObject({
-        ruleset: 'evaluation/2',
-        action: 'review',
-      });
+});
+
+describe('a summary is not listing text', () => {
+  const effects = (e: EvaluateInput) => {
+    const r = evaluateLead(e);
+    const f = r.sources[0]!.findings.find((q) => q.code === 'vetoed_hand_coding');
+    return [r.action, r.sources[0]!.screening!.status, f?.effect, f?.evidence[0]!.snapshot_id];
+  };
+  it('it never rejects, beside a complete listing or alone, and what it says stays visible', () => {
+    expect(effects(looks([good, summary(veto)]))).toEqual([
+      'continue',
+      'continue',
+      'verify',
+      'src-1.v2',
+    ]);
+    expect(effects(looks([summary(veto)]))).toEqual([
+      'review',
+      'review',
+      'investigate',
+      'src-1.v1',
+    ]);
+    expect(effects(looks([goodPart, summary(veto)])).slice(0, 3)).toEqual([
+      'review',
+      'review',
+      'verify',
+    ]);
+  });
+  it('it never lifts or hides what the listing says', () => {
+    for (const later of [summary(goodPart), summary(veto)]) {
+      expect(rejects(looks([veto, later]))).toEqual(kept('src-1.v1'));
+      expect(evaluateLead(looks([veto, later])).sources[0]!.snapshot_id).toBe('src-1.v1');
+    }
+    expect(rejects(looks([good, veto, summary(veto)]))).toEqual(kept('src-1.v2'));
+  });
+  it('it clears nothing for work the early screen does not judge either', () => {
+    const lead = CONSULT;
+    const r = evaluateLead(looks([summary(goodPart)], { lead }));
+    expect(r.action).toBe('review');
+    expect(r.sources[0]!.findings.map((f) => f.code)).toContain('only_a_summary');
+    expect(rejects(looks([summary(veto)], { lead }))[1]).toEqual([]);
+  });
+});
+
+describe('a text that looks cut off replaces nothing, in the early screen or after it', () => {
+  const screened = (posts: Look[]) => {
+    const r = evaluateLead(looks(posts));
+    const s = r.sources[0]!.screening!;
+    return [r.action, s.status, s.reasons.map((q) => q.code)];
+  };
+  it.each([
+    ['unrelated', duty],
+    ['remote', onsite],
+  ])('%s stands after a cut copy, like after a partial one', (code, look) => {
+    for (const first of [look, whole(look)]) {
+      expect(screened([first, cut])).toEqual(['reject', 'reject', [code]]);
+      expect(screened([first, goodPart])).toEqual(['reject', 'reject', [code]]);
     }
   });
+  it('a genuine complete correction is still shown as a conflict to look into', () => {
+    expect(screened([duty, good])).toEqual(['review', 'review', ['conflicting_update']]);
+    expect(screened([onsite, good])).toEqual(['review', 'review', ['conflicting_update']]);
+  });
+  it('a cut text alone is incomplete, and never clears', () => {
+    expect(screened([cut])).toEqual(['review', 'review', ['incomplete']]);
+    expect(evaluateLead(looks([cut])).sources[0]!.findings.map((f) => f.code)).toContain(
+      'text_looks_cut',
+    );
+  });
+});
+
+describe('results made by the rules before', () => {
+  const saved = readFileSync(new URL('./saved/evaluation-looks.jsonl', import.meta.url), 'utf8')
+    .trim()
+    .split('\n')
+    .map(
+      (l) =>
+        JSON.parse(l) as { name: string; ruleset: EvaluationRuleset; result: EvaluationResult },
+    );
+  it.each(saved.map((s) => [s.ruleset, s.name, s] as const))(
+    '%s computes again exactly: %s',
+    (ruleset, name, s) => {
+      const again = evaluateLead(looks(SEQUENCES[name]!, {}, ruleset), ruleset);
+      expect(JSON.parse(JSON.stringify(again))).toEqual(s.result);
+    },
+  );
 });

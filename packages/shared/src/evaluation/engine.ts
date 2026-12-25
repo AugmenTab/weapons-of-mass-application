@@ -31,6 +31,7 @@ import { checkRequirements, type RequirementResult } from './requirements';
 import {
   EVALUATION_RULESET,
   EVALUATION_SCHEMA,
+  since,
   type Action,
   type Cite,
   type Effect,
@@ -561,9 +562,14 @@ function readReasons(r: Reader, strategy: EvaluationResult['strategy']) {
   readTerms(r, strategy);
 }
 
+/** A paraphrase is not listing text. What it says can be looked into, and decides nothing. */
+const paraphrased = (findings: readonly Finding[], effect: Effect): Finding[] =>
+  findings.map((f) => (f.effect === 'reject' ? { ...f, effect } : f));
+
 /**
  * Reasons to reject that the owner checked in other texts of this listing. They stand until a later
  * text that is complete, read and not cut off replaces the one they are in, and keep citing it.
+ * Those in a summary are only shown.
  */
 function standingReasons(
   input: EvaluateInput,
@@ -573,9 +579,11 @@ function standingReasons(
   strategy: EvaluationResult['strategy'],
   ruleset: EvaluationRuleset,
 ): Finding[] {
+  const apart = since(ruleset, 4);
   const enough = captures.findLastIndex(
     (c) =>
       c.completeness === 'complete' &&
+      (!apart || c.form === 'listing') &&
       input.extractions[c.snapshot_id] !== undefined &&
       !readingGaps(c.text, input.extractions[c.snapshot_id]!, ruleset).cut,
   );
@@ -591,17 +599,24 @@ function standingReasons(
     ]);
   const seen = new Set(shown.filter((f) => f.effect === 'reject').map(key));
   const out: Finding[] = [];
-  for (const c of captures.slice(Math.max(enough, 0)).reverse()) {
+  const newest = captures.slice(Math.max(enough, 0)).reverse();
+  // Listing text first, so the same reason in a summary cannot stand in for it.
+  const order = apart
+    ? ['listing', 'summary'].flatMap((form) => newest.filter((c) => c.form === form))
+    : newest;
+  for (const c of order) {
     const x = input.extractions[c.snapshot_id];
     if (c === main || !x) continue;
     const r = new Reader(input, c, x, ruleset);
     readReasons(r, strategy);
-    for (const f of sorted(r.findings.filter((q) => q.effect === 'reject'))) {
+    const rejects = sorted(r.findings.filter((q) => q.effect === 'reject'));
+    for (const f of rejects) {
       if (seen.has(key(f))) continue;
       seen.add(key(f));
       // Two texts may use one id for different facts.
       const ref = f.ref && `${c.source_id}/${c.snapshot_id}/${f.ref.slice(c.source_id.length + 1)}`;
-      out.push({ ...f, ref });
+      const kept = { ...f, ref };
+      out.push(...(apart && c.form === 'summary' ? paraphrased([kept], 'verify') : [kept]));
     }
   }
   return out;
@@ -619,10 +634,11 @@ function evaluateSource(
   // The newest complete text stands. Later partial copies and failures never replace it.
   const complete = captures.find((c) => c.snapshot_id === decision?.last_complete?.snapshot_id);
   // Failing that, the newest text with checked facts, so unread text cannot hide what they prove.
-  const checked =
-    ruleset === 'evaluation/1'
-      ? undefined
-      : captures.filter((c) => input.extractions[c.snapshot_id]).at(-1);
+  const read = captures.filter((c) => input.extractions[c.snapshot_id]);
+  const apart = since(ruleset, 4);
+  const checked = !since(ruleset, 2)
+    ? undefined
+    : ((apart ? read.findLast((c) => c.form === 'listing') : undefined) ?? read.at(-1));
   const capture = complete ?? checked ?? captures.at(-1);
   const x = capture && input.extractions[capture.snapshot_id];
   const base = {
@@ -660,7 +676,11 @@ function evaluateSource(
   if (!capture) note('no_text', 'investigate');
   else if (!x) note(draft ? 'not_checked_by_owner' : 'requirements_not_read', 'investigate');
   else if (draft) note('newer_facts_not_checked', 'investigate');
-  if (!complete && checked && checked !== captures.at(-1)) {
+  // A summary may be all there is. It never clears a lead either, whatever kind of work it is.
+  const paraphrase = apart && x !== undefined && capture?.form === 'summary';
+  if (paraphrase) note('only_a_summary', 'investigate');
+  const after = checked ? captures.slice(captures.indexOf(checked) + 1) : [];
+  if (!complete && after.some((c) => !input.extractions[c.snapshot_id])) {
     note('newer_text_not_read', 'investigate');
   }
   // What is approved was applied. What is missing stays open, so nothing is cleared without it.
@@ -672,7 +692,7 @@ function evaluateSource(
   if (strategy === 'unclear') note('kind_of_work_unclear', 'owner_choice');
 
   const others = (shown: readonly Finding[]) =>
-    capture && x && ruleset !== 'evaluation/1' && ruleset !== 'evaluation/2'
+    capture && x && since(ruleset, 3)
       ? standingReasons(input, captures, capture, shown, strategy, ruleset)
       : [];
 
@@ -686,9 +706,10 @@ function evaluateSource(
       readPrecedents(r);
     }
     const own = (r?.findings ?? []).filter((f) => f.effect === 'reject');
+    const shown = paraphrase ? paraphrased(own, 'investigate') : own;
     return {
       ...base,
-      findings: sorted([...own, ...others(own)]),
+      findings: sorted([...shown, ...others(own)]),
       skipped: none('The early screen already excluded this listing.'),
       action: 'reject',
       review: null,
@@ -710,7 +731,8 @@ function evaluateSource(
   const employer = readPrecedents(r);
   readPay(r, employer);
   readTerms(r, strategy);
-  const findings = sorted([...early, ...r.findings, ...others(r.findings)]);
+  const own = paraphrase ? paraphrased(r.findings, 'investigate') : r.findings;
+  const findings = sorted([...early, ...own, ...others(r.findings)]);
   return {
     ...base,
     requirements,

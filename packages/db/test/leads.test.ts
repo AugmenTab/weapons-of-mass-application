@@ -338,6 +338,40 @@ describe('what the owner checked stands', () => {
     expect((await leads.reproduce(o.handle, o.userId, kept.id)).matches).toBe(true);
   });
 
+  it('correcting the older text a rejection rests on lifts it, and the first result still computes', async () => {
+    const o = await owner();
+    const l = await lead(o, VETO, null, false);
+    await leads.saveExtraction(o.handle, o.userId, l.obs, {
+      expected_revision: 0,
+      extraction: only(l.extraction),
+    });
+    const p = posting();
+    const { id } = await leads.observe(
+      o.handle,
+      o.userId,
+      l.source,
+      { request_key: key(), method: 'manual', text: p.text },
+      deps,
+    );
+    await leads.saveExtraction(o.handle, o.userId, id, {
+      expected_revision: 0,
+      extraction: { ...p.extraction, completeness: 'partial' },
+    });
+    const first = await judge(o, l.id);
+    expect(first.result.action).toBe('reject');
+    await leads.saveExtraction(o.handle, o.userId, l.obs, {
+      expected_revision: 1,
+      extraction: { ...only(l.extraction), annotations: [] },
+    });
+    const second = await judge(o, l.id);
+    expect([second.number, second.result.action]).toEqual([2, 'review']);
+    expect(second.result.sources[0]!.findings.map((f) => f.effect)).not.toContain('reject');
+    for (const e of [first, second]) {
+      const again = await leads.reproduce(o.handle, o.userId, e.id);
+      expect([again.matches, again.result.action]).toEqual([true, e.result.action]);
+    }
+  });
+
   it('a newer draft holds an eligible lead until it is checked', async () => {
     const o = await owner();
     const l = await lead(o);
@@ -399,7 +433,7 @@ describe('what the owner checked stands', () => {
     const v = await leads.getLead(o.handle, o.userId, l.id, deps);
     expect(v.sources[0]!.observations[0]!.extraction!.body.producer).toBe('plain-rules/1');
     const now = await judge(o, l.id);
-    expect([now.result.ruleset, now.result.action]).toEqual(['evaluation/3', 'review']);
+    expect([now.result.ruleset, now.result.action]).toEqual(['evaluation/4', 'review']);
   });
 });
 

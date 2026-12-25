@@ -30,12 +30,13 @@ Leads are openings you supply yourself. WoMA keeps the text, helps you record wh
 - Limits you did not set are shown and never enforced.
 - Pay changes the pay finding and nothing else. A figure for your home state is used before one for everywhere, and one for another state never counts. You say where each figure applies: everywhere, only in some states, everywhere but some states, or unclear. If it is not clear which applies, pay is left to verify.
 - One checked fact that rules the job out rejects it, even if the rest is unread. Clearing a job takes a complete text with every passage read or set aside.
-- What you checked stands. If you checked a reason to reject in one text, a later text lifts it only when that text is complete, fully read, checked and not cut off. Drafts, partial copies and failed looks never do. Correcting the facts of the text it stands in lifts it too. It does hold back a lead that was clear.
+- Only listing text decides. A summary never clears, rejects or replaces a listing; what it says is shown so you can look into it.
+- What you checked stands. If you checked a reason to reject in one text, a later text lifts it only when that text is complete, fully read, checked and not cut off. Drafts, partial copies and failed looks never do. The early screen goes by the same rule. Correcting the facts of the text it stands in lifts it too: *Open its facts* beside the reason opens that text, and *Text to read* moves between the texts of a source. Unsaved work on each stays until you leave the page. It does hold back a lead that was clear.
 - Several listings of one job are judged one by one. A reason found on one never clears or silently rejects another. Waiving a point does not clear a lead while another listing proves a reason to reject the job. Only a waived technology point also counts on the other listings.
 
 ## What is kept
 
-Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1`, `evaluation/2`) stay readable and still compute to the same result with those rules. New ones use `evaluation/3`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
+Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/3`) stay readable and still compute to the same result with those rules. New ones use `evaluation/4`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
 
 All of it is in the database, so your encrypted backup includes it.
 
