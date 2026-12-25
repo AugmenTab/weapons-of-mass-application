@@ -159,7 +159,7 @@ beforeEach(() => {
     }),
   );
 });
- 
+
 const observation = (id = 'obs-1') =>
   (lead as any).sources[0].observations.find((o: any) => o.id === id); // eslint-disable-line @typescript-eslint/no-explicit-any
 /** Selects words in the posting the way a mouse or Shift with the arrow keys does. */
