@@ -78,6 +78,7 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         'interview_slots',
         'interviews',
         'jobs',
+        'lead_attempts',
         'lead_decisions',
         'lead_evaluations',
         'lead_extractions',
@@ -97,6 +98,10 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         'llm_usage',
         'local_installation',
         'mail_sync_state',
+        'opening_links',
+        'openings',
+        'organization_relations',
+        'organizations',
         'outgoing_messages',
         'pending_jobs',
         'processed_messages',
@@ -122,6 +127,9 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         'user_companies',
         'users',
         'vault_keys',
+        'verification_answers',
+        'verification_checks',
+        'verification_decisions',
       ].sort(),
     );
     const companiesRow = r.rows.find((x) => x.relname === 'companies');

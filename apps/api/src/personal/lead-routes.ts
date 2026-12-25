@@ -18,6 +18,7 @@ const Key = z.string().regex(/^[A-Za-z0-9._:-]{8,90}$/);
 const Text = z.string().min(1).max(500_000);
 const Source = z.strictObject({
   role: SourceRole,
+  purpose: z.enum(['listing', 'evidence']).optional(),
   url: z.string().max(2000).nullable().optional(),
 });
 const NewLead = z.strictObject({

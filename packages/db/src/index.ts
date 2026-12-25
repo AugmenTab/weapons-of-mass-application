@@ -47,3 +47,4 @@ export * as ledger from './ledger';
 export * as reports from './reports';
 export * as ownerProfile from './owner-profile';
 export * as leads from './leads';
+export * as verification from './verification';
