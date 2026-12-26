@@ -3,12 +3,13 @@
  * could go. Built only from evidence in the lead store. Records are added and never rewritten, and
  * nothing here writes to the ledger, opens an address or contacts anyone.
  */
-import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { EvaluationResult, Extraction } from '@wma/shared/evaluation';
 import type { SectionItems } from '@wma/shared/owner-profile';
 import {
   AnswerInput,
   Check,
+  DECISION_RULESET,
   OpeningInput,
   OrganizationInput,
   redact,
@@ -23,7 +24,7 @@ import { verifyLead, type RecordedCheck, type VerifyInput } from '@wma/shared/ve
 import type { TenantHandle, Tx } from '../client';
 import { LedgerConflictError, LedgerNotFoundError, LedgerValidationError } from '../ledger/errors';
 import { canonicalJson, sha256Hex } from '../ledger/util';
-import { cleanAddress, evaluate, findDuplicate, type LeadDeps } from '../leads';
+import { cleanAddress, evaluate, findDuplicate, type LeadDeps, type PinnedInput } from '../leads';
 import { loadManifest } from '../owner-profile';
 import { withUserLock } from '../repos/locks';
 import {
@@ -446,6 +447,7 @@ async function gather(
         ]
           .filter((d) => d > e.as_of)
           .sort()[0] ?? null,
+      basis: e.basis_sha256,
       sources: e.result.sources.map((s) =>
         // The owner's own decisions count for the source they were made on.
         s.source_id === e.result.source_id
@@ -595,7 +597,8 @@ async function newestDecision(tx: Tx, h: TenantHandle, userId: string, leadId: s
 
 /**
  * Judges the lead again from its newest text, then verifies it, all under one lock, so nothing can
- * change in between. Frozen with its whole input, so an old decision can always be computed again.
+ * change in between. Frozen with its whole input, so it can be computed again while its rules are
+ * the current ones.
  */
 export async function verify(
   h: TenantHandle,
@@ -661,7 +664,15 @@ export async function currentDecision(
   return decisionView(last, today, now !== last.inputSha256);
 }
 
-export async function reproduceDecision(h: TenantHandle, userId: string, id: string) {
+/**
+ * Computes a decision again from its frozen input. Only by the rules it was made with: one made by
+ * earlier rules says so, and is never read as if it were made by these.
+ */
+export async function reproduceDecision(
+  h: TenantHandle,
+  userId: string,
+  id: string,
+): Promise<{ matches: boolean } | { matches: null; unsupported_ruleset: string }> {
   const [row] = await h.run((tx) =>
     tx
       .select()
@@ -669,6 +680,8 @@ export async function reproduceDecision(h: TenantHandle, userId: string, id: str
       .where(and(mine(verificationDecisions, h, userId), eq(verificationDecisions.id, id))),
   );
   if (!row) throw new LedgerNotFoundError('decision');
+  const { ruleset } = row.result as { ruleset: string };
+  if (ruleset !== DECISION_RULESET) return { matches: null, unsupported_ruleset: ruleset };
   const result = verifyLead(row.input as VerifyInput);
   return { matches: sha256Hex(canonicalJson(result)) === row.resultSha256 };
 }
@@ -712,9 +725,8 @@ async function suggestions(
       and(
         mine(leadExtractions, h, userId),
         eq(leadSources.purpose, 'listing'),
-        // Drafts nobody checked and summaries say nothing certain about who is hiring.
+        // Drafts nobody checked say nothing certain about who is hiring.
         sql`${leadExtractions.body}->>'reviewed' = 'true'`,
-        sql`${leadExtractions.body}->>'form' = 'listing'`,
       ),
     )
     .orderBy(leadExtractions.observationId, desc(leadExtractions.revision));
@@ -723,18 +735,36 @@ async function suggestions(
     .from(leadEvaluations)
     .where(mine(leadEvaluations, h, userId))
     .orderBy(leadEvaluations.leadId, desc(leadEvaluations.number));
-  // Only listings that went through the early screen and were not excluded by it.
-  const screened = new Set(
+  // Only listings that went through the early screen and were not excluded by it, and only the very
+  // text and reading that did. Anything saved since has to be judged first, and an older text does
+  // not come back in its place.
+  const screened = new Map(
     judged.flatMap((e) =>
       (e.result as EvaluationResult).sources.flatMap((s) =>
-        s.screening && s.screening.status !== 'reject' ? [s.source_id] : [],
+        s.screening && s.screening.status !== 'reject'
+          ? [[s.source_id, (e.input as PinnedInput).extractions] as const]
+          : [],
       ),
     ),
   );
+  const texts = await tx
+    .selectDistinctOn([leadObservations.sourceId], {
+      id: leadObservations.id,
+      sourceId: leadObservations.sourceId,
+    })
+    .from(leadObservations)
+    .where(and(mine(leadObservations, h, userId), isNotNull(leadObservations.body)))
+    .orderBy(leadObservations.sourceId, desc(leadObservations.sequence));
+  const lastText = new Map(texts.map((o) => [o.sourceId, o.id]));
   const newest = new Map<string, (typeof rows)[number]>();
   for (const r of rows) {
-    if (!screened.has(r.s.id) || damaged(r.o)) continue;
-    if ((newest.get(r.s.id)?.o.sequence ?? 0) < r.o.sequence) newest.set(r.s.id, r);
+    if (
+      r.o.id === lastText.get(r.s.id) &&
+      screened.get(r.s.id)?.[r.o.id] === r.x.id &&
+      (r.x.body as Extraction).form === 'listing' &&
+      !damaged(r.o)
+    )
+      newest.set(r.s.id, r);
   }
   const links = await newestLink(tx, h, userId, [...newest.keys()]);
   const linked = (id: string) => links.find((l) => l.sourceId === id)?.openingId ?? null;

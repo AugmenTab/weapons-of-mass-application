@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { approveAll } from '../../../packages/db/test/profile-fixture';
 import { addLead, base, verifyAll } from '../../../packages/db/test/verification-fixture';
@@ -43,6 +45,29 @@ it('decides from recorded evidence without using the network, and permits no con
   expect(net).not.toHaveBeenCalled();
   net.mockRestore();
   expect((await me.owner.query('select count(*)::int n from ledger_activities')).rows[0].n).toBe(0);
+});
+
+it('shows a decision made by earlier rules, and says that it cannot be computed again', async () => {
+  const lead = await addLead(me.me, { now }, 'https://boards.greenhouse.io/juniper/jobs/77');
+  const d = await me.call('POST', `${V}/leads/${lead.id}/decide`, {});
+  const old = JSON.parse(
+    readFileSync(
+      join(import.meta.dirname, '../../../packages/db/test/fixtures/decision-verification-1.json'),
+      'utf8',
+    ),
+  ) as { input: unknown; result: unknown };
+  await me.owner.query('update verification_decisions set input = $2, result = $3 where id = $1', [
+    d.body.id,
+    old.input,
+    old.result,
+  ]);
+  const again = await me.call('POST', `${V}/decisions/${d.body.id}/reproduce`, {});
+  expect([again.status, again.body]).toEqual([
+    200,
+    { matches: null, unsupported_ruleset: 'verification/1' },
+  ]);
+  const v = await me.call('GET', `${V}/leads/${lead.id}`);
+  expect(v.body.decisions).toMatchObject([{ standing: 'recheck', result: old.result }]);
 });
 
 it('refuses strangers, other sites and bad records without repeating them', async () => {

@@ -5,11 +5,13 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, createUser, reports } from '../src';
+import { createDb, createUser, reports, verification, type TenantHandle } from '../src';
+import { canonicalJson, sha256Hex } from '../src/ledger/util';
 import { runMigrations } from '../src/migrate';
 import { createScratchDatabase, type ScratchDatabase } from '../src/ops/scratch-db';
 import { approveAll } from './profile-fixture';
 import { seedOracle } from './report-fixture';
+import { addLead } from './verification-fixture';
 
 const testOwnerUrl = process.env.TEST_DATABASE_URL ?? 'postgres://wma:wma@127.0.0.1:55432/wma_test';
 const DRIZZLE = resolve(import.meta.dirname, '../drizzle');
@@ -129,6 +131,30 @@ const seedAttempt = (pool: pg.Pool, o: { id: string; userId: string }) =>
     [o.id, o.userId],
   );
 
+/** A decision as `verification/1` made it: computed by the code of 6516c14 from its own test world. */
+const OLD = JSON.parse(
+  readFileSync(join(import.meta.dirname, 'fixtures/decision-verification-1.json'), 'utf8'),
+) as { input: unknown; result: { ruleset: string } };
+async function seedDecision(
+  pool: pg.Pool,
+  o: { handle: TenantHandle; userId: string },
+  deps: { now: () => Date },
+) {
+  const lead = await addLead(o, deps);
+  const d = await verification.verify(o.handle, o.userId, lead.id, deps);
+  await pool.query(
+    'update verification_decisions set input = $2, input_sha256 = $3, result = $4, result_sha256 = $5 where id = $1',
+    [
+      d.id,
+      OLD.input,
+      sha256Hex(canonicalJson({ ruleset: OLD.result.ruleset, input: OLD.input })),
+      OLD.result,
+      sha256Hex(canonicalJson(OLD.result)),
+    ],
+  );
+  return { lead: lead.id, decision: d.id };
+}
+
 describe('upgrade of an instance already in use', () => {
   it.each<[string, string, string[]]>([
     [
@@ -138,7 +164,7 @@ describe('upgrade of an instance already in use', () => {
     ],
     ['before phase 04, with an approved profile', '0026_owner_profile', ['leads', 'openings']],
     ['before phase 05, with an evaluated lead', '0027_leads', ['openings', 'verification_checks']],
-    ['with an unfinished read from before reads were claimed', '0028_verification', []],
+    ['with an unfinished read and a decision by earlier rules', '0028_verification', []],
   ])(
     '%s: adds tables only, and every earlier row keeps every byte',
     async (_n, tag, expected) => {
@@ -180,6 +206,7 @@ describe('upgrade of an instance already in use', () => {
         if (tag !== '0024_reports') await approveAll(o, deps.now);
         if (tag >= '0027_leads') await seedLead(pool, o);
         if (tag === '0028_verification') await seedAttempt(pool, o);
+        const old1 = tag === '0028_verification' ? await seedDecision(pool, o, deps) : null;
         const everything = async () => {
           const { rows } = await pool.query<{ name: string }>(
             `select table_name as name from information_schema.tables
@@ -213,6 +240,19 @@ describe('upgrade of an instance already in use', () => {
               list.map((r) => ({ ...(JSON.parse(r) as Record<string, unknown>), ...extra })),
             );
           expect([t, parse(after[t]!)]).toEqual([t, parse(rows, ADDED[t])]);
+        }
+        if (old1) {
+          // Shown as it was made, worth nothing until it is made again, and not computed by new rules.
+          const v = await verification.leadVerification(handle, user.id, old1.lead, deps);
+          expect(v.decisions).toMatchObject([
+            { id: old1.decision, standing: 'recheck', result: OLD.result },
+          ]);
+          expect(await verification.reproduceDecision(handle, user.id, old1.decision)).toEqual({
+            matches: null,
+            unsupported_ruleset: 'verification/1',
+          });
+          const next = await verification.verify(handle, user.id, old1.lead, deps);
+          expect([next.number, next.result.ruleset]).toEqual([2, 'verification/3']);
         }
         await db.close();
       } finally {

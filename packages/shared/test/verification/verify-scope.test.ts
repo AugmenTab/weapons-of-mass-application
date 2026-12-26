@@ -180,7 +180,55 @@ describe('identity and boards', () => {
     expect(samePage(BOARD, 'https://boards.greenhouse.io/juniper/jobs/43')).toBe(false);
     // Neither names a tenant, which does not make them the same one.
     expect(samePage('https://jobs.lever.co/', 'https://boards.greenhouse.io/')).toBe(false);
-    expect(samePage('https://juniper.example/a', 'https://juniper.example/b')).toBe(true);
+  });
+  it.each<[string, string, boolean]>([
+    ['/jobs/42', '/jobs/43', false],
+    ['/jobs/42', '/careers', false],
+    ['/jobs/42', '/', false],
+    ['/jobs?gh_jid=42', '/jobs?gh_jid=43', false],
+    ['/jobs?gh_jid=42', '/jobs', false],
+    ['/jobs?id=42', '/jobs?id=42&id=43', false],
+    ['/jobs/42', '/jobs/42?error=gone', false],
+    ['/jobs', '/jobs#/43', false],
+    ['/jobs/42', '/jobs/42/?utm_source=x', true],
+    ['/jobs?a=1&id=42', '/jobs?id=42&a=1#top', true],
+  ])('on the employer’s own site, %s answered by %s: %s', (a, b, same) => {
+    const at = (path: string) => `https://juniper.example${path}`;
+    expect(samePage(at(a), at(b))).toBe(same);
+    expect(samePage(at(a), at(b).replace('https://', 'http://www.'))).toBe(same);
+  });
+  it('a route has to agree with every official copy of the opening', () => {
+    const wrong = 'https://boards.greenhouse.io/juniper/jobs/43';
+    const plain = listing({ source_id: REPOST, url: 'https://juniper.example/careers' });
+    const to = (url: string, sources: VerifyInput['sources']) =>
+      run([...without('route'), route('available', url)], { sources });
+    for (const sources of [
+      [listing(), plain],
+      [plain, listing()],
+    ]) {
+      const d = to(wrong, sources);
+      expect([d.outcome, d.destination]).toEqual(['review', null]);
+      for (const i of [0, 1]) expect(codes(d, i)).toContain('destination_other_posting');
+      expect(to(BOARD, sources).destination).toBe(BOARD);
+    }
+    // A recruiter's own number is no number of the employer's.
+    const recruiter = repost({ url: 'https://jobs.example.net/ad?gh_jid=7' });
+    expect(to(BOARD, [listing(), recruiter]).destination).toBe(BOARD);
+    // A copy that belongs to another opening says nothing about this one.
+    expect(to(wrong, [{ ...listing(), opening_id: null }, plain]).destination).toBe(wrong);
+  });
+  it('an address that gives two numbers names no posting', () => {
+    const two = 'https://juniper.example/jobs?gh_jid=42&gh_jid=43';
+    const plain = listing({ url: 'https://juniper.example/careers' });
+    for (const sources of [[listing()], [plain]]) {
+      const d = run([...without('route'), route('available', two)], { sources });
+      expect([d.destination, codes(d)]).toEqual([null, ['destination_other_posting']]);
+    }
+    expect(tenantOf(`${BOARD}?gh_jid=43`)).toBeNull();
+    expect(tenantOf(`${BOARD}?gh_jid=42`)).toBe('greenhouse:juniper');
+    expect(otherPosting('https://juniper.example/j?id=42', 'https://juniper.example/j?id=43')).toBe(
+      true,
+    );
   });
 });
 
@@ -258,6 +306,48 @@ describe('conduct keeps its scope', () => {
     expect(codes(support(u(4)))).toEqual(['role_contribution']);
     expect(codes(support(null))).toEqual(['role_contribution']);
   });
+  describe('contribution to the role', () => {
+    const support = (
+      division: string | null,
+      role_contributes: 'yes' | 'no' | 'unknown',
+      from = 'press',
+      confidence: 'high' | 'low' = 'high',
+    ) => {
+      const r = said({ relation: 'material_support', division, role_contributes }, from);
+      r.check.confidence = confidence;
+      return r;
+    };
+    const inA = (...records: ReturnType<typeof said>[]) =>
+      judge(records, 'A', { principles: [p('material_support')] });
+    it('another division never decides it, in either order', () => {
+      const [no, yes] = [support('A', 'no'), support('B', 'yes')];
+      for (const records of [
+        [no, yes],
+        [yes, no],
+      ])
+        expect(codes(inA(...records))).toEqual(['role_contribution']);
+    });
+    it('sources that disagree are asked about, in either order', () => {
+      const [no, yes] = [support('A', 'no'), support('A', 'yes', 'register')];
+      for (const records of [
+        [no, yes],
+        [yes, no],
+      ])
+        expect(new Set(codes(inA(...records)))).toEqual(new Set(['role_contribution']));
+    });
+    it('a weak claim, or a listing’s, does not decide it', () => {
+      expect(inA(support('A', 'no'), support('A', 'yes', 'register', 'low')).outcome).toBe(
+        'review',
+      );
+      expect(inA(support('A', 'unknown'), support('A', 'yes', 'repost')).outcome).toBe('review');
+    });
+    it('names the record that decided', () => {
+      const [unknown, yes] = [support('A', 'unknown'), support(null, 'yes', 'register')];
+      const f = inA(unknown, yes).sources[0]!.findings.filter((x) => x.effect === 'reject');
+      expect(f.map((x) => x.code)).toEqual(['excluded_by_rule', 'excluded_by_rule']);
+      for (const x of f) expect(x.check_ids).toContain(yes.id);
+    });
+  });
   it('an answer about one opening asks again for the next', () => {
     const past = said({ period: 'historical' });
     const ask = (opening: string, answers: VerifyInput['answers'] = []) =>
@@ -306,7 +396,8 @@ describe('a decision ends with the next scheduled change', () => {
     const d = verifyLead(w);
     expect(d.valid_until).toBe('2026-12-22');
     expect(standing(d, '2026-12-21', true)).toBe('recheck');
-    expect(standing({ ...d, ruleset: 'verification/1' as never }, '2026-12-21')).toBe('recheck');
+    for (const ruleset of ['verification/1', 'verification/2'])
+      expect(standing({ ...d, ruleset: ruleset as never }, '2026-12-21')).toBe('recheck');
   });
 });
 
@@ -539,9 +630,20 @@ describe('addresses and text lose the same things', () => {
     'https://x.example/?code[]=SECRET',
     'https://x.example/?access_key=SECRET',
     'https://x.example/?pwd=SECRET&pass=SECRET&tok=SECRET',
+    'https://x.example/?api+key=SECRET',
+    'https://x.example/?api%20key=SECRET&api%252Bkey=SECRET',
+    'https://x.example/?next=https%3A%2F%2Fuser%3ASECRET%40y.example',
+    'https://x.example/?next=https%253A%252F%252Fuser%253ASECRET%2540y.example%252Fa',
+    'https://x.example/?next=https://user:SECRET@y.example/a',
+    'https://x.example/r/https%3A%2F%2Fuser%3ASECRET%40y.example%2Fa',
+    'https://x.example/r/https://user:SECRET@y.example/a',
   ])('%s', (url) => {
-    expect(cleanUrl(url)).not.toContain('SECRET');
-    expect(redact(`See ${url} now`).text).not.toContain('SECRET');
+    const clean = cleanUrl(url)!;
+    expect(clean).not.toContain('SECRET');
+    expect(cleanUrl(clean)).toBe(clean);
+    const r = redact(`See ${url} now`);
+    expect(r.text).not.toContain('SECRET');
+    expect(redact(r.text)).toEqual({ text: r.text, removed: 0 });
   });
   it.each([
     'Authorization: Basic SECRET',
@@ -551,6 +653,12 @@ describe('addresses and text lose the same things', () => {
     'Password: my SECRET phrase',
     '{"password": "my SECRET phrase"}',
     'DB_PASSWORD=SECRET',
+    'password="my SECRET phrase"',
+    "password = 'my SECRET phrase' and more",
+    'password="my \\" SECRET phrase"',
+    'password=“it’s my SECRET phrase”',
+    'client_secret="my SECRET phrase"',
+    'api key: `my SECRET phrase`',
   ])('%s', (text) => {
     const r = redact(text);
     expect([r.text.includes('SECRET'), r.removed]).toEqual([false, 1]);
@@ -560,6 +668,7 @@ describe('addresses and text lose the same things', () => {
     'Work authorization: basic checks apply. Ohio only.',
     'Experience with token economics: required.',
     'https://x.example/?author=ann&authority=city&sessions=2',
+    'https://x.example/?to=https%3A%2F%2Fmedium.example%2F%40ann&x=a%40b',
   ])('keeps %s', (text) => {
     expect(redact(text)).toEqual({ text, removed: 0 });
   });

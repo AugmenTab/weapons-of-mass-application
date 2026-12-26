@@ -3,7 +3,14 @@ import type { Effective, EvaluationResult } from '../evaluation';
 import type { PrincipleItem, SectionItems } from '../owner-profile/contract';
 import { nameKey } from '../owner-profile/rules';
 import type { SourceRole } from '../screening/vocabulary';
-import { boardAddress, namesTenant, otherPosting, onDomain, tenantOf } from './address';
+import {
+  ambiguousPosting,
+  boardAddress,
+  namesTenant,
+  otherPosting,
+  onDomain,
+  tenantOf,
+} from './address';
 import { MAX_AGE, type Check, type Topic } from './contract';
 import {
   DECISION_RULESET,
@@ -45,6 +52,8 @@ export interface VerifyInput {
     lead: Pick<Effective, 'action' | 'review'>;
     /** First day the evaluation could come out differently by itself, such as an expiring waiver. */
     next_change: string | null;
+    /** Digest of the texts, readings, profile versions and rules it was made from. */
+    basis: string;
     sources: {
       source_id: string;
       action: Effective['action'];
@@ -417,22 +426,24 @@ function conduct(
     }
     for (const r of found) {
       const { relation, period, division } = r.check;
-      // Judged for this opening and no other. The newest word on it counts.
+      // Judged for this opening and unit and no other, by the newest word of each source. Only one
+      // strong enough to say something by itself counts, and those have to agree.
+      const words = v
+        .newest(
+          'conduct',
+          (c) =>
+            c.organization_id === org &&
+            c.category === p.category &&
+            c.relation === relation &&
+            c.role_opening_id === opening.id &&
+            (!c.division || sameUnit(c.division, opening.division)),
+        )
+        .filter((q) => solid(q) && q.check.role_contributes !== 'unknown');
       const contributes =
-        v
-          .inEffect(
-            'conduct',
-            (c) =>
-              c.organization_id === org &&
-              c.category === p.category &&
-              c.relation === relation &&
-              c.role_opening_id === opening.id,
-          )
-          .filter(({ r: q }) => v.live(q) && v.intact(q))
-          .at(-1)?.r.check.role_contributes === 'yes';
+        words.length > 0 && words.every((q) => q.check.role_contributes === 'yes');
       const stance = p.rules.find((q) => q.relation === relation)?.stance;
-      const question = (code: string) =>
-        ask(v, out, { ...base, code, check_ids: live.map((q) => q.id) }, policy, live);
+      const question = (code: string, records: Conduct[] = live) =>
+        ask(v, out, { ...base, code, check_ids: records.map((q) => q.id) }, policy, records);
       if (
         relation === 'geography' ||
         (relation === 'incidental_customer' && stance !== 'exclude')
@@ -453,8 +464,12 @@ function conduct(
       else if (!attributable(r) || r.check.confidence === 'low')
         question('needs_independent_evidence');
       else if (INCIDENTAL.includes(relation)) question('incidental_but_excluded');
-      else if (relation !== 'own_activity' && !contributes) question('role_contribution');
-      else settled('excluded_by_rule', 'reject', [r]);
+      else if (relation === 'own_activity') settled('excluded_by_rule', 'reject', [r]);
+      else if (!contributes) question('role_contribution', uniq([...live, ...words]));
+      else {
+        for (const q of words) v.expiries.push(v.until(q));
+        settled('excluded_by_rule', 'reject', uniq([r, ...words]));
+      }
     }
   }
   const order: CheckState[] = ['negative', 'stale', 'unverified'];
@@ -701,6 +716,15 @@ function verifySource(
     (r) => `${r.check.says} ${r.check.url}`,
     officialDoc,
   );
+  // Every address the employer itself lists this opening under has to agree with the route. A copy
+  // without a number cannot clear what a numbered one contradicts.
+  const known = input.sources.flatMap((s) =>
+    s.url &&
+    (s.source_id === source.source_id ||
+      (s.opening_id === opening.id && !intermediaries.has(s.source_id) && official(s.url)))
+      ? [s.url]
+      : [],
+  );
   const [says, url] = route.value?.split(' ') ?? [];
   let destination: string | null = null;
   if (!route.value) simple('route', route, '');
@@ -710,7 +734,7 @@ function verifySource(
       subject: tenantOf(url!),
       check_ids: route.ids,
     });
-  } else if (source.url && otherPosting(source.url, url!)) {
+  } else if (ambiguousPosting(url!) || known.some((k) => otherPosting(k, url!))) {
     states.route = 'unverified';
     add('route', 'destination_other_posting', 'investigate', { check_ids: route.ids });
   } else {

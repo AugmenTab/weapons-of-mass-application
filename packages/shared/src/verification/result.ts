@@ -2,8 +2,12 @@ import type { EvaluationResult, SkippedCheck } from '../evaluation';
 import type { Topic } from './contract';
 
 export const DECISION_SCHEMA = 'woma.decision/1';
-/** 2: one lead-wide eligibility, scoped corrections and exact tenants. 1 was never released. */
-export const DECISION_RULESET = 'verification/2';
+/**
+ * 2: one lead-wide eligibility, scoped corrections and exact tenants. 3: a route agrees with every
+ * official copy, contribution keeps its unit, and the evaluation's basis is part of the input.
+ * Earlier decisions are shown as they were made. They are not computed again.
+ */
+export const DECISION_RULESET = 'verification/3';
 
 /**
  * `verified`: eligible, and every check stands for now. `hold`: the same, but the way to apply is

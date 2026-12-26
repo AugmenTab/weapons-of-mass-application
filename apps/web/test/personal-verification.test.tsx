@@ -64,7 +64,7 @@ const finding = {
 };
 const decision = {
   schema: 'woma.decision/1',
-  ruleset: 'verification/2',
+  ruleset: 'verification/3',
   as_of: '2026-12-21',
   outcome: 'review',
   review: 'owner_choice',

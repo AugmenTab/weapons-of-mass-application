@@ -464,7 +464,7 @@ export async function saveExtraction(
 // ---------------------------------------------------------------------------------------------
 
 /** References only, plus the facts that can change later. Enough to compute the result again. */
-interface PinnedInput {
+export interface PinnedInput {
   lead_id: string;
   context: LeadContext;
   as_of: string;
@@ -590,6 +590,8 @@ export interface EvaluationView {
   result_sha256: string;
   decisions: (DatedDecision & { id: string })[];
   effective: ReturnType<typeof effective>;
+  /** Digest of its texts, readings, unread drafts, approved profile versions and rules. */
+  basis_sha256: string;
 }
 
 /** Everything an evaluation rested on except the day it was made and whether it is a repeat. */
@@ -673,6 +675,12 @@ async function evaluationView(
     result_sha256: row.resultSha256,
     decisions,
     effective: effective(result, decisions, today),
+    basis_sha256: sha256Hex(
+      canonicalJson({
+        basis: basis(row, manifest!),
+        drafts: (row.input as PinnedInput).drafts ?? {},
+      }),
+    ),
   };
 }
 const dayOf = (d: Date) => d.toISOString().slice(0, 10);

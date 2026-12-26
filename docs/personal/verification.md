@@ -6,7 +6,7 @@ Verification answers three questions about a lead you evaluated ([evaluation.md]
 
 The **Verification** part of a lead appears after its first evaluation.
 
-1. **Say what it is about.** Add the organization with its own domain, add the opening, and link each listing to it. Suggested matches are only suggestions, and every link and unlink stays in the history.
+1. **Say what it is about.** Add the organization with its own domain, add the opening, and link each listing to it. Suggested matches are only suggestions. They come from the text that was last evaluated, so evaluate a lead again after saving a newer one. Every link and unlink stays in the history.
 2. **Add supporting pages**, such as the employer's careers page. They are kept apart from listings and never judged as one.
 3. **Record checks.** Each needs exact words found once in a saved text, a confidence and a date to check again.
 4. **Verify.** The lead is evaluated again first, so changed terms count.
@@ -31,7 +31,7 @@ A reason against the job on one listing, an open question about the job, or your
 - What the employer says about remote work counts for the opening, whoever lists it. A direct listing needs no second confirmation, but a contradiction reopens it.
 - A job board counts once the employer's own site links to exactly that board. A similar name on the same service is a different board, and an address that names two boards counts for neither.
 - An agency or another site may take applications only if the employer's own site says so. Until then the original stays usable and the agency does not.
-- An application address must belong to the employer or a board it uses.
+- An application address must belong to the employer or a board it uses. It must also agree with the posting number of every listing of the opening on those pages. An address with two numbers counts for none.
 - For paid work, who pays needs evidence apart from the listing and any broker, and each material term needs the client's own words or an explicit *does not apply*. A broker's account of them settles nothing.
 
 ## How long evidence counts
@@ -47,7 +47,7 @@ Your principles stay in your private profile. Evidence is filed under a neutral 
 - Only documented acts of the organization count. There is no way to record anything about who works there, and where they live never counts.
 - An incidental connection does not exclude.
 - Findings keep their scope. Something about one division neither excludes nor clears another, and a listing that does not mention a matter clears nobody.
-- Whether a role would contribute is recorded for one opening.
+- Whether a role would contribute is recorded for one opening, and for one division if you name it. Sources that disagree, or a weak one alone, leave it a question for you.
 - Past, unclear or indirect matters are questions for you, not findings.
 - Something about a parent, a former parent or an earlier name is shown and never carried over.
 - *Not looked into* is not a pass. Neither is a weak impression that there was nothing, nor a profile without approved principles.
@@ -65,3 +65,5 @@ Everything is in the database and in your encrypted backup. Records are only add
 ## For later phases
 
 Use `currentDecision` from `packages/db/src/verification`, not the stored `outcome`. `duplicate` is separate and must stop a repeat whatever the outcome.
+
+A decision made by earlier rules is shown as it was made and always asks to be made again. `reproduce` answers it with `matches: null` and `unsupported_ruleset`; it is never computed by newer rules.

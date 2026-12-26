@@ -109,6 +109,7 @@ export function world(checks: RecordedCheck[], over: Partial<VerifyInput> = {}):
       strategy: 'primary',
       lead: { action: 'continue', review: null },
       next_change: null,
+      basis: 'b'.repeat(64),
       sources: sources.map((s) => ({ source_id: s.source_id, action: 'continue', review: null })),
     },
     sources,

@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Line } from '../../shared/test/evaluation/post';
 import { fact } from '../../shared/test/evaluation/post';
-import { leads, verification } from '../src';
+import { cleanUrl, redact } from '@wma/shared/verification';
+import { leads, ownerProfile, verification } from '../src';
 import { LEASE_MS, MAX_REQUESTS, MAX_TRIES } from '../src/verification';
 import { setupEnv, type TestEnv } from './helpers';
 import { key, LINES, posting } from './lead-fixture';
@@ -241,6 +242,62 @@ describe('a decision stands only while what it rests on does', () => {
     const v = await verification.leadVerification(o.handle, o.userId, lead.id, deps);
     expect([v.decisions[0]!.standing, v.evidence.damaged]).toEqual(['recheck', [lead.obs]]);
   });
+  it.each<[string, (x: Awaited<ReturnType<typeof ready>>) => Promise<unknown>]>([
+    [
+      'a newly checked listing with other duties',
+      async ({ o, lead }) => {
+        const p = posting([...LINES, 'You will also look after the ink.']);
+        const seen = await leads.observe(
+          o.handle,
+          o.userId,
+          lead.source,
+          { request_key: key(), method: 'manual', text: p.text },
+          deps,
+        );
+        await leads.saveExtraction(o.handle, o.userId, seen.id, {
+          expected_revision: 0,
+          extraction: p.extraction,
+        });
+      },
+    ],
+    [
+      'an edited profile',
+      async ({ o }) => {
+        const s = await ownerProfile.getSection(o.handle, o.userId, 'preferences');
+        const items = s.draft.items.map((i) =>
+          i.id === 'pay' ? { ...i, private_note: 'Another note' } : i,
+        );
+        const { version } = await ownerProfile.saveDraft(
+          o.handle,
+          o.userId,
+          'preferences',
+          { expected_version: s.draft.version, items },
+          deps,
+        );
+        await ownerProfile.approve(
+          o.handle,
+          o.userId,
+          'preferences',
+          {
+            expected_version: version,
+            expected_revision_id: s.approved!.id,
+            item_ids: ['pay'],
+          },
+          deps,
+        );
+      },
+    ],
+  ])('%s that leaves the verdict as it was still asks for a new decision', async (_n, change) => {
+    const x = await ready();
+    const d = await verify(x.o, x.lead.id);
+    await change(x);
+    expect((await now(x.o, x.lead.id))!.standing).toBe('recheck');
+    const next = await verify(x.o, x.lead.id);
+    expect([next.standing, next.number]).toEqual(['verified', 2]);
+    expect(next.evaluation_id).not.toBe(d.evaluation_id);
+    expect((await now(x.o, x.lead.id))!.standing).toBe('verified');
+    expect((await verify(x.o, x.lead.id)).id).toBe(next.id);
+  });
   it('unrelated work changes nothing', async () => {
     const { o, lead } = await ready();
     await verify(o, lead.id);
@@ -359,6 +416,47 @@ describe('what is stored', () => {
     expect([r.removed, r.locator]).toEqual([4, 'https://example.org/a?id=1']);
     expect(r.sha256).toBe(createHash('sha256').update(r.body).digest('hex'));
   });
+  it('nor a quoted one, one behind a form-encoded name, or a sign-in inside another address', async () => {
+    const { o, lead, w } = await ready();
+    const nested = 'https%3A%2F%2Fuser%3ASAMPLE%40example.org';
+    const s = await leads.addSource(o.handle, o.userId, lead.id, {
+      role: 'unknown',
+      purpose: 'evidence',
+      url: `https://example.org/a?id=1&api+key=SAMPLE&next=${nested}`,
+    });
+    const seen = await leads.observe(
+      o.handle,
+      o.userId,
+      s.id,
+      {
+        request_key: key(),
+        method: 'manual',
+        text: `We make paper.\npassword="SAMPLE phrase"\nhttps://example.org/?api+key=SAMPLE&next=${nested}`,
+      },
+      deps,
+    );
+    // Quoted from what was kept.
+    await verification.recordCheck(o.handle, o.userId, {
+      ...base(seen.id, 'password="[removed]"'),
+      topic: 'vacancy',
+      opening_id: w.opening,
+      says: 'open',
+    });
+    const { rows } = await env.owner.query(
+      `select o.body, o.sha256, o.removed, s.locator, c.body as "check"
+       from lead_observations o join lead_sources s on s.id = o.source_id
+       join verification_checks c on c.body->'evidence'->0->>'observation_id' = o.id::text where o.id = $1`,
+      [seen.id],
+    );
+    const r = rows[0];
+    expect(JSON.stringify(r)).not.toMatch(/SAMPLE|phrase/);
+    expect(r.locator).toBe('https://example.org/a?id=1');
+    expect(r.sha256).toBe(createHash('sha256').update(r.body).digest('hex'));
+    expect([redact(r.body), cleanUrl(r.locator)]).toEqual([
+      { text: r.body, removed: 0 },
+      r.locator,
+    ]);
+  });
 });
 
 describe('damaged text', () => {
@@ -449,6 +547,56 @@ describe('suggestions', () => {
       await judge((await make(lines, over)).lead);
     }
     expect(await seen()).toEqual([good.source]);
+
+    // From here on it is one source, and only what was judged of it counts.
+    const save = async (lines: Line[], over = {}) => {
+      const p = posting(lines);
+      const { id } = await leads.observe(
+        o.handle,
+        o.userId,
+        good.source,
+        { request_key: key(), method: 'manual', text: p.text },
+        deps,
+      );
+      const read = (expected_revision: number, more = {}) =>
+        leads.saveExtraction(o.handle, o.userId, id, {
+          expected_revision,
+          extraction: { ...p.extraction, ...over, ...more },
+        });
+      await read(0);
+      return { id, read };
+    };
+    const other: Line[] = [
+      LINES[0]!,
+      ['Company: Cedar Example', fact.employer('Cedar Example')],
+      ...LINES.slice(2),
+      'Requisition ID: R-99',
+    ];
+    await save(other);
+    expect(await seen()).toEqual([]);
+    await judge(good.lead);
+    expect(await seen()).toEqual([]);
+    const back = await save([...LINES, 'We make ink.']);
+    expect(await seen()).toEqual([]);
+    await judge(good.lead);
+    expect(await seen()).toEqual([good.source]);
+    // Another reading of the same text has to be judged too.
+    await back.read(1, { completeness: 'partial' });
+    expect(await seen()).toEqual([]);
+    await judge(good.lead);
+    expect(await seen()).toEqual([good.source]);
+    // An older listing does not come back behind a summary or a damaged text.
+    await save(LINES, { form: 'summary', completeness: 'partial' });
+    expect(await seen()).toEqual([]);
+    await judge(good.lead);
+    expect(await seen()).toEqual([]);
+    const last = await save([...LINES, 'We make glue.']);
+    await judge(good.lead);
+    expect(await seen()).toEqual([good.source]);
+    await env.owner.query(`update lead_observations set body = body || ' ' where id = $1`, [
+      last.id,
+    ]);
+    expect(await seen()).toEqual([]);
   });
 });
 
@@ -474,6 +622,42 @@ describe('reading once, whoever asks', () => {
     ) => verification.acquire(o.handle, o.userId, s.id, k, { ...deps, reader: { read }, sleep });
     return { o, s, go };
   };
+  it.each([
+    ['/jobs/42', '/jobs/43'],
+    ['/jobs/42', '/careers'],
+    ['/jobs?gh_jid=42', '/jobs?gh_jid=43'],
+  ])('%s of the employer’s site answered by %s is not kept', async (asked, answered) => {
+    const o = await owner();
+    const lead = await addLead(o, deps);
+    const s = await leads.addSource(o.handle, o.userId, lead.id, {
+      role: 'unknown',
+      purpose: 'evidence',
+      url: `https://juniper.example${asked}`,
+    });
+    const read = (path: string) =>
+      verification.acquire(o.handle, o.userId, s.id, key(), {
+        ...deps,
+        reader: {
+          read: async () => ({
+            ...page,
+            url: `https://www.juniper.example${path}`,
+            fetched_at: clock.toISOString(),
+          }),
+        },
+        sleep: async () => undefined,
+      });
+    expect(await read(answered)).toMatchObject({ status: 'failed', outcome: 'address_mismatch' });
+    const bodies = async () =>
+      (
+        await env.owner.query(
+          'select body, outcome from lead_observations where source_id = $1 order by sequence',
+          [s.id],
+        )
+      ).rows;
+    expect(await bodies()).toEqual([{ body: null, outcome: 'error' }]);
+    expect(await read(asked)).toMatchObject({ status: 'succeeded' });
+    expect((await bodies())[1]).toEqual({ body: 'Fresh.', outcome: null });
+  });
   it('two callers at once make one read', async () => {
     const { o, go } = await setup();
     let reads = 0;
