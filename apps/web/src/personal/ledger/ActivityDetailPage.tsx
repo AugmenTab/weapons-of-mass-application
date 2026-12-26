@@ -303,7 +303,7 @@ export function ActivityDetailPage() {
                   </strong>{' '}
                   <span className="muted small">
                     {new Date(r.recorded_at).toLocaleString('en-US', { timeZone: zone })} ·{' '}
-                    {r.actor === 'import' ? 'import' : 'you'}
+                    {r.actor === 'import' ? 'import' : r.actor === 'agent' ? 'WoMA' : 'you'}
                     {r.status === 'draft' ? ' · draft' : ''}
                   </span>
                 </div>

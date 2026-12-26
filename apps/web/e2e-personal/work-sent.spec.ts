@@ -1,0 +1,159 @@
+import { spawnSync } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { expect, test } from '@playwright/test';
+import { evidence, guardEgress, signIn } from './support';
+
+// Continues with the opening that work-found.spec.ts left verified by rules. The board is an
+// endpoint on this machine (apps/worker/test/personal/endpoint.ts).
+const HOME = process.env.WMA_E2E_HOME!;
+const WORKER = resolve(import.meta.dirname, '../../worker');
+const run = (...args: string[]) => {
+  const r = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', 'test/personal/apply-cycle.ts', dirname(HOME), ...args],
+    { cwd: WORKER, encoding: 'utf8', env: { ...process.env, WMA_MODE: 'apply', WMA_HOME: HOME } },
+  );
+  expect(r.status, r.stderr).toBe(0);
+  return JSON.parse(r.stdout) as {
+    said: string[];
+    got: { to: string; fields: Record<string, string> }[];
+  };
+};
+
+test('07-A: one application, from the approved packet to its receipt in the history', async ({
+  page,
+}) => {
+  const done = guardEgress(page);
+  await signIn(page);
+  const origin = new URL(page.url()).origin;
+  const call = async <T>(method: string, path: string, data?: unknown): Promise<T> => {
+    const r = await page.request.fetch(`/api${path}`, { method, data, headers: { origin } });
+    expect(r.ok(), `${method} ${path}: ${r.status()} ${await r.text()}`).toBe(true);
+    return (await r.json()) as T;
+  };
+  type Section = {
+    draft: { version: number; items: { id: string }[] };
+    approved: { id: string } | null;
+  };
+  const { id: source_id } = await call<{ id: string }>('POST', '/owner-profile/sources', {
+    kind: 'statement',
+    label: 'Synthetic contact details',
+  });
+  const add = async (section: string, items: ({ id: string } & Record<string, unknown>)[]) => {
+    const S = `/owner-profile/sections/${section}`;
+    const s = await call<Section>('GET', S);
+    const more = items.map((i) => ({
+      state: 'stated',
+      confidence: 'documented',
+      sources: [{ source_id }],
+      ...i,
+    }));
+    const { version } = await call<{ version: number }>('PUT', `${S}/draft`, {
+      expected_version: s.draft.version,
+      items: [...s.draft.items, ...more],
+    });
+    await call('POST', `${S}/approve`, {
+      expected_version: version,
+      expected_revision_id: s.approved?.id ?? null,
+      item_ids: items.map((i) => i.id),
+      remove_ids: [],
+    });
+  };
+  await add('facts', [
+    { id: 'name-07', kind: 'identity', field: 'name', value: 'Robin Placeholder' },
+    { id: 'mail-07', kind: 'identity', field: 'email', value: 'robin@example.test' },
+  ]);
+  const q = new URLSearchParams({
+    idempotency_key: 'resume-07-a-1',
+    domain: 'employment',
+    label: 'resume',
+    name: 'resume.pdf',
+  });
+  const up = await page.request.fetch(`/api/ledger/evidence?${q}`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/pdf' },
+    data: Buffer.from('%PDF-1.4\n% made up resume\n%%EOF\n'),
+  });
+  expect(up.status()).toBe(201);
+  const { leads } = await call<{ leads: { id: string; label: string }[] }>('GET', '/leads');
+  const lead = leads.find((l) => l.label === 'Tools Engineer (hazel)')!.id;
+
+  // The walk before this one left the owner's own text there, which no rule replaces. Since then the
+  // board has published the opening with one more line, and that is the newest text.
+  // A changed profile has the opening judged again by the same rules.
+  const judge = () => {
+    const r = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        'test/personal/cycle.ts',
+        dirname(HOME),
+        'opening',
+        'glass_trade',
+        'updated',
+      ],
+      {
+        cwd: WORKER,
+        encoding: 'utf8',
+        env: { ...process.env, WMA_MODE: 'discover', WMA_HOME: HOME },
+      },
+    );
+    expect(r.status, r.stderr).toBe(0);
+  };
+  judge();
+  expect(run('prepare', lead).said[0]).toContain('Nothing was sent');
+  await page.goto('/applications');
+  const card = page.getByRole('region', { name: 'Prepared' }).getByRole('article');
+  await expect(card.getByRole('group', { name: 'Open points' })).toContainText(
+    'You have no approved answer to this question: “Are you open to relocation?',
+  );
+  await expect(card.getByRole('button', { name: /Approve/ })).toHaveCount(0);
+  await page.screenshot({ path: evidence('07-1-open-point.png'), fullPage: true });
+
+  await add('answers', [
+    {
+      id: 'move-07',
+      kind: 'answer',
+      topic: 'other',
+      question: 'Are you open to relocation?',
+      answer: 'No',
+    },
+  ]);
+  judge();
+  expect(run('prepare', lead)).toMatchObject({ got: [] });
+  await page.reload();
+  await expect(card).toContainText('Version 2');
+  await expect(card.getByRole('row', { name: /relocation/ })).toContainText('No');
+  await page.screenshot({ path: evidence('07-2-packet.png'), fullPage: true });
+  expect(run('send')).toEqual({ said: ['nothing is approved'], got: [] });
+  await card.getByRole('button', { name: 'Approve sending this version once' }).click();
+  await expect(card).toContainText('You approved this version once');
+
+  const sent = run('send');
+  expect(sent.said).toEqual(['acknowledged']);
+  expect(sent.got).toEqual([
+    {
+      to: expect.stringMatching(/^jobs\.lever\.co\/hazel\/.*\/apply$/) as unknown as string,
+      fields: {
+        resume: 'resume.pdf, 32',
+        name: 'Robin Placeholder',
+        email: 'robin@example.test',
+        'urls[LinkedIn]': '',
+        'eeo[gender]': 'Decline to self-identify',
+        move: 'No',
+      },
+    },
+  ]);
+  expect(run('send')).toEqual({ said: ['nothing is approved'], got: [] });
+
+  await page.reload();
+  const attempt = page.getByRole('region', { name: 'Attempts' }).getByRole('article');
+  await expect(attempt).toContainText('receipt number LV-20417');
+  await attempt.getByText('What happened').click();
+  await page.screenshot({ path: evidence('07-3-received.png'), fullPage: true });
+  await attempt.getByRole('link', { name: 'Entry in history' }).click();
+  await expect(page.getByText('application-receipt.txt')).toBeVisible();
+  await page.screenshot({ path: evidence('07-4-history.png'), fullPage: true });
+  done();
+});

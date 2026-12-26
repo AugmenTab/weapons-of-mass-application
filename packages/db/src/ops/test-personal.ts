@@ -17,6 +17,7 @@ import { down, status, up } from './cli';
 import { compose, stopApi, WEB_DIR } from './instance';
 import { ownerUrl, personalPaths, readPersonalConfig } from './paths';
 import {
+  applicationSuite,
   discoverySuite,
   evaluationSuite,
   ledgerSuite,
@@ -56,6 +57,7 @@ export const PERSONAL_SUITES: PersonalSuite[] = [
   evaluationSuite,
   verificationSuite,
   discoverySuite,
+  applicationSuite,
 ];
 
 async function apiSignIn(url: string, secretFile: string): Promise<string | null> {
@@ -120,8 +122,8 @@ async function main(): Promise<number> {
 
     // Browser coverage: every spec in apps/web/e2e-personal, each with an egress monitor.
     check(
-      '00-A/B/D 01-A/B/D 02-A/C/E/H 03-A 06-A',
-      'browser: shell, ledger entry and import, reports and exports, profile, leads, verification, discovery, no egress',
+      '00-A/B/D 01-A/B/D 02-A/C/E/H 03-A 06-A 07-A',
+      'browser: shell, ledger entry and import, reports and exports, profile, leads, verification, discovery, applications, no egress',
       playwright(homeA, a.url, a.secretFile, evidence),
     );
 

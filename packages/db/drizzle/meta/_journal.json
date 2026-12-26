@@ -232,6 +232,13 @@
       "when": 1798352583530,
       "tag": "0032_by_rule",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798390243294,
+      "tag": "0033_applications",
+      "breakpoints": true
     }
   ]
 }

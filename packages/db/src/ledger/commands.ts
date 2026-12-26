@@ -23,11 +23,13 @@ import {
   type RecordActivityRequest,
   type RecordResult,
   resolveOccurred,
+  sameJobKey,
   type SubjectKind,
   VoidActivityInput,
 } from '@wma/shared';
 import type { TenantHandle, Tx } from '../client';
 import {
+  applicationAttempts,
   ledgerActivities,
   ledgerEvents,
   ledgerOpportunities,
@@ -260,7 +262,7 @@ export async function recordActivity(
   request: RecordActivityRequest,
   deps: LedgerDeps = defaultLedgerDeps,
   extra: {
-    actor?: 'user' | 'import';
+    actor?: 'user' | 'import' | 'agent';
     sourceNamespace?: string;
     sourceKey?: string | null;
     sourceHash?: string | null;
@@ -287,7 +289,7 @@ export async function recordInTx(
   input: RecordActivityInput,
   deps: LedgerDeps,
   extra: {
-    actor?: 'user' | 'import';
+    actor?: 'user' | 'import' | 'agent';
     sourceNamespace?: string;
     sourceKey?: string | null;
     sourceHash?: string | null;
@@ -326,6 +328,8 @@ export async function recordInTx(
   issues.push(...checked.issues);
   if (issues.length) throw new LedgerValidationError(issues);
 
+  if (extra.actor !== 'agent' && domain === 'employment')
+    await refuseOpenAttempt(tx, tenantId, userId, input);
   const place = await resolvePlace(tx, tenantId, userId, input, type, variant, issues);
   if (issues.length) throw new LedgerValidationError(issues);
 
@@ -388,6 +392,47 @@ export async function recordInTx(
     warnings,
     replayed: false,
   };
+}
+
+/**
+ * An application this machine is sending, or may have sent, is not entered a second time by hand.
+ * Both take the ledger lock, so whichever comes second sees the other.
+ */
+async function refuseOpenAttempt(
+  tx: Tx,
+  tenantId: string,
+  userId: string,
+  input: RecordActivityInput,
+): Promise<void> {
+  if (input.kind !== 'application' && input.kind !== 'attempt') return;
+  const n = input.new_opportunity;
+  const url = n?.url ?? input.facts.posting_url;
+  if (!url && !(n?.ats && n.ats_job_id)) return;
+  const key = dedupeKey({ ats: n?.ats ?? null, atsJobId: n?.ats_job_id ?? null, url: url ?? '' });
+  const attempts = await tx
+    .select({
+      id: applicationAttempts.id,
+      state: applicationAttempts.state,
+      key: applicationAttempts.postingKey,
+    })
+    .from(applicationAttempts)
+    .where(
+      and(
+        eq(applicationAttempts.tenantId, tenantId),
+        eq(applicationAttempts.userId, userId),
+        inArray(applicationAttempts.state, ['reserved', 'sending', 'unknown']),
+      ),
+    );
+  // An entry may know the number of a posting and not its board.
+  const open = attempts.find((a) => sameJobKey(a.key, key));
+  if (!open) return;
+  throw new LedgerConflictError(
+    'attempt_open',
+    open.state === 'unknown'
+      ? 'WoMA may already have sent this application. Settle that attempt instead of adding another.'
+      : 'WoMA is sending this application right now.',
+    { attempt_id: open.id },
+  );
 }
 
 async function resolvePlace(

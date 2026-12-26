@@ -2373,3 +2373,138 @@ export const verificationDecisions = pgTable(
     }),
   ],
 );
+
+const ownedBy = () => ({
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull(),
+});
+
+/** What one application would contain, exactly. Never changed: another version is another row. */
+export const applicationPackets = pgTable(
+  'application_packets',
+  {
+    ...ownedBy(),
+    leadId: uuid('lead_id').notNull(),
+    openingId: uuid('opening_id').notNull(),
+    decisionId: uuid('decision_id').notNull(),
+    manifestId: uuid('manifest_id').notNull(),
+    revision: integer('revision').notNull(),
+    /** Destination, form as it was read, entries with their authority, resume and blocks. */
+    body: jsonb('body').notNull(),
+    sha256: text('sha256').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('application_packets_tenant_id_key').on(t.tenantId, t.id),
+    unique('application_packets_revision_key').on(t.tenantId, t.openingId, t.revision),
+    foreignKey({ columns: [t.tenantId, t.leadId], foreignColumns: [leads.tenantId, leads.id] }),
+    foreignKey({
+      columns: [t.tenantId, t.openingId],
+      foreignColumns: [openings.tenantId, openings.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.decisionId],
+      foreignColumns: [verificationDecisions.tenantId, verificationDecisions.id],
+    }),
+  ],
+);
+
+/** The owner's word that one packet may be sent once. It ends by itself, and can be taken back. */
+export const applicationAuthorizations = pgTable(
+  'application_authorizations',
+  {
+    ...ownedBy(),
+    packetId: uuid('packet_id').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('application_authorizations_tenant_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      columns: [t.tenantId, t.packetId],
+      foreignColumns: [applicationPackets.tenantId, applicationPackets.id],
+    }),
+  ],
+);
+
+/**
+ * One try at sending one packet. `reserved`: nothing about the owner has left. `sending`: it may
+ * have. Then `acknowledged`, `refused` or `unknown`; or `not_sent`, only where that is certain.
+ * Everything but `not_sent` keeps its posting taken for good.
+ */
+export const applicationAttempts = pgTable(
+  'application_attempts',
+  {
+    ...ownedBy(),
+    packetId: uuid('packet_id').notNull(),
+    authorizationId: uuid('authorization_id').notNull(),
+    openingId: uuid('opening_id').notNull(),
+    postingKey: text('posting_key').notNull(),
+    state: text('state').notNull(),
+    leaseToken: uuid('lease_token'),
+    leaseUntil: timestamp('lease_until', { withTimezone: true }),
+    reservedAt: timestamp('reserved_at', { withTimezone: true }).notNull(),
+    /** Written before anything about the owner is typed. */
+    sendingAt: timestamp('sending_at', { withTimezone: true }),
+    settledAt: timestamp('settled_at', { withTimezone: true }),
+    receipt: jsonb('receipt'),
+    activityId: uuid('activity_id'),
+  },
+  (t) => [
+    userRef(t),
+    unique('application_attempts_tenant_id_key').on(t.tenantId, t.id),
+    uniqueIndex('application_attempts_one_per_posting')
+      .on(t.tenantId, t.userId, t.postingKey)
+      .where(sql`${t.state} <> 'not_sent'`),
+    uniqueIndex('application_attempts_one_per_opening')
+      .on(t.tenantId, t.userId, t.openingId)
+      .where(sql`${t.state} <> 'not_sent'`),
+    check(
+      'application_attempts_state_check',
+      sql`${t.state} in ('reserved', 'sending', 'acknowledged', 'refused', 'unknown', 'not_sent')`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.packetId],
+      foreignColumns: [applicationPackets.tenantId, applicationPackets.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.authorizationId],
+      foreignColumns: [applicationAuthorizations.tenantId, applicationAuthorizations.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.openingId],
+      foreignColumns: [openings.tenantId, openings.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.activityId],
+      foreignColumns: [ledgerActivities.tenantId, ledgerActivities.id],
+    }),
+  ],
+);
+
+/** Every state an attempt went through, in order. Only ever added to. */
+export const applicationEvents = pgTable(
+  'application_events',
+  {
+    ...ownedBy(),
+    attemptId: uuid('attempt_id').notNull(),
+    sequence: integer('sequence').notNull(),
+    state: text('state').notNull(),
+    detail: text('detail'),
+    at: timestamp('at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    userRef(t),
+    unique('application_events_sequence_key').on(t.tenantId, t.attemptId, t.sequence),
+    foreignKey({
+      columns: [t.tenantId, t.attemptId],
+      foreignColumns: [applicationAttempts.tenantId, applicationAttempts.id],
+    }),
+  ],
+);

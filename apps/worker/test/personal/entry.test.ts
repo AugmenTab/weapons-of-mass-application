@@ -79,3 +79,22 @@ describe('the command', () => {
     ).toEqual([]);
   });
 });
+
+describe('the command that applies', () => {
+  const MAIN = 'src/personal/apply-main.ts';
+  it.concurrent.each([
+    ['no mode', {}, 1, 'WMA_MODE is not set'],
+    ['the mode that only reads', { WMA_MODE: 'discover' }, 1, 'needs WMA_MODE=apply'],
+    ['legacy', { WMA_MODE: 'legacy' }, 1, ''],
+    ['no instance yet', { WMA_MODE: 'apply' }, 1, 'no personal instance yet'],
+    ['the stop flag', { WMA_MODE: 'apply', WMA_STOP: '1' }, 0, 'nothing was opened or sent'],
+  ])('with %s reaches nobody', async (_n, env, status, said) => {
+    const r = await entry(['send'], { WMA_HOME: home, ...NO_KEYS, ...env } as never, MAIN);
+    expect([r.status, r.report]).toEqual([status, QUIET]);
+    expect(r.out).toContain(said);
+  });
+  it('starts neither the old worker nor the API', async () => {
+    const r = await entry([], { WMA_HOME: home, WMA_MODE: 'apply', ...NO_KEYS }, 'src/main.ts');
+    expect([r.status, r.report]).toEqual([1, QUIET]);
+  });
+});

@@ -1,0 +1,267 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
+import { request } from '../../api';
+import { explain, Problem } from '../leads/shared';
+
+interface Entry {
+  field_id: string;
+  question: string;
+  value: string | string[] | null;
+  authority: { by: 'fact' | 'answer' | 'refusal_policy' | 'approved_resume' };
+}
+export interface Packet {
+  id: string;
+  lead_id: string;
+  revision: number;
+  sha256: string;
+  body: {
+    employer: string;
+    title: string;
+    destination: string;
+    form: { action: string };
+    resume: { display_name: string; sha256: string; evidence_id: string };
+    entries: Entry[];
+    blank: string[];
+    blocks: { code: string; question: string | null }[];
+  };
+  authorization: { id: string; expires_at: string } | null;
+}
+export interface Attempt {
+  id: string;
+  lead_id: string;
+  employer: string;
+  title: string;
+  state: string;
+  receipt: { receipt_id: string | null; at: string } | null;
+  activity_id: string | null;
+  events: { state: string; detail: string | null; at: string }[];
+}
+const A = '/api/sending';
+const post = (path: string, json: object) => request<unknown>('POST', `${A}${path}`, { json });
+
+const FROM: Record<Entry['authority']['by'], string> = {
+  fact: 'your approved facts',
+  answer: 'your approved answer to this question',
+  refusal_policy: 'declined, as always',
+  approved_resume: 'the file you see here',
+};
+const BLOCK: Record<string, string> = {
+  consent: 'It asks you to agree or certify. Only you can do that',
+  no_approved_answer: 'You have no approved answer to this question',
+  answer_not_offered: 'Your approved answer is not one of the choices',
+  answer_too_long: 'Your approved answer is longer than the form allows',
+  answers_disagree: 'You approved two different answers to this question',
+  self_identification: 'It requires personal details that are never given',
+  upload_not_approved: 'It requires another file',
+  control_not_read: 'This part of the form could not be read',
+  no_resume_field: 'The form has no place for a resume',
+};
+const STATE: Record<string, string> = {
+  reserved: 'Reserved, nothing sent',
+  sending: 'Being sent',
+  acknowledged: 'Received',
+  refused: 'Not accepted',
+  unknown: 'Unclear whether it arrived. It is not sent again',
+  not_sent: 'Not sent',
+};
+const when = (iso: string) => new Date(iso).toLocaleString();
+
+export function ApplicationsPage() {
+  const [data, setData] = useState<{ packets: Packet[]; attempts: Attempt[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(
+    () =>
+      request<{ packets: Packet[]; attempts: Attempt[] }>('GET', A).then(setData, (e) =>
+        setError(explain(e)),
+      ),
+    [],
+  );
+  useEffect(() => void load(), [load]);
+  const act = async (path: string, body: object = {}) => {
+    setError(null);
+    try {
+      await post(path, body);
+    } catch (e) {
+      setError(explain(e));
+    }
+    await load();
+  };
+  return (
+    <div className="stack">
+      <h1>Applications</h1>
+      <Problem text={error} />
+      <section className="stack" aria-label="Prepared">
+        <h2>Prepared</h2>
+        {data?.packets.length === 0 && (
+          <p className="muted">
+            Nothing is prepared. <code>pnpm personal:apply prepare &lt;lead&gt;</code> opens the
+            form of a verified lead and fills in nothing.
+          </p>
+        )}
+        {data?.packets.map((p) => (
+          <PacketCard key={p.id} p={p} act={act} />
+        ))}
+      </section>
+      <section className="stack" aria-label="Attempts">
+        <h2>Attempts</h2>
+        {data?.attempts.length === 0 && <p className="muted">None yet.</p>}
+        {data?.attempts.map((a) => (
+          <AttemptCard key={a.id} a={a} act={act} />
+        ))}
+      </section>
+    </div>
+  );
+}
+type Act = (path: string, body?: object) => Promise<void>;
+
+function PacketCard({ p, act }: { p: Packet; act: Act }) {
+  const b = p.body;
+  return (
+    <article className="card stack" aria-label={`${b.title}, ${b.employer}`}>
+      <h3>
+        <Link to={`/leads/${p.lead_id}`}>{b.title}</Link>, {b.employer}
+      </h3>
+      <p>
+        Version {p.revision}. It would go to <code>{b.form.action}</code>
+      </p>
+      {b.blocks.length > 0 && (
+        <div role="group" aria-label="Open points">
+          <h4>Open points. It cannot be sent like this</h4>
+          <ul>
+            {b.blocks.map((x, i) => (
+              <li key={i}>
+                {BLOCK[x.code] ?? x.code}
+                {x.question && <>: “{x.question}”</>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <table className="plain ledger-table">
+        <thead>
+          <tr>
+            <th>Question on the form</th>
+            <th>What would be sent</th>
+            <th>From</th>
+          </tr>
+        </thead>
+        <tbody>
+          {b.entries.map((e) => (
+            <tr key={e.field_id}>
+              <td>{e.question}</td>
+              <td>
+                {e.value === null ? (
+                  <a href={`/api/ledger/evidence/${b.resume.evidence_id}/download`}>
+                    {b.resume.display_name}
+                  </a>
+                ) : (
+                  [e.value].flat().join(', ')
+                )}
+              </td>
+              <td>{FROM[e.authority.by]}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {b.blank.length > 0 && <p>Left empty: {b.blank.join('; ')}.</p>}
+      {p.authorization ? (
+        <p>
+          You approved this version once, until {when(p.authorization.expires_at)}.{' '}
+          <code>pnpm personal:apply send</code> sends it.{' '}
+          <button
+            type="button"
+            onClick={() => act(`/authorizations/${p.authorization!.id}/revoke`)}
+          >
+            Take back
+          </button>
+        </p>
+      ) : (
+        b.blocks.length === 0 && (
+          <p>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => act(`/packets/${p.id}/authorize`, { sha256: p.sha256 })}
+            >
+              Approve sending this version once
+            </button>
+          </p>
+        )
+      )}
+    </article>
+  );
+}
+
+function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
+  return (
+    <article className="card stack" aria-label={`${a.title}, ${a.employer}`}>
+      <h3>
+        <Link to={`/leads/${a.lead_id}`}>{a.title}</Link>, {a.employer}
+      </h3>
+      <p>
+        <strong>{STATE[a.state] ?? a.state}.</strong>
+        {a.receipt && (
+          <>
+            {' '}
+            Confirmed {when(a.receipt.at)}, receipt number {a.receipt.receipt_id ?? 'not given'}.
+          </>
+        )}{' '}
+        {a.activity_id && <Link to={`/ledger/activities/${a.activity_id}`}>Entry in history</Link>}
+      </p>
+      <details>
+        <summary>What happened</summary>
+        <ul>
+          {a.events.map((e, i) => (
+            <li key={i}>
+              {when(e.at)}: {STATE[e.state] ?? e.state}
+              {e.detail && ` (${e.detail})`}
+            </li>
+          ))}
+        </ul>
+      </details>
+      {a.state === 'unknown' && <Settle a={a} act={act} />}
+    </article>
+  );
+}
+
+function Settle({ a, act }: { a: Attempt; act: Act }) {
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    const said = (k: string) => String(f.get(k) ?? '').trim();
+    const text = said('text');
+    void act(
+      `/attempts/${a.id}/settle`,
+      f.get('outcome') === 'received'
+        ? {
+            outcome: 'received',
+            at: new Date(said('at')).toISOString(),
+            receipt_id: said('receipt_id') || null,
+            text,
+          }
+        : { outcome: 'refused', text },
+    );
+  };
+  return (
+    <form className="stack" onSubmit={submit} aria-label="What you found out">
+      <h4>Did you hear from them about this application?</h4>
+      <label>
+        They say it{' '}
+        <select name="outcome" defaultValue="received">
+          <option value="received">was received</option>
+          <option value="refused">was not received or not accepted</option>
+        </select>
+      </label>
+      <label>
+        When they said so <input type="datetime-local" name="at" required />
+      </label>
+      <label>
+        Receipt number, if any <input name="receipt_id" maxLength={100} />
+      </label>
+      <label>
+        What they said <textarea name="text" required minLength={3} maxLength={2000} />
+      </label>
+      <button type="submit">Save</button>
+    </form>
+  );
+}
