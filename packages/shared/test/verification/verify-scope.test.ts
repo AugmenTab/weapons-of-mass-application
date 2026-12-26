@@ -1,0 +1,566 @@
+import { describe, expect, it } from 'vitest';
+import type { PrincipleItem } from '../../src/owner-profile';
+import {
+  boardAddress,
+  Check,
+  cleanUrl,
+  otherPosting,
+  redact,
+  samePage,
+  standing,
+  tenantOf,
+} from '../../src/verification';
+import { verifyLead, type VerifyInput } from '../../src/verification/engine';
+import {
+  BOARD,
+  board,
+  burden,
+  DOCS,
+  FULL,
+  listing,
+  LISTING,
+  OPEN,
+  ORG,
+  rec,
+  REPOST,
+  repost,
+  route,
+  u,
+  vacancy,
+  world,
+} from './world';
+
+const run = (checks = FULL(), over: Partial<VerifyInput> = {}) => verifyLead(world(checks, over));
+const codes = (d: ReturnType<typeof run>, i = 0) =>
+  d.sources[i]!.findings.filter((f) => f.effect !== 'note').map((f) => f.code);
+const without = (topic: string) => FULL().filter((r) => r.check.topic !== topic);
+
+describe('eligibility belongs to the lead', () => {
+  const pair = (edit: (e: VerifyInput['evaluation']) => void) => {
+    const w = world(FULL(), { sources: [listing({ source_id: REPOST }), listing()] });
+    edit(w.evaluation);
+    return verifyLead(w);
+  };
+  it('an owner skip holds for every copy', () => {
+    const d = pair((e) => (e.lead = { action: 'skipped', review: null }));
+    expect([d.outcome, d.destination, d.sources.map((s) => s.outcome)]).toEqual([
+      'reject',
+      null,
+      ['reject', 'reject'],
+    ]);
+    // Even when it is only noted on the copy the evaluation picked.
+    expect(pair((e) => (e.sources[0]!.action = 'skipped')).outcome).toBe('reject');
+  });
+  it.each(['investigate', 'owner_choice'] as const)(
+    'an open point about the job (%s) survives a better copy',
+    (review) => {
+      const d = pair((e) => {
+        e.lead = { action: 'review', review };
+        e.sources[0]!.action = 'review';
+        e.sources[0]!.review = review;
+      });
+      expect([d.outcome, d.destination]).toEqual(['review', null]);
+      expect(codes(d, 1)).toEqual(['lead_not_settled']);
+    },
+  );
+  it('a rejection of one copy only leaves an independent original usable', () => {
+    const d = pair((e) => (e.sources[0]!.action = 'reject'));
+    expect([d.outcome, d.source_id, d.destination]).toEqual(['verified', LISTING, BOARD]);
+  });
+});
+
+describe('what the employer says about remote work counts for every route', () => {
+  const says = (what: 'confirmed' | 'refuted' | 'unclear', from = 'site') =>
+    rec('remote', from, { opening_id: OPEN, says: what });
+  it.each([
+    ['direct', [listing()]],
+    ['recruiter', [repost()]],
+    ['mixed', [listing(), repost()]],
+  ] as const)('a refutation reopens a %s listing', (_n, sources) => {
+    const d = run([...FULL(), says('refuted')], { sources: [...sources] });
+    expect([d.outcome, d.destination]).toEqual(['review', null]);
+    for (let i = 0; i < sources.length; i++) expect(codes(d, i)).toContain('remote_refuted');
+  });
+  it('a direct listing needs no second confirmation, and a stranger cannot refute it', () => {
+    expect(run().outcome).toBe('verified');
+    expect(run([...FULL(), says('refuted', 'press')]).outcome).toBe('verified');
+    expect(codes(run([...FULL(), says('unclear')]))).toEqual(['remote_unclear']);
+    expect(codes(run([...FULL(), says('refuted'), says('confirmed', 'listing')]))).toEqual([
+      'remote_conflicting',
+    ]);
+  });
+});
+
+describe('identity and boards', () => {
+  it('a listing on the employer’s own domain still cannot vouch for the employer', () => {
+    const own = 'https://juniper.example/jobs/42';
+    const at = (from: string) => {
+      const w = world(
+        [
+          rec('identity', from, { organization_id: ORG, says: 'confirmed' }),
+          vacancy(),
+          route('available', own),
+          burden(),
+        ],
+        { sources: [listing({ url: own })] },
+      );
+      w.evidence = w.evidence.map((d) => (d.source_id === LISTING ? { ...d, url: own } : d));
+      return verifyLead(w);
+    };
+    expect(codes(at('listing'))).toEqual(['identity_unverified']);
+    // Another page of the same site is the same voice.
+    expect(codes(at('site'))).toEqual(['identity_unverified']);
+    expect(at('register').outcome).toBe('verified');
+  });
+  it('nor can a second copy of the listing, or the recruiter who posted it', () => {
+    const w = world(
+      [
+        ...without('identity'),
+        rec('identity', 'repost', { organization_id: ORG, says: 'confirmed' }),
+      ],
+      { sources: [listing(), repost()] },
+    );
+    expect(codes(verifyLead(w))).toEqual(['identity_unverified']);
+    w.evidence = w.evidence.map((d) =>
+      d.source_id === REPOST ? { ...d, purpose: 'evidence' } : d,
+    );
+    expect(codes(verifyLead(w))).toEqual(['identity_unverified']);
+  });
+
+  const id = '00000000-0000-4000-8000-000000000001';
+  it.each([
+    ['https://boards.greenhouse.io/juniper/jobs/42', 'greenhouse:juniper', '42'],
+    ['https://job-boards.greenhouse.io/juniper/jobs/42', 'greenhouse:juniper', '42'],
+    ['https://job-boards.eu.greenhouse.io/juniper/jobs/42', 'greenhouse-eu:juniper', '42'],
+    ['https://boards.greenhouse.io/embed/job_app?for=Juniper&token=42', 'greenhouse:juniper', '42'],
+    ['https://boards.greenhouse.io/embed/job_board?for=juniper', 'greenhouse:juniper', null],
+    ['https://boards.greenhouse.io/juniper/jobs/42?for=juniper', 'greenhouse:juniper', '42'],
+    [`https://jobs.lever.co/juniper/${id}/apply`, 'lever:juniper', id],
+    [`https://jobs.eu.lever.co/juniper/${id}`, 'lever-eu:juniper', id],
+    [`https://jobs.ashbyhq.com/Juniper%20Co/${id}/application`, 'ashby:juniper co', id],
+  ])('reads %s', (url, tenant, posting) => {
+    expect(boardAddress(url)).toEqual({ tenant, posting });
+  });
+  it.each([
+    'https://boards.greenhouse.io/other/jobs/45?for=juniper',
+    `https://jobs.lever.co/other/${id}?for=juniper`,
+    `https://jobs.ashbyhq.com/other/${id}?for=juniper`,
+    'https://boards.greenhouse.io/embed/job_app?for=juniper&for=other&token=1',
+    'https://boards.greenhouse.io/embed/job_app?token=1',
+    'https://boards.greenhouse.io/embed/other?for=juniper',
+    'https://boards.greenhouse.io:8443/juniper/jobs/1',
+    'https://boards.greenhouse.io/juniper%2Fother/jobs/1',
+    'https://evil.greenhouse.io/juniper/jobs/1',
+    'https://jobs.lever.co/',
+  ])('names no tenant for %s', (url) => {
+    expect(tenantOf(url)).toBeNull();
+  });
+  it('an address that names two tenants is never a destination', () => {
+    const d = run([
+      ...without('route'),
+      route('available', 'https://boards.greenhouse.io/other/jobs/45?for=juniper'),
+    ]);
+    expect([d.outcome, d.destination, codes(d)]).toEqual([
+      'review',
+      null,
+      ['destination_unverified'],
+    ]);
+    // Right board, other job.
+    const other = run([
+      ...without('route'),
+      route('available', 'https://boards.greenhouse.io/juniper/jobs/43'),
+    ]);
+    expect([other.destination, codes(other)]).toEqual([null, ['destination_other_posting']]);
+    const embed = 'https://boards.greenhouse.io/embed/job_app?for=juniper&token=42';
+    expect(run([...without('route'), route('available', embed)]).destination).toBe(embed);
+  });
+  it('a redirect is the same page only for the same tenant and posting', () => {
+    expect(samePage(BOARD, 'https://job-boards.greenhouse.io/juniper/jobs/42')).toBe(true);
+    expect(samePage(BOARD, 'https://boards.greenhouse.io/juniper?error=true')).toBe(false);
+    expect(samePage(BOARD, 'https://boards.greenhouse.io/juniper/jobs/43')).toBe(false);
+    // Neither names a tenant, which does not make them the same one.
+    expect(samePage('https://jobs.lever.co/', 'https://boards.greenhouse.io/')).toBe(false);
+    expect(samePage('https://juniper.example/a', 'https://juniper.example/b')).toBe(true);
+  });
+});
+
+describe('conduct keeps its scope', () => {
+  const p = (relation: 'own_activity' | 'material_support' = 'own_activity') =>
+    ({
+      id: 'p1',
+      kind: 'principle',
+      state: 'stated',
+      confidence: 'documented',
+      sources: [],
+      last_reviewed: null,
+      private_note: null,
+      approved_wording: null,
+      disclosure: 'private',
+      label: 'SENTINEL',
+      category: 'glass_trade',
+      rules: [{ relation, stance: 'exclude' }],
+    }) as PrincipleItem;
+  type C = Extract<Check, { topic: 'conduct' }>;
+  const said = (over: Partial<C>, from = 'press') =>
+    rec('conduct', from, {
+      organization_id: ORG,
+      division: null,
+      category: 'glass_trade',
+      relation: 'own_activity',
+      period: 'current',
+      role_contributes: 'yes',
+      role_opening_id: OPEN,
+      ...over,
+    });
+  const judge = (
+    records: ReturnType<typeof said>[],
+    division: string | null = null,
+    over: Partial<VerifyInput> = {},
+  ) =>
+    run([...FULL(), ...records], {
+      principles: [p()],
+      openings: [{ id: OPEN, organization_id: ORG, division }],
+      ...over,
+    });
+  const a = () => said({ division: 'A' });
+  const clean = (division: string | null, from = 'press') =>
+    said({ division, relation: 'none_found' }, from);
+
+  it('a later finding about B erases nothing about A', () => {
+    expect(codes(judge([a(), clean('B')]))).toEqual(['division_unknown']);
+    expect(codes(judge([a(), clean('B')], 'A'))).toEqual(['excluded_by_rule']);
+    expect(judge([a(), clean('B')], 'B').outcome).toBe('verified');
+  });
+  it('a clean unit clears itself only', () => {
+    expect(codes(judge([clean('B')]))).toEqual(['conduct_other_division']);
+    expect(judge([clean(null)], 'A').outcome).toBe('verified');
+    expect(judge([clean('a')], 'A').outcome).toBe('verified');
+  });
+  it('the same source corrects itself on the same unit and connection', () => {
+    expect(judge([a(), clean('A')], 'A').outcome).toBe('verified');
+    expect(codes(judge([a(), said({ division: 'A', relation: 'partnership' })], 'A'))).toContain(
+      'excluded_by_rule',
+    );
+    const weak = clean('A');
+    weak.check.confidence = 'low';
+    expect(codes(judge([a(), weak], 'A'))).toEqual(['excluded_by_rule']);
+    expect(codes(judge([a(), clean('A', 'register')], 'A'))).toEqual(['evidence_disagrees']);
+  });
+  it('a listing that does not mention it clears nobody', () => {
+    expect(codes(judge([clean(null, 'listing')]))).toEqual(['conduct_unverified']);
+  });
+  it('a judgment about another role is none about this one', () => {
+    const support = (role_opening_id: string | null) =>
+      judge([said({ relation: 'material_support', role_opening_id })], null, {
+        principles: [p('material_support')],
+      });
+    expect(support(OPEN).outcome).toBe('reject');
+    expect(codes(support(u(4)))).toEqual(['role_contribution']);
+    expect(codes(support(null))).toEqual(['role_contribution']);
+  });
+  it('an answer about one opening asks again for the next', () => {
+    const past = said({ period: 'historical' });
+    const ask = (opening: string, answers: VerifyInput['answers'] = []) =>
+      run(
+        [
+          ...FULL().map((r) =>
+            'opening_id' in r.check ? { ...r, check: { ...r.check, opening_id: opening } } : r,
+          ),
+          past,
+        ],
+        {
+          principles: [p()],
+          answers,
+          sources: [listing({ opening_id: opening })],
+          openings: [{ id: opening, organization_id: ORG, division: null }],
+        },
+      );
+    const key = ask(OPEN).sources[0]!.findings.find((f) => f.question_key)!.question_key!;
+    const yes = [
+      { question_key: key, answer: 'accept' as const, decided_on: '2026-12-21', expires_on: null },
+    ];
+    expect(ask(OPEN, yes).outcome).toBe('verified');
+    expect(codes(ask(u(4), yes))).toEqual(['no_longer_current']);
+  });
+});
+
+describe('a decision ends with the next scheduled change', () => {
+  it('a closure that starts tomorrow ends it tomorrow', () => {
+    const closing = rec(
+      'vacancy',
+      'site',
+      { opening_id: OPEN, says: 'closed' },
+      { effective_from: '2026-12-22' },
+    );
+    const d = run([...FULL(), closing]);
+    expect([
+      d.outcome,
+      d.valid_until,
+      standing(d, '2026-12-21'),
+      standing(d, '2026-12-22'),
+    ]).toEqual(['verified', '2026-12-22', 'verified', 'recheck']);
+  });
+  it('so does a waiver that runs out, and any change says so at once', () => {
+    const w = world(FULL());
+    w.evaluation.next_change = '2026-12-22';
+    const d = verifyLead(w);
+    expect(d.valid_until).toBe('2026-12-22');
+    expect(standing(d, '2026-12-21', true)).toBe('recheck');
+    expect(standing({ ...d, ruleset: 'verification/1' as never }, '2026-12-21')).toBe('recheck');
+  });
+});
+
+describe('who may collect is not where to send', () => {
+  it.each([
+    ['closed', () => [...without('vacancy'), vacancy('closed')]],
+    ['review', () => [...without('route'), route('disabled')]],
+    ['hold', () => [...without('route'), route('temporarily_down')]],
+    ['review', () => without('identity')],
+  ] as const)('%s keeps the publisher and names no destination', (outcome, checks) => {
+    const d = run(checks());
+    expect([d.outcome, d.destination, d.sources[0]!.may_collect, d.permission_to_contact]).toEqual([
+      outcome,
+      null,
+      true,
+      false,
+    ]);
+  });
+  it('stale, excluded and already applied to: nowhere to send either', () => {
+    expect(run(FULL(), { as_of: '2026-12-29' }).destination).toBeNull();
+    const w = world(FULL());
+    w.evaluation.duplicate = { kind: 'submitted', reference: 'history' };
+    expect(verifyLead(w)).toMatchObject({ outcome: 'verified', destination: null });
+  });
+});
+
+describe('damaged text', () => {
+  const broken = (name: keyof typeof DOCS, checks = FULL()) => {
+    const w = world(checks);
+    w.evidence = w.evidence.map((d) => ({
+      ...d,
+      damaged: d.observation_id === DOCS[name]!.observation_id,
+    }));
+    return verifyLead(w);
+  };
+  it('counts for nothing, and what it said against the job is not forgotten', () => {
+    expect(codes(broken('register'))).toEqual(['evidence_damaged', 'identity_unverified']);
+    const closed = broken('site', [...FULL(), board(), vacancy('closed', 'site')]);
+    expect([closed.outcome, codes(closed)]).toEqual([
+      'review',
+      expect.arrayContaining(['evidence_damaged']),
+    ]);
+    expect(codes(run(FULL(), { sources: [listing({ damaged: true })] }))).toEqual(['text_damaged']);
+  });
+});
+
+describe('paid work', () => {
+  const TERMS = [
+    'fees',
+    'upfront_payment',
+    'approval_discretion',
+    'disputes',
+    'automation',
+    'confidentiality',
+    'ip_assignment',
+    'data_destination',
+    'account_restrictions',
+    'sample_authorization',
+  ] as const;
+  type Says = Extract<Check, { topic: 'term' }>['says'];
+  const deal = (
+    over: Partial<Record<(typeof TERMS)[number], Says | null>> = {},
+    from = 'listing',
+  ) => {
+    const w = world(
+      [
+        ...FULL(),
+        rec('payer', 'register', { organization_id: ORG, says: 'verified' }),
+        ...TERMS.flatMap((term) => {
+          const says = over[term] === undefined ? 'acceptable' : over[term];
+          return says ? [rec('term', from, { opening_id: OPEN, term, says })] : [];
+        }),
+      ],
+      { sources: [listing(), repost()] },
+    );
+    return verifyLead({ ...w, evaluation: { ...w.evaluation, strategy: 'deliverable' } });
+  };
+  it('names account restrictions and sample authorization even when nobody mentions them', () => {
+    const d = deal({ account_restrictions: null, sample_authorization: null });
+    expect(d.sources[0]!.findings.filter((f) => f.effect === 'investigate')).toMatchObject([
+      { code: 'term_unverified', subject: 'account_restrictions' },
+      { code: 'term_unverified', subject: 'sample_authorization' },
+    ]);
+  });
+  it('takes an explicit “does not apply”, and asks about a restriction', () => {
+    expect(deal({ sample_authorization: 'not_applicable' }).outcome).toBe('verified');
+    expect(codes(deal({ account_restrictions: 'restrictive' }))).toEqual(['term_restrictive']);
+  });
+  it('a broker cannot settle the client’s terms', () => {
+    expect(codes(deal({}, 'repost')).filter((c) => c === 'term_unverified')).toHaveLength(
+      TERMS.length,
+    );
+  });
+});
+
+describe('one policy for what is never kept', () => {
+  const url = 'https://example.org/path?code=SAMPLE&key=EXAMPLE&token=123456&access-token=ABC&id=2';
+  it('treats an address and the same address inside text alike', () => {
+    expect(cleanUrl(url)).toBe('https://example.org/path?id=2');
+    const r = redact(`See ${url} now`);
+    expect(r.removed).toBe(4);
+    expect(r.text).not.toMatch(/SAMPLE|EXAMPLE|123456|ABC/);
+    expect(r.text).toMatch(/&id=2 now$/);
+    expect(redact(r.text)).toEqual({ text: r.text, removed: 0 });
+  });
+  it('keeps the numeric token of an embedded posting, and no other', () => {
+    const embed = 'https://boards.greenhouse.io/embed/job_app?for=juniper&token=42';
+    expect(cleanUrl(embed)).toBe(embed);
+    expect(redact(`Apply: ${embed}.`)).toEqual({ text: `Apply: ${embed}.`, removed: 0 });
+    for (const other of [
+      'https://boards.greenhouse.io/juniper/jobs/1?token=42',
+      'https://greenhouse.example/embed/job_app?for=juniper&token=42',
+      'https://boards.greenhouse.io/embed/job_app?for=juniper&token=4x2',
+    ]) {
+      expect(cleanUrl(other)).not.toContain('token');
+      expect(redact(other).removed).toBe(1);
+    }
+  });
+  it.each([
+    'https://x.example/a?Access-Token=SECRETV',
+    'https://x.example/a?x=1&amp;id_token=SECRETV',
+    'https://x.example/#access_token=SECRETV',
+    'https://x.example/r?to=https%3A%2F%2Fy.example%2F%3Fcode%3DSECRETV',
+    '"api_key": "SECRETV"',
+    'Cookie: sid=SECRETV; theme=dark',
+    'client-secret = SECRETV',
+  ])('cuts it from %s', (text) => {
+    expect(redact(text).text).not.toContain('SECRETV');
+  });
+});
+
+describe('an official no counts whatever else is quoted, and does not fade', () => {
+  const also = (r: ReturnType<typeof vacancy>, from: string) => {
+    r.check.evidence.push({ observation_id: DOCS[from]!.observation_id, quote: 'Exact words.' });
+    return r;
+  };
+  const older = (from: string) => ({
+    evidence: Object.values(DOCS).map((d) =>
+      d.observation_id === DOCS[from]!.observation_id
+        ? { ...d, observed_at: '2026-11-20T12:00:00.000Z' }
+        : d,
+    ),
+  });
+  const refuted = (over = {}) => rec('remote', 'site', { opening_id: OPEN, says: 'refuted' }, over);
+  it.each([
+    ['closure', () => vacancy('closed', 'site')],
+    ['remote', () => refuted()],
+    [
+      'disabled route',
+      () => rec('route', 'site', { opening_id: OPEN, url: BOARD, says: 'disabled' }),
+    ],
+    [
+      'denied board',
+      () =>
+        rec('board', 'site', {
+          organization_id: ORG,
+          tenant: 'greenhouse:juniper',
+          says: 'denied',
+        }),
+    ],
+  ] as const)('%s, quoted beside a news page or a repost', (_n, no) => {
+    for (const from of ['press', 'repost']) {
+      const d = run([...FULL(), also(no(), from)]);
+      expect([d.outcome, d.destination]).not.toContain('verified');
+      expect(d.destination).toBeNull();
+    }
+    // The same mix still clears nothing.
+    expect(run([...without('vacancy'), also(vacancy('open', 'site'), 'press')]).outcome).toBe(
+      'review',
+    );
+  });
+  it('a refused recruiter stays refused', () => {
+    const says = (what: 'authorized' | 'refused') =>
+      rec('authority', 'site', { source_id: REPOST, says: what });
+    const d = run([...FULL(), says('authorized'), also(says('refused'), 'press')], {
+      sources: [repost()],
+    });
+    expect([d.outcome, d.sources[0]!.may_collect]).toEqual(['review', false]);
+  });
+  it('an expired or weak one stays open until something newer clears it', () => {
+    expect(codes(run([...FULL(), refuted()], older('site')))).toContain('remote_stale');
+    expect(codes(run([...FULL(), refuted({ confidence: 'low' })]))).toEqual(['remote_unverified']);
+    expect(
+      codes(
+        run(
+          [...FULL(), vacancy('closed', 'site')].map((r) => {
+            if (r.check.topic === 'vacancy' && r.check.says === 'closed')
+              r.check.confidence = 'low';
+            return r;
+          }),
+        ),
+      ),
+    ).toEqual(['vacancy_unverified']);
+    const newer = rec('remote', 'listing', { opening_id: OPEN, says: 'confirmed' });
+    // The site was read long ago; the board says otherwise since.
+    const w = run([...FULL(), refuted({ expires_on: '2026-12-01' }), newer], {
+      evidence: Object.values(DOCS).map((d) =>
+        d.observation_id === DOCS.listing!.observation_id
+          ? { ...d, observed_at: '2026-12-20T13:00:00.000Z' }
+          : d,
+      ),
+    });
+    expect(w.outcome).toBe('verified');
+  });
+  it('an employer cannot vouch for itself from its site or a second board', () => {
+    const by = (from: string) => rec('identity', from, { organization_id: ORG, says: 'confirmed' });
+    for (const from of ['site', 'forged'])
+      expect(codes(run([...without('identity'), by(from)]))).toEqual(['identity_unverified']);
+  });
+  it.each([
+    ['https://juniper.example/jobs/42', 'https://juniper.example/jobs/43', true],
+    ['https://juniper.example/jobs/42-tools', 'https://juniper.example/jobs/42/apply', false],
+    [
+      'https://juniper.example/jobs?gh_jid=42',
+      'https://boards.greenhouse.io/juniper/jobs/43',
+      true,
+    ],
+    ['https://juniper.example/jobs?gh_jid=42', BOARD, false],
+    ['https://juniper.example/jobs/tools', BOARD, false],
+    [BOARD, 'https://boards.greenhouse.io/juniper', true],
+  ])('%s and %s name different postings: %s', (a, b, other) => {
+    expect(otherPosting(a, b)).toBe(other);
+  });
+});
+
+describe('addresses and text lose the same things', () => {
+  it.each([
+    'https://x.example/a;jsessionid=SECRET?x=1',
+    'https://SECRET@github.com/x',
+    'https://x.example/?code[]=SECRET',
+    'https://x.example/?access_key=SECRET',
+    'https://x.example/?pwd=SECRET&pass=SECRET&tok=SECRET',
+  ])('%s', (url) => {
+    expect(cleanUrl(url)).not.toContain('SECRET');
+    expect(redact(`See ${url} now`).text).not.toContain('SECRET');
+  });
+  it.each([
+    'Authorization: Basic SECRET',
+    '{"token":"SECRET","n":1}',
+    'Token: SECRET',
+    'aws_secret_access_key=SECRET',
+    'Password: my SECRET phrase',
+    '{"password": "my SECRET phrase"}',
+    'DB_PASSWORD=SECRET',
+  ])('%s', (text) => {
+    const r = redact(text);
+    expect([r.text.includes('SECRET'), r.removed]).toEqual([false, 1]);
+    expect(redact(r.text)).toEqual({ text: r.text, removed: 0 });
+  });
+  it.each([
+    'Work authorization: basic checks apply. Ohio only.',
+    'Experience with token economics: required.',
+    'https://x.example/?author=ann&authority=city&sessions=2',
+  ])('keeps %s', (text) => {
+    expect(redact(text)).toEqual({ text, removed: 0 });
+  });
+});

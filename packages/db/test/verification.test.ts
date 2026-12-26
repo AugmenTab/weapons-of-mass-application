@@ -69,7 +69,7 @@ describe('the acceptance walk', () => {
       destination: BOARD,
       permission_to_contact: false,
     });
-    expect(good.result.sources.map((s) => [s.outcome, s.submit_here])).toEqual([
+    expect(good.result.sources.map((s) => [s.outcome, s.may_collect])).toEqual([
       ['verified', true],
       ['review', false],
     ]);
@@ -277,6 +277,10 @@ describe('repeats', () => {
     const one = await addLead(o, deps, submitted);
     const two = await addLead(o, deps, BOARD);
     const w = await verifyAll(o, deps, two);
+    // Neither went through the early screen yet, so nothing is suggested.
+    expect((await view(o, two.id)).suggestions).toEqual([]);
+    await verify(o, one.id);
+    await verify(o, two.id);
     expect((await view(o, two.id)).suggestions).toMatchObject([
       { other_id: one.source, strength: 'possible' },
     ]);

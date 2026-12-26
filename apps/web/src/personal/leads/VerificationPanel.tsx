@@ -106,6 +106,8 @@ function DecisionCard({
   act: Act;
 }) {
   const d = decision.result;
+  // Only a decision that stands today, on an opening nobody applied to, says where to go.
+  const open = decision.standing === 'verified' && d.duplicate?.kind !== 'submitted';
   const [why, setWhy] = useState('');
   const org = v.organizations.find((o) => o.id === d.organization_id);
   const opening = v.openings.find((o) => o.id === d.opening_id);
@@ -138,14 +140,20 @@ function DecisionCard({
             : 'Not said yet'}
         </dd>
         <dt>Applications go to</dt>
-        <dd>{d.destination ?? 'Nowhere verified'}</dd>
+        <dd>{(open && d.destination) || 'Nowhere right now'}</dd>
       </dl>
       {d.sources.map((s) => (
         <div key={s.source_id} className="stack">
           <h4>{nameOf(s.source_id)}</h4>
           <p className="small">
+            {decision.standing === 'recheck' ? 'It was: ' : ''}
             {STANDING[s.outcome]}.{' '}
-            {s.submit_here ? 'Applications could go through here.' : 'Do not apply through here.'}
+            {s.may_collect
+              ? 'The employer uses this publisher.'
+              : 'Not shown to collect applications for the employer.'}{' '}
+            {open && s.source_id === d.source_id && d.destination
+              ? 'An application could go through here.'
+              : 'Do not apply through here now.'}
           </p>
           {Object.keys(s.states).length > 0 && (
             <ul className="small">
@@ -441,6 +449,7 @@ function CheckForm({
   const form = TOPICS[topic];
   const [values, setValues] = useState<Record<string, unknown>>(form.blank);
   const [scope, setScope] = useState('');
+  const [role, setRole] = useState('');
   const [obs, setObs] = useState('');
   const [quote, setQuote] = useState('');
   const [confidence, setConfidence] = useState('high');
@@ -460,6 +469,9 @@ function CheckForm({
         ? openings.map((o) => ({ id: o.id, label: o.title }))
         : listings.map((s) => ({ id: s.id, label: s.url ?? 'Pasted source' }));
   const about = options.some((o) => o.id === scope) ? scope : (options[0]?.id ?? '');
+  // Whether a role contributes is a judgment about one opening, never about the organization.
+  const roles = openings.filter((o) => o.organization_id === about);
+  const judged = roles.some((o) => o.id === role) ? role : (roles[0]?.id ?? null);
   const texts = textsOf(lead);
   const from = texts.find((t) => t.id === obs) ?? texts[0];
   const items = (values.items ?? []) as {
@@ -484,6 +496,9 @@ function CheckForm({
             await verificationApi.check({
               topic,
               ...values,
+              ...(topic === 'conduct' && values.role_contributes !== 'unknown'
+                ? { role_opening_id: judged }
+                : {}),
               [form.scope]: about,
               evidence: [{ observation_id: from!.id, quote }],
               confidence,
@@ -539,6 +554,18 @@ function CheckForm({
             onChange={(x) => setValues((q) => ({ ...q, [f.key]: x }))}
           />
         ))}
+        {topic === 'conduct' && values.role_contributes !== 'unknown' && judged && (
+          <div className="field">
+            <label htmlFor="check-role">Judged for this opening</label>
+            <select id="check-role" value={judged} onChange={(e) => setRole(e.target.value)}>
+              {roles.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         {topic === 'burden' && (
           <fieldset className="stack">
             <legend>Items asked for</legend>

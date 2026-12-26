@@ -37,7 +37,8 @@ it('decides from recorded evidence without using the network, and permits no con
   const v = await me.call('GET', `${V}/leads/${lead.id}`);
   expect(v.body.decisions.map((x: { standing: string }) => x.standing)).toEqual([
     'closed',
-    'verified',
+    // Replaced, so it stands for nothing now.
+    'recheck',
   ]);
   expect(net).not.toHaveBeenCalled();
   net.mockRestore();

@@ -25,6 +25,8 @@ export const DOCS: Record<string, EvidenceDoc> = Object.fromEntries(
       observation_id: u(100 + i),
       source_id: u(200 + i),
       url,
+      purpose: k === 'listing' || k === 'repost' ? 'listing' : 'evidence',
+      damaged: false,
       observed_at: '2026-12-20T12:00:00.000Z',
       sha256: String(i).repeat(64),
     },
@@ -91,6 +93,7 @@ export const listing = (
   url: BOARD,
   opening_id: OPEN,
   failed: null,
+  damaged: false,
   ...over,
 });
 export const repost = (over = {}) =>
@@ -104,6 +107,8 @@ export function world(checks: RecordedCheck[], over: Partial<VerifyInput> = {}):
       source_id: sources[0]!.source_id,
       duplicate: null,
       strategy: 'primary',
+      lead: { action: 'continue', review: null },
+      next_change: null,
       sources: sources.map((s) => ({ source_id: s.source_id, action: 'continue', review: null })),
     },
     sources,

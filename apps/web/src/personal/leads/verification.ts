@@ -70,7 +70,7 @@ export const TOPICS: Record<Topic, TopicForm> = {
   identity: {
     label: 'The organization is real',
     scope: 'organization_id',
-    help: 'Quote its own site or an independent record. The listing cannot vouch for itself.',
+    help: 'Quote a page somebody else put up, such as a public register. An employer’s own site, its boards and its listings cannot vouch for it.',
     blank: { says: 'confirmed' },
     fields: [says('confirmed', 'doubtful')],
   },
@@ -134,6 +134,7 @@ export const TOPICS: Record<Topic, TopicForm> = {
       relation: 'none_found',
       period: 'current',
       role_contributes: 'unknown',
+      role_opening_id: null,
     },
     fields: [
       { key: 'category', label: 'Category of your principle', type: 'text' },
@@ -181,7 +182,7 @@ export const TOPICS: Record<Topic, TopicForm> = {
   term: {
     label: 'A contract term',
     scope: 'opening_id',
-    help: 'For paid work. Each material term is checked.',
+    help: 'For paid work. Only the client’s own words count. Say so when a term does not apply.',
     blank: { term: 'fees', says: 'acceptable' },
     fields: [
       {
@@ -202,7 +203,7 @@ export const TOPICS: Record<Topic, TopicForm> = {
           'sample_authorization',
         ],
       },
-      says('acceptable', 'restrictive', 'forbidden', 'unclear'),
+      says('acceptable', 'restrictive', 'forbidden', 'unclear', 'not_applicable'),
     ],
   },
 };
@@ -228,6 +229,9 @@ const FOUND: Record<string, string> = {
   skipped_by_owner: 'You skipped this lead',
   no_evidence: 'There is no text for this source',
   eligibility_open: 'The evaluation still has open points',
+  lead_not_settled: 'Another listing of this job has a reason against it or an open point',
+  text_damaged: 'A saved text of this listing is damaged',
+  evidence_damaged: 'A saved text quoted here is damaged. Restore a backup',
   opening_not_linked: 'Say which opening this listing is about',
   listing_unavailable: 'The listing could not be read the last time',
   identity_doubtful: 'The organization may not be who the listing says',
@@ -239,6 +243,7 @@ const FOUND: Record<string, string> = {
   vacancy_closed: 'The employer says it is closed',
   vacancy_unclear: 'It is unclear whether the vacancy is open',
   destination_unverified: 'The application address does not belong to the employer',
+  destination_other_posting: 'The application address belongs to another posting',
   route_down: 'The application form is down for the moment',
   route_disabled: 'The application form was switched off',
   obligation_unclear: 'It is unclear whether this is required',
@@ -253,6 +258,8 @@ const FOUND: Record<string, string> = {
   term_unclear: 'This term is unclear',
   principles_not_approved: 'Your principles are not approved',
   conduct_not_checked: 'Not looked into yet',
+  conduct_unverified: 'What was found is too weak to clear it',
+  conduct_other_division: 'Only another division was looked into',
   conduct_stale: 'Looked into too long ago',
   nothing_found: 'Looked into, nothing found',
   incidental: 'Only an incidental connection',

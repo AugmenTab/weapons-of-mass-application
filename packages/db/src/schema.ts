@@ -2014,6 +2014,11 @@ export const leadAttempts = pgTable(
     tries: integer('tries').notNull().default(0),
     outcome: text('outcome'),
     observationId: uuid('observation_id'),
+    /** Whoever is reading right now, until when. Anybody else keeps out until it runs out. */
+    leaseToken: uuid('lease_token'),
+    leaseUntil: timestamp('lease_until', { withTimezone: true }),
+    /** Requests made in all, redirects and the client's own retries included. */
+    requests: integer('requests').notNull().default(0),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
     createdAt: createdAt(),
   },

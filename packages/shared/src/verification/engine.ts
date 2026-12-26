@@ -3,7 +3,7 @@ import type { Effective, EvaluationResult } from '../evaluation';
 import type { PrincipleItem, SectionItems } from '../owner-profile/contract';
 import { nameKey } from '../owner-profile/rules';
 import type { SourceRole } from '../screening/vocabulary';
-import { namesTenant, onDomain, tenantOf } from './address';
+import { boardAddress, namesTenant, otherPosting, onDomain, tenantOf } from './address';
 import { MAX_AGE, type Check, type Topic } from './contract';
 import {
   DECISION_RULESET,
@@ -26,8 +26,12 @@ export interface EvidenceDoc {
   /** Where the text came from. */
   source_id: string;
   url: string | null;
+  /** A listing speaks for itself only. Supporting pages are kept as `evidence`. */
+  purpose: 'listing' | 'evidence';
   observed_at: string;
   sha256: string;
+  /** The stored text no longer matches its digest, so nothing quoted from it counts. */
+  damaged: boolean;
 }
 export interface RecordedCheck {
   id: string;
@@ -37,6 +41,10 @@ export interface RecordedCheck {
 export interface VerifyInput {
   as_of: string;
   evaluation: Pick<EvaluationResult, 'source_id' | 'duplicate' | 'strategy'> & {
+    /** What stands for the lead as a whole, after the owner's decisions. No copy escapes it. */
+    lead: Pick<Effective, 'action' | 'review'>;
+    /** First day the evaluation could come out differently by itself, such as an expiring waiver. */
+    next_change: string | null;
     sources: {
       source_id: string;
       action: Effective['action'];
@@ -50,6 +58,8 @@ export interface VerifyInput {
     opening_id: string | null;
     /** The last look at the listing failed. */
     failed: string | null;
+    /** Some of its stored text no longer matches its digest. */
+    damaged: boolean;
   }[];
   openings: { id: string; organization_id: string; division: string | null }[];
   organizations: { id: string; domain: string | null }[];
@@ -97,12 +107,16 @@ const TERMS_NEEDED = [
   'confidentiality',
   'ip_assignment',
   'data_destination',
+  'account_restrictions',
+  'sample_authorization',
 ] as const;
 
 class Verifier {
   readonly docs: Map<string, EvidenceDoc>;
-  /** Expiry of every record an outcome leaned on. */
+  /** Expiry of every record an outcome leaned on, and the start of every one still to come. */
   readonly expiries: string[] = [];
+  /** Current records whose evidence is damaged, for the source being verified. */
+  damaged = new Set<string>();
   constructor(readonly input: VerifyInput) {
     this.docs = new Map(input.evidence.map((d) => [d.observation_id, d]));
   }
@@ -118,41 +132,97 @@ class Verifier {
     if (r.check.effective_until) limits.push(r.check.effective_until);
     return limits.sort()[0]!;
   }
-  /** The newest record of each evidence source. Corrections replace only their own source. */
-  newest<T extends Topic>(topic: T, about: (c: Extract<Check, { topic: T }>) => boolean): Of<T>[] {
-    const by = new Map<string, Of<T>>();
+  live = (r: RecordedCheck) => this.until(r) > this.input.as_of;
+  intact(r: RecordedCheck): boolean {
+    if (!this.docsOf(r).some((d) => d.damaged)) return true;
+    this.damaged.add(r.id);
+    return false;
+  }
+  /** Records in effect today, oldest first. One that starts later ends the decision that day. */
+  inEffect<T extends Topic>(
+    topic: T,
+    about: (c: Extract<Check, { topic: T }>) => boolean,
+  ): { r: Of<T>; from: string }[] {
     const at = (r: RecordedCheck) =>
       `${this.docsOf(r)
         .map((d) => d.observed_at)
         .sort()
         .at(-1)}|${r.recorded_at}|${r.id}`;
-    for (const r of this.input.checks) {
-      if (r.check.topic !== topic || !about(r.check as Extract<Check, { topic: T }>)) continue;
-      if (r.check.effective_from && r.check.effective_from > this.input.as_of) continue;
-      const key = uniq(this.docsOf(r).map((d) => d.source_id))
-        .sort()
-        .join('+');
-      const old = by.get(key);
-      if (!old || at(r) > at(old)) by.set(key, r as Of<T>);
-    }
-    return [...by.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
+    return this.input.checks
+      .filter((r): r is Of<T> => {
+        if (r.check.topic !== topic || !about(r.check as Extract<Check, { topic: T }>))
+          return false;
+        const starts = r.check.effective_from;
+        if (!starts || starts <= this.input.as_of) return true;
+        this.expiries.push(starts);
+        return false;
+      })
+      .sort((a, b) => (at(a) < at(b) ? -1 : 1))
+      .map((r) => ({
+        r,
+        from: uniq(this.docsOf(r).map((d) => d.source_id))
+          .sort()
+          .join('+'),
+      }));
+  }
+  /** The newest record of each evidence source. Corrections replace only their own source. */
+  newest<T extends Topic>(topic: T, about: (c: Extract<Check, { topic: T }>) => boolean): Of<T>[] {
+    const by = new Map<string, Of<T>>();
+    for (const { r, from } of this.inEffect(topic, about)) by.set(from, r);
+    const out = [...by.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
+    // Asked of every one, so damage is reported even where the record would have changed nothing.
+    for (const r of out) this.intact(r);
+    return out;
   }
   /**
    * What the usable records agree on. `usable` says whether the evidence comes from somebody who
-   * can know. Records that cannot be used are still named in the finding.
+   * can know, and `knows` the same for a record that speaks against: one page that can know is
+   * enough, whatever else it quotes. Records that cannot be used are still named in the finding.
    */
-  settle<T extends Topic>(all: Of<T>[], usable: (r: Of<T>) => boolean, says: (r: Of<T>) => string) {
-    const fit = all.filter((r) => r.check.confidence !== 'low' && usable(r));
+  settle<T extends Topic>(
+    all: Of<T>[],
+    usable: (r: Of<T>) => boolean,
+    says: (r: Of<T>) => string,
+    knows: (r: Of<T>) => boolean = usable,
+  ) {
+    const against = (r: Of<T>) => 'says' in r.check && !CLEARING.has(r.check.says);
+    const fit = all.filter(
+      (r) => r.check.confidence !== 'low' && this.intact(r) && (against(r) ? knows(r) : usable(r)),
+    );
     const live = fit.filter((r) => this.until(r) > this.input.as_of);
     const values = uniq(live.map(says));
     const ids = all.map((r) => r.id);
-    if (values.length > 1) return { state: 'conflicting' as const, value: null, live, ids };
+    if (values.length > 1)
+      return { state: 'conflicting' as const, value: null, live, ids, doubt: true };
+    // A weak or expired "no" from somebody who can know stays open until something newer clears it.
+    const seen = (r: Of<T>) =>
+      this.docsOf(r)
+        .map((d) => d.observed_at)
+        .sort()
+        .at(-1)!;
+    const cleared = live
+      .filter((r) => !against(r))
+      .map(seen)
+      .sort()
+      .at(-1);
+    const doubts = all.filter(
+      (r) =>
+        against(r) &&
+        this.intact(r) &&
+        knows(r) &&
+        !live.includes(r) &&
+        (cleared === undefined || seen(r) >= cleared),
+    );
+    if (doubts.length && !live.some(against)) {
+      const state = doubts.some(this.live) ? ('unverified' as const) : ('stale' as const);
+      return { state, value: null, live, ids, doubt: true };
+    }
     if (values.length === 1) {
       this.expiries.push(live.map((r) => this.until(r)).sort()[0]!);
-      return { state: 'verified' as const, value: values[0]!, live, ids };
+      return { state: 'verified' as const, value: values[0]!, live, ids, doubt: false };
     }
     const state: 'stale' | 'unverified' = fit.length ? 'stale' : 'unverified';
-    return { state, value: null, live, ids };
+    return { state, value: null, live, ids, doubt: false };
   }
   questionKey(of: Record<string, unknown>, records: RecordedCheck[]): string {
     const evidence = records
@@ -183,6 +253,18 @@ class Verifier {
   }
 }
 
+/** What each kind of record has to say to count in favor. Anything else speaks against. */
+const CLEARING = new Set<string>([
+  'confirmed',
+  'endorsed',
+  'open',
+  'authorized',
+  'available',
+  'verified',
+  'acceptable',
+  'not_applicable',
+]);
+
 type Add = (
   topic: VerificationFinding['topic'],
   code: string,
@@ -208,12 +290,44 @@ function ask(
 }
 
 const INCIDENTAL = ['incidental_customer', 'geography'];
+type Conduct = Of<'conduct'>;
+const sameUnit = (a: string | null, b: string | null) =>
+  a !== null && b !== null && nameKey(a) === nameKey(b);
+
+/**
+ * What is on record about one organization and category, after corrections. A record corrects only
+ * the same source on the same unit and connection. Finding nothing takes back what that source said
+ * about that unit, and only when it could clear somebody by itself.
+ */
+function conductRecords(
+  v: Verifier,
+  organization: string,
+  category: string,
+  clears: (r: Conduct) => boolean,
+): Conduct[] {
+  const by = new Map<string, Map<string, Conduct>>();
+  const about = (c: Conduct['check']) =>
+    c.category === category && c.organization_id === organization;
+  for (const { r, from } of v.inEffect('conduct', about)) {
+    const unit = JSON.stringify([from, r.check.division && nameKey(r.check.division)]);
+    const kept = by.get(unit) ?? new Map<string, Conduct>();
+    by.set(unit, kept);
+    if (r.check.relation !== 'none_found') {
+      kept.delete('none_found');
+      kept.delete('unclear');
+    } else if (clears(r)) kept.clear();
+    kept.set(r.check.relation, r);
+  }
+  const out = [...by.values()].flatMap((m) => [...m.values()]);
+  for (const r of out) v.intact(r);
+  return out.sort((a, b) => (a.id < b.id ? -1 : 1));
+}
 
 function conduct(
   v: Verifier,
   out: VerificationFinding[],
   opening: VerifyInput['openings'][number],
-  intermediaries: Set<string>,
+  attributable: (r: RecordedCheck) => boolean,
 ): CheckState {
   const { input } = v;
   const org = opening.organization_id;
@@ -232,22 +346,23 @@ function conduct(
   const related = input.relations.flatMap((r) =>
     r.from_id === org ? [{ id: r.to_id, r }] : r.to_id === org ? [{ id: r.from_id, r }] : [],
   );
+  /** Strong enough to say something by itself: sure, current, undamaged and not a listing's word. */
+  const solid = (r: Conduct) =>
+    r.check.confidence !== 'low' && v.live(r) && v.intact(r) && attributable(r);
   const states: CheckState[] = [];
   for (const p of input.principles.filter((q): q is PrincipleItem => q.state === 'stated')) {
     const base = { topic: 'conduct' as const, subject: p.category, profile_ids: [p.id] };
-    const all = v.newest('conduct', (c) => c.category === p.category && c.organization_id === org);
-    const mine = all.filter(
-      (r) =>
-        !r.check.division ||
-        !opening.division ||
-        nameKey(r.check.division) === nameKey(opening.division),
+    const mine = conductRecords(v, org, p.category, solid).filter(
+      (r) => !r.check.division || !opening.division || sameUnit(r.check.division, opening.division),
     );
-    const live = mine.filter((r) => v.until(r) > input.as_of);
+    const live = mine.filter((r) => v.live(r) && v.intact(r));
     for (const r of live) v.expiries.push(v.until(r));
     const policy = {
       principle: { category: p.category, rules: p.rules, label: p.label },
       organization: org,
       division: opening.division,
+      // An answer about one role is no answer about the next one there.
+      opening: opening.id,
     };
     const settled = (
       code: string,
@@ -258,17 +373,19 @@ function conduct(
 
     // Something about a parent, a successor or an earlier name is shown, and never carried over.
     for (const { id, r } of related) {
-      const theirs = v
-        .newest('conduct', (c) => c.category === p.category && c.organization_id === id)
-        .filter((q) => !['none_found', ...INCIDENTAL].includes(q.check.relation));
+      const theirs = conductRecords(v, id, p.category, solid).filter(
+        (q) => !['none_found', ...INCIDENTAL].includes(q.check.relation),
+      );
       if (!theirs.length) continue;
+      const over = r.ends !== null && (r.ends === 'unknown' || r.ends <= input.as_of);
+      if (!over && r.ends !== null) v.expiries.push(`${r.ends}-01-01`.slice(0, 10));
       states.push('unverified');
       ask(
         v,
         out,
         {
           ...base,
-          code: r.ends === null ? 'related_organization' : 'continuity_unclear',
+          code: over ? 'continuity_unclear' : 'related_organization',
           check_ids: theirs.map((q) => q.id),
         },
         { ...policy, relation: r },
@@ -281,20 +398,38 @@ function conduct(
       continue;
     }
     const found = live.filter((r) => r.check.relation !== 'none_found');
-    const incidental = (r: Of<'conduct'>) => INCIDENTAL.includes(r.check.relation);
-    // Clearing somebody takes more than a weak impression that there was nothing.
-    if (found.every(incidental) && live.every((r) => r.check.confidence === 'low')) {
+    // A clean look at one unit clears that unit. It says nothing about the rest, or an unknown one.
+    const covers = (r: Conduct) =>
+      !r.check.division || sameUnit(r.check.division, opening.division);
+    const clean = live.filter((r) => r.check.relation === 'none_found' && solid(r));
+    const clears = clean.filter(covers);
+    const incidental = (r: Conduct) => INCIDENTAL.includes(r.check.relation);
+    // Clearing somebody takes more than a weak impression, or a listing that does not mention it.
+    if (found.every(incidental) && ![...clears, ...found].some((r) => solid(r) && covers(r))) {
       states.push('unverified');
-      settled('conduct_unverified', 'investigate', live);
+      settled(clean.length ? 'conduct_other_division' : 'conduct_unverified', 'investigate', live);
       continue;
     }
     if (!found.length) {
       states.push('verified');
-      settled('nothing_found', 'note', live);
+      settled('nothing_found', 'note', clears);
       continue;
     }
     for (const r of found) {
-      const { relation, period, role_contributes, division } = r.check;
+      const { relation, period, division } = r.check;
+      // Judged for this opening and no other. The newest word on it counts.
+      const contributes =
+        v
+          .inEffect(
+            'conduct',
+            (c) =>
+              c.organization_id === org &&
+              c.category === p.category &&
+              c.relation === relation &&
+              c.role_opening_id === opening.id,
+          )
+          .filter(({ r: q }) => v.live(q) && v.intact(q))
+          .at(-1)?.r.check.role_contributes === 'yes';
       const stance = p.rules.find((q) => q.relation === relation)?.stance;
       const question = (code: string) =>
         ask(v, out, { ...base, code, check_ids: live.map((q) => q.id) }, policy, live);
@@ -308,18 +443,17 @@ function conduct(
         continue;
       }
       states.push('negative');
-      const independent = v.docsOf(r).some((d) => !intermediaries.has(d.source_id));
       if (relation === 'unclear') question('connection_unclear');
-      else if (live.length > found.length) question('evidence_disagrees');
+      else if (clears.length) question('evidence_disagrees');
       else if (division && !opening.division) question('division_unknown');
       else if (period !== 'current')
         question(period === 'unresolved' ? 'period_unclear' : 'no_longer_current');
       else if (stance === 'accept') settled('accepted_by_rule', 'note', [r]);
       else if (stance !== 'exclude') question(stance ? 'your_rule_asks' : 'no_rule_for_relation');
-      else if (!independent || r.check.confidence === 'low') question('needs_independent_evidence');
+      else if (!attributable(r) || r.check.confidence === 'low')
+        question('needs_independent_evidence');
       else if (INCIDENTAL.includes(relation)) question('incidental_but_excluded');
-      else if (relation !== 'own_activity' && role_contributes !== 'yes')
-        question('role_contribution');
+      else if (relation !== 'own_activity' && !contributes) question('role_contribution');
       else settled('excluded_by_rule', 'reject', [r]);
     }
   }
@@ -333,6 +467,7 @@ function verifySource(
   intermediaries: Set<string>,
 ): SourceVerification & { destination: string | null } {
   const { input } = v;
+  v.damaged = new Set();
   const findings: VerificationFinding[] = [];
   const states: SourceVerification['states'] = {};
   const add: Add = (topic, code, effect, more = {}) =>
@@ -346,9 +481,10 @@ function verifySource(
       question_key: null,
       ...more,
     });
+  const { lead } = input.evaluation;
   const ev = input.evaluation.sources.find((s) => s.source_id === source.source_id);
   const done = (
-    submit_here: boolean,
+    may_collect: boolean,
     skipped: SourceVerification['skipped'],
     destination: string | null = null,
   ) => {
@@ -366,7 +502,7 @@ function verifySource(
       source_id: source.source_id,
       outcome,
       review,
-      submit_here,
+      may_collect,
       states,
       findings,
       skipped,
@@ -381,28 +517,32 @@ function verifySource(
       'application_burden',
     ].map((check) => ({ check, because }));
 
-  if (!ev || ev.action === 'reject' || ev.action === 'skipped') {
+  // The owner skips a lead, never one copy of it.
+  const skipped =
+    lead.action === 'skipped' || input.evaluation.sources.some((s) => s.action === 'skipped');
+  const out = skipped || lead.action === 'reject' || ev?.action === 'reject';
+  if (!ev || out) {
     add(
       'eligibility',
-      ev?.action === 'skipped' ? 'skipped_by_owner' : ev ? 'not_eligible' : 'no_evidence',
-      ev ? 'reject' : 'investigate',
+      skipped ? 'skipped_by_owner' : out ? 'not_eligible' : 'no_evidence',
+      out ? 'reject' : 'investigate',
     );
     return done(
       false,
       skip(
-        ev
+        out
           ? 'This listing is already excluded. Nothing more was looked at.'
           : 'There is no text for this source.',
       ),
     );
   }
-  if (ev.action === 'review') {
-    add(
-      'eligibility',
-      'eligibility_open',
-      ev.review === 'owner_choice' ? 'owner_choice' : 'investigate',
-    );
-  }
+  const kind = (review: SourceVerification['review']) =>
+    review === 'owner_choice' ? 'owner_choice' : 'investigate';
+  if (ev.action === 'review') add('eligibility', 'eligibility_open', kind(ev.review));
+  // Another copy of this job proved a reason against it, or is still open. A better copy of the
+  // same job does not settle that.
+  else if (lead.action === 'review') add('eligibility', 'lead_not_settled', kind(lead.review));
+  if (source.damaged) add('listing', 'text_damaged', 'investigate');
   const opening = input.openings.find((o) => o.id === source.opening_id);
   if (!opening) {
     add('link', 'opening_not_linked', 'investigate');
@@ -411,6 +551,7 @@ function verifySource(
   const org = input.organizations.find((o) => o.id === opening.organization_id)!;
   const own = (url: string | null) => onDomain(url, org.domain);
   const ownDocs = (r: RecordedCheck) => v.docsOf(r).every((d) => own(d.url));
+  const ownDoc = (r: RecordedCheck) => v.docsOf(r).some((d) => own(d.url));
   const simple = <T extends Topic>(
     topic: T,
     s: ReturnType<typeof v.settle>,
@@ -424,19 +565,32 @@ function verifySource(
     return false;
   };
 
-  // The listing itself, or the board that shows it, cannot vouch for the employer.
   const listing = source.url && tenantOf(source.url);
+  const brokers = new Set(
+    input.sources.flatMap((s) =>
+      intermediaries.has(s.source_id) && s.url ? [tenantOf(s.url)] : [],
+    ),
+  );
+  /** A page somebody other than the publisher of this listing, or a broker, put up. */
+  const apart = (d: EvidenceDoc) => {
+    const tenant = d.url && tenantOf(d.url);
+    return (
+      d.purpose === 'evidence' &&
+      !!tenant &&
+      tenant !== listing &&
+      !brokers.has(tenant) &&
+      !(own(d.url) && own(source.url))
+    );
+  };
+  /** The employer's site and its board pages are its own word, whichever listing is judged. */
+  const independent = (d: EvidenceDoc) =>
+    apart(d) && !own(d.url) && !boardAddress(d.url!) && !intermediaries.has(d.source_id);
+  // Nobody vouches for themselves: not in a listing, on their own site or on a job board.
   const identity = v.settle(
     v.newest('identity', (c) => c.organization_id === org.id),
-    (r) =>
-      v
-        .docsOf(r)
-        .some(
-          (d) =>
-            d.url !== null &&
-            (own(d.url) || (d.source_id !== source.source_id && tenantOf(d.url) !== listing)),
-        ),
+    (r) => v.docsOf(r).some(independent),
     (r) => r.check.says,
+    (r) => v.docsOf(r).some(apart),
   );
   if (!simple('identity', identity, 'confirmed') && identity.value) {
     add('identity', 'identity_doubtful', 'investigate', { check_ids: identity.ids });
@@ -452,10 +606,9 @@ function verifySource(
         tenant,
         v.settle(
           v.newest('board', (c) => c.organization_id === org.id && c.tenant === tenant),
-          (r) =>
-            ownDocs(r) &&
-            r.check.evidence.some((e) => r.check.says === 'denied' || namesTenant(e.quote, tenant)),
+          (r) => ownDocs(r) && r.check.evidence.some((e) => namesTenant(e.quote, tenant)),
           (r) => r.check.says,
+          ownDoc,
         ),
       );
     }
@@ -463,6 +616,18 @@ function verifySource(
   };
   const official = (url: string | null) => own(url) || endorsement(url)?.value === 'endorsed';
   const officialDocs = (r: RecordedCheck) => v.docsOf(r).every((d) => official(d.url));
+  const officialDoc = (r: RecordedCheck) => v.docsOf(r).some((d) => official(d.url));
+
+  /** Somebody who can know said it: the employer, or a page apart from every listing and broker. */
+  const attributable = (r: RecordedCheck) =>
+    v.docsOf(r).some((d) => {
+      const tenant = d.url && tenantOf(d.url);
+      if (!tenant || intermediaries.has(d.source_id) || brokers.has(tenant)) return false;
+      return (
+        d.purpose === 'evidence' ||
+        (r.check.topic === 'conduct' && r.check.relation !== 'none_found' && official(d.url))
+      );
+    });
 
   const intermediary = intermediaries.has(source.source_id);
   const direct = !intermediary && official(source.url);
@@ -480,6 +645,7 @@ function verifySource(
       v.newest('authority', (c) => c.source_id === source.source_id),
       ownDocs,
       (r) => r.check.says,
+      ownDoc,
     );
     submit = simple('authority', a, 'authorized');
     if (!submit && a.value) {
@@ -490,16 +656,23 @@ function verifySource(
         { check_ids: a.ids },
       );
     }
-    // What a vendor writes about working remotely has to be confirmed by the employer.
-    const r = v.settle(
-      v.newest('remote', (c) => c.opening_id === opening.id),
-      officialDocs,
-      (q) => q.check.says,
-    );
-    if (!simple('remote', r, 'confirmed') && r.value) {
-      add('remote', r.value === 'refuted' ? 'remote_refuted' : 'remote_unclear', 'investigate', {
-        check_ids: r.ids,
-      });
+  }
+  // What the employer says about working remotely counts for the opening, whoever lists it. Only a
+  // vendor's claim also has to be confirmed; a direct listing is the employer's own word already.
+  const remote = v.settle(
+    v.newest('remote', (c) => c.opening_id === opening.id),
+    officialDocs,
+    (q) => q.check.says,
+    officialDoc,
+  );
+  if (intermediary || remote.value || remote.doubt) {
+    if (!simple('remote', remote, 'confirmed') && remote.value) {
+      add(
+        'remote',
+        remote.value === 'refuted' ? 'remote_refuted' : 'remote_unclear',
+        'investigate',
+        { check_ids: remote.ids },
+      );
     }
   }
 
@@ -507,6 +680,7 @@ function verifySource(
     v.newest('vacancy', (c) => c.opening_id === opening.id),
     officialDocs,
     (r) => r.check.says,
+    officialDoc,
   );
   if (!simple('vacancy', vacancy, 'open') && vacancy.value) {
     const closed = vacancy.value === 'closed';
@@ -525,6 +699,7 @@ function verifySource(
     v.newest('route', (c) => c.opening_id === opening.id),
     officialDocs,
     (r) => `${r.check.says} ${r.check.url}`,
+    officialDoc,
   );
   const [says, url] = route.value?.split(' ') ?? [];
   let destination: string | null = null;
@@ -535,6 +710,9 @@ function verifySource(
       subject: tenantOf(url!),
       check_ids: route.ids,
     });
+  } else if (source.url && otherPosting(source.url, url!)) {
+    states.route = 'unverified';
+    add('route', 'destination_other_posting', 'investigate', { check_ids: route.ids });
   } else {
     destination = url!;
     states.route = says === 'available' ? 'verified' : 'negative';
@@ -579,10 +757,7 @@ function verifySource(
   if (input.evaluation.strategy !== 'primary' && input.evaluation.strategy !== 'supplemental') {
     const payer = v.settle(
       v.newest('payer', (c) => c.organization_id === org.id),
-      (r) =>
-        v
-          .docsOf(r)
-          .some((d) => d.source_id !== source.source_id && !intermediaries.has(d.source_id)),
+      (r) => v.docsOf(r).some(apart),
       (r) => r.check.says,
     );
     if (!simple('payer', payer, 'verified') && payer.value) {
@@ -597,11 +772,14 @@ function verifySource(
     for (const term of uniq([...TERMS_NEEDED, ...recorded])) {
       const t = v.settle(
         v.newest('term', (c) => c.opening_id === opening.id && c.term === term),
-        () => true,
+        // A broker's account of the client's terms settles none of them.
+        officialDocs,
         (r) => r.check.says,
+        officialDoc,
       );
       const more = { subject: term, check_ids: t.ids, profile_ids: [] };
-      termStates.push(t.state === 'verified' && t.value !== 'acceptable' ? 'negative' : t.state);
+      const fine = t.value === 'acceptable' || t.value === 'not_applicable';
+      termStates.push(t.state === 'verified' && !fine ? 'negative' : t.state);
       if (t.state !== 'verified') add('term', `term_${t.state}`, 'investigate', more);
       else if (t.value === 'unclear') add('term', 'term_unclear', 'investigate', more);
       else if (
@@ -610,7 +788,7 @@ function verifySource(
         input.evaluation.strategy === 'deliverable'
       ) {
         add('term', 'automation_forbidden', 'reject', more);
-      } else if (t.value !== 'acceptable') {
+      } else if (!fine) {
         ask(
           v,
           findings,
@@ -625,7 +803,10 @@ function verifySource(
         termStates.includes(s),
       ) ?? 'verified';
   }
-  states.conduct = conduct(v, findings, opening, intermediaries);
+  states.conduct = conduct(v, findings, opening, attributable);
+  // Whatever a damaged text said, for or against, has to be looked up again.
+  if (v.damaged.size)
+    add('listing', 'evidence_damaged', 'investigate', { check_ids: [...v.damaged].sort() });
   return done(submit, [], destination);
 }
 
@@ -641,11 +822,12 @@ export function verifyLead(input: VerifyInput): Decision {
   const best = [...done].sort(
     (a, b) =>
       RANK.indexOf(a.outcome) - RANK.indexOf(b.outcome) ||
-      Number(b.submit_here) - Number(a.submit_here) ||
+      Number(b.may_collect) - Number(a.may_collect) ||
       Number(b.source_id === input.evaluation.source_id) -
         Number(a.source_id === input.evaluation.source_id),
   )[0]!;
   const linked = input.sources.find((s) => s.source_id === best.source_id)!.opening_id;
+  const { duplicate, next_change } = input.evaluation;
   return {
     schema: DECISION_SCHEMA,
     ruleset: DECISION_RULESET,
@@ -655,7 +837,10 @@ export function verifyLead(input: VerifyInput): Decision {
     source_id: best.source_id,
     opening_id: linked,
     organization_id: input.openings.find((o) => o.id === linked)?.organization_id ?? null,
-    destination: best.submit_here ? best.destination : null,
+    destination:
+      best.outcome === 'verified' && best.may_collect && duplicate?.kind !== 'submitted'
+        ? best.destination
+        : null,
     sources: done.map(({ destination, ...s }) => {
       void destination;
       return {
@@ -663,9 +848,11 @@ export function verifyLead(input: VerifyInput): Decision {
         findings: [...s.findings].sort((a, b) => (canonical(a) < canonical(b) ? -1 : 1)),
       };
     }),
-    duplicate: input.evaluation.duplicate,
+    duplicate,
     // Nothing recorded has nothing to expire, but an answer never outlives the week.
-    valid_until: [addDays(input.as_of, 7), ...v.expiries].filter((d) => d > input.as_of).sort()[0]!,
+    valid_until: [addDays(input.as_of, 7), next_change ?? '', ...v.expiries]
+      .filter((d) => d > input.as_of)
+      .sort()[0]!,
     permission_to_contact: false,
   };
 }

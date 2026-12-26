@@ -81,10 +81,11 @@ test('05-A: link a synthetic opening, verify it from saved text only, and see wh
   // Every check stands. The listing itself has not been read, so it stays in review.
   await expect(card.getByText('It uses this job board: Verified')).toBeVisible();
   await expect(card.getByText('The vacancy is open: Verified')).toBeVisible();
-  await expect(card.getByText('Applications could go through here.')).toBeVisible();
+  await expect(card.getByText('Do not apply through here now.')).toBeVisible();
+  await expect(card.getByText('An application could go through here.')).toHaveCount(0);
   await expect(card.getByText('The evaluation still has open points')).toBeVisible();
   await expect(card.getByRole('heading', { level: 3 })).toHaveText('Review');
-  await expect(card.getByRole('definition').last()).toHaveText(BOARD);
+  await expect(card.getByRole('definition').last()).toHaveText('Nowhere right now');
   await page.screenshot({ path: evidence('05-verification.png'), fullPage: true });
   done();
 });

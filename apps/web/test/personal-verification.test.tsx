@@ -64,7 +64,7 @@ const finding = {
 };
 const decision = {
   schema: 'woma.decision/1',
-  ruleset: 'verification/1',
+  ruleset: 'verification/2',
   as_of: '2026-12-21',
   outcome: 'review',
   review: 'owner_choice',
@@ -80,7 +80,7 @@ const decision = {
       source_id: SRC,
       outcome: 'review',
       review: 'owner_choice',
-      submit_here: false,
+      may_collect: true,
       states: { vacancy: 'stale' },
       findings: [finding],
       skipped: [],
@@ -201,8 +201,9 @@ describe('verification panel', () => {
     const card = within(screen.getByRole('group', { name: 'Decision 1' }));
     expect(card.getByRole('heading', { name: 'Out of date: check again' })).toBeInTheDocument();
     expect(card.getByText(/You already applied to this opening/)).toBeInTheDocument();
-    expect(card.getByText(/Do not apply through here/)).toBeInTheDocument();
-    expect(card.getByText('Nowhere verified')).toBeInTheDocument();
+    expect(card.getByText(/The employer uses this publisher/)).toBeInTheDocument();
+    expect(card.getByText(/Do not apply through here now/)).toBeInTheDocument();
+    expect(card.getByText('Nowhere right now')).toBeInTheDocument();
     expect(card.getByText('The vacancy is open: Too old')).toBeInTheDocument();
     expect(card.getByText(/This is in the past \(glass trade\)/)).toBeInTheDocument();
     expect(card.getByText('“Tools”')).toBeInTheDocument();
@@ -213,6 +214,53 @@ describe('verification panel', () => {
       path: '/api/verification/answers',
       body: { answer: 'accept', rationale: 'Long ago', question_key: 'a'.repeat(64) },
     });
+  });
+
+  it.each([
+    ['verified', 'verified', null, true],
+    ['recheck', 'verified', null, false],
+    ['verified', 'verified', { kind: 'submitted', reference: 'history' }, false],
+    ['closed', 'closed', null, false],
+    ['hold', 'hold', null, false],
+    ['review', 'review', null, false],
+    ['reject', 'reject', null, false],
+  ] as const)('standing %s, decided %s: says where to go only when it may', async (...row) => {
+    const [standing, outcome, duplicate, shown] = row;
+    const source = { ...decision.sources[0]!, outcome, review: null, findings: [] };
+    v.decisions = [
+      {
+        id: u(50),
+        number: 1,
+        standing,
+        // Even if an address were left in a stored result, it is not offered.
+        result: {
+          ...decision,
+          outcome,
+          review: null,
+          duplicate,
+          destination: BOARD,
+          sources: [source],
+        },
+      },
+    ];
+    await open();
+    const card = within(screen.getByRole('group', { name: 'Decision 1' }));
+    expect(card.queryByText(/An application could go through here/) !== null).toBe(shown);
+    expect(card.queryByText('Nowhere right now') === null).toBe(shown);
+  });
+
+  it('binds a judgment about the role to one opening', async () => {
+    const user = await open();
+    const form = within(screen.getByRole('form', { name: 'Check' }));
+    await user.selectOptions(form.getByLabelText('Check'), 'conduct');
+    expect(form.queryByLabelText('Judged for this opening')).toBeNull();
+    await user.type(form.getByLabelText('Category of your principle'), 'glass_trade');
+    await user.selectOptions(form.getByLabelText('Would this role contribute'), 'yes');
+    expect(form.getByLabelText('Judged for this opening')).toHaveValue(OPEN);
+    await user.type(form.getByLabelText('Exact words'), 'Tools Engineer');
+    await user.click(form.getByRole('button', { name: 'Record check' }));
+    expect(await screen.findByText(/Check recorded/)).toBeInTheDocument();
+    expect(Check.parse(sent[0]!.body)).toMatchObject({ role_opening_id: OPEN });
   });
 
   it('says when saved text is damaged, and names every generic state in plain words', async () => {

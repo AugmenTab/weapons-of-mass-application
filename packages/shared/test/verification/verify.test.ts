@@ -57,6 +57,7 @@ describe('a verified opening', () => {
         ...w,
         evaluation: {
           ...w.evaluation,
+          lead: { action, review: action === 'review' ? 'owner_choice' : null },
           sources: [
             { source_id: LISTING, action, review: action === 'review' ? 'owner_choice' : null },
           ],
@@ -146,7 +147,7 @@ describe('who may speak for the employer', () => {
     const d = run([...FULL(), second], {
       sources: [listing(), listing({ source_id: REPOST, url: lever })],
     });
-    expect(d.sources.map((s) => [s.outcome, s.submit_here])).toEqual([
+    expect(d.sources.map((s) => [s.outcome, s.may_collect])).toEqual([
       ['verified', true],
       ['verified', true],
     ]);
@@ -160,7 +161,7 @@ describe('who may speak for the employer', () => {
   it('keeps the original open and blocks an unverified recruiter', () => {
     const d = run(FULL(), { sources: [repost(), listing()] });
     expect(d).toMatchObject({ outcome: 'verified', source_id: LISTING });
-    expect(d.sources[0]).toMatchObject({ outcome: 'review', submit_here: false });
+    expect(d.sources[0]).toMatchObject({ outcome: 'review', may_collect: false });
     expect(codes(d, 0)).toEqual(['authority_unverified', 'remote_unverified']);
     const by = (from: string, says: 'authorized' | 'refused' = 'authorized') =>
       rec('authority', from, { source_id: REPOST, says });
@@ -171,7 +172,7 @@ describe('who may speak for the employer', () => {
     expect(alone(by('repost')).outcome).toBe('review');
     expect(alone(by('site', 'refused')).outcome).toBe('review');
     expect(alone(by('site'))).toMatchObject({ outcome: 'verified' });
-    expect(alone(by('site')).sources[0]!.submit_here).toBe(true);
+    expect(alone(by('site')).sources[0]!.may_collect).toBe(true);
   });
 
   it('sends nobody to an address the employer does not control', () => {
@@ -226,6 +227,7 @@ describe('conduct against private rules (invented categories)', () => {
       relation: 'own_activity',
       period: 'current',
       role_contributes: 'yes',
+      role_opening_id: OPEN,
       ...over,
     } as never);
   const judge = (
@@ -364,6 +366,8 @@ describe('what applying would take', () => {
       'confidentiality',
       'ip_assignment',
       'data_destination',
+      'account_restrictions',
+      'sample_authorization',
     ] as const;
     const term = (
       t: (typeof NEEDED)[number],

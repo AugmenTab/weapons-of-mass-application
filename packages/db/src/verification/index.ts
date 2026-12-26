@@ -3,13 +3,15 @@
  * could go. Built only from evidence in the lead store. Records are added and never rewritten, and
  * nothing here writes to the ledger, opens an address or contacts anyone.
  */
-import { and, asc, desc, eq, inArray, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import type { EvaluationResult, Extraction } from '@wma/shared/evaluation';
+import type { SectionItems } from '@wma/shared/owner-profile';
 import {
   AnswerInput,
   Check,
   OpeningInput,
   OrganizationInput,
+  redact,
   RelationInput,
   standing,
   suggestMatches,
@@ -26,6 +28,7 @@ import { loadManifest } from '../owner-profile';
 import { withUserLock } from '../repos/locks';
 import {
   leadAttempts,
+  leadEvaluations,
   leadExtractions,
   leadObservations,
   leads,
@@ -47,6 +50,7 @@ type Table =
   | typeof leadObservations
   | typeof leadExtractions
   | typeof leadAttempts
+  | typeof leadEvaluations
   | typeof organizations
   | typeof organizationRelations
   | typeof openings
@@ -58,7 +62,13 @@ const mine = (t: Table, h: TenantHandle, userId: string) =>
   and(eq(t.tenantId, h.tenantId), eq(t.userId, userId));
 const invalid = (field: string, code: string, message: string) =>
   new LedgerValidationError([{ field, code, message }]);
+const damaged = (o: { body: string | null; sha256: string | null }) =>
+  o.body !== null && sha256Hex(o.body) !== o.sha256;
 const dayOf = (d: Date) => d.toISOString().slice(0, 10);
+
+/** Anything a decision may rest on changes under the owner's lock, so none is made halfway. */
+const locked = <T>(h: TenantHandle, userId: string, fn: (tx: Tx) => Promise<T>) =>
+  withUserLock(h, userId, (lh) => lh.run(fn));
 
 async function mustOwn(
   tx: Tx,
@@ -126,7 +136,7 @@ export async function updateOrganization(
 export async function addRelation(h: TenantHandle, userId: string, input: unknown) {
   const { from_id, to_id, ...body } = RelationInput.parse(input);
   if (from_id === to_id) throw invalid('to_id', 'same_organization', 'Choose two organizations.');
-  return h.run(async (tx) => {
+  return locked(h, userId, async (tx) => {
     await mustOwn(tx, h, userId, organizations, from_id);
     await mustOwn(tx, h, userId, organizations, to_id);
     await checkQuotes(tx, h, userId, body.evidence);
@@ -200,7 +210,7 @@ export async function linkSource(
         sourceId,
         sequence: (last?.sequence ?? 0) + 1,
         openingId: input.opening_id,
-        reason: input.reason,
+        reason: redact(input.reason).text,
       });
     }),
   );
@@ -217,7 +227,11 @@ async function checkQuotes(
   evidence: { observation_id: string; quote: string }[],
 ): Promise<void> {
   const rows = await tx
-    .select({ id: leadObservations.id, body: leadObservations.body })
+    .select({
+      id: leadObservations.id,
+      body: leadObservations.body,
+      sha256: leadObservations.sha256,
+    })
     .from(leadObservations)
     .where(
       and(
@@ -229,9 +243,11 @@ async function checkQuotes(
       ),
     );
   for (const [i, e] of evidence.entries()) {
-    const body = rows.find((r) => r.id === e.observation_id)?.body;
-    if (typeof body !== 'string')
+    const row = rows.find((r) => r.id === e.observation_id);
+    const body = row?.body;
+    if (!row || typeof body !== 'string')
       throw invalid(`evidence.${i}`, 'no_text', 'There is no saved text to quote.');
+    if (damaged(row)) throw invalid(`evidence.${i}`, 'damaged_text', 'This saved text is damaged.');
     const at = body.indexOf(e.quote);
     if (at < 0)
       throw invalid(
@@ -252,6 +268,7 @@ async function checkQuotes(
 export async function recordCheck(h: TenantHandle, userId: string, input: unknown) {
   let check = Check.parse(input);
   if (check.topic === 'route') check = { ...check, url: cleanAddress(check.url) };
+  if (check.note) check = { ...check, note: redact(check.note).text };
   return withUserLock(h, userId, (lh) =>
     lh.run(async (tx) => {
       const scope = {
@@ -262,6 +279,8 @@ export async function recordCheck(h: TenantHandle, userId: string, input: unknow
       if (scope.organizationId) await mustOwn(tx, h, userId, organizations, scope.organizationId);
       if (scope.openingId) await mustOwn(tx, h, userId, openings, scope.openingId);
       if (scope.sourceId) await mustOwn(tx, h, userId, leadSources, scope.sourceId);
+      if (check.topic === 'conduct' && check.role_opening_id)
+        await mustOwn(tx, h, userId, openings, check.role_opening_id);
       await checkQuotes(tx, h, userId, check.evidence);
       const [row] = await tx
         .insert(verificationChecks)
@@ -289,7 +308,7 @@ export async function answerQuestion(
         tenantId: h.tenantId,
         userId,
         questionKey: question_key,
-        body,
+        body: { ...body, rationale: redact(body.rationale).text },
         decidedOn: today,
       }),
     ),
@@ -308,6 +327,7 @@ async function gather(
   userId: string,
   e: EvaluationView,
   principles: VerifyInput['principles'],
+  employers: SectionItems['employers'],
 ): Promise<VerifyInput> {
   const sources = await tx
     .select()
@@ -330,6 +350,14 @@ async function gather(
     .from(leadObservations)
     .where(and(mine(leadObservations, h, userId), inArray(leadObservations.sourceId, sourceIds)))
     .orderBy(leadObservations.sourceId, desc(leadObservations.sequence));
+  const texts = await tx
+    .select({
+      sourceId: leadObservations.sourceId,
+      body: leadObservations.body,
+      sha256: leadObservations.sha256,
+    })
+    .from(leadObservations)
+    .where(and(mine(leadObservations, h, userId), inArray(leadObservations.sourceId, sourceIds)));
   const openingIds = [...new Set(links.flatMap((l) => (l.openingId ? [l.openingId] : [])))];
   const opened = openingIds.length
     ? await tx
@@ -408,6 +436,16 @@ async function gather(
       source_id: e.result.source_id,
       strategy: e.result.strategy,
       duplicate: e.result.duplicate,
+      lead: { action: e.effective.action, review: e.effective.review },
+      next_change:
+        [
+          ...e.decisions.flatMap((d) => (d.expires_on ? [d.expires_on] : [])),
+          ...employers.flatMap((x) =>
+            x.state === 'stated' ? [x.effective_from, x.expires_on ?? ''] : [],
+          ),
+        ]
+          .filter((d) => d > e.as_of)
+          .sort()[0] ?? null,
       sources: e.result.sources.map((s) =>
         // The owner's own decisions count for the source they were made on.
         s.source_id === e.result.source_id
@@ -421,6 +459,7 @@ async function gather(
       url: s.locatorKind === 'url' ? s.locator : null,
       opening_id: links.find((l) => l.sourceId === s.id)?.openingId ?? null,
       failed: looks.find((l) => l.sourceId === s.id)?.outcome ?? null,
+      damaged: texts.some((t) => t.sourceId === s.id && damaged(t)),
     })),
     openings: opened.map((o) => ({
       id: o.id,
@@ -437,8 +476,10 @@ async function gather(
       observation_id: o.id,
       source_id: s.id,
       url: s.locatorKind === 'url' ? s.locator : null,
+      purpose: s.purpose as 'listing' | 'evidence',
       observed_at: o.observedAt.toISOString(),
       sha256: o.sha256!,
+      damaged: damaged(o),
     })),
     principles,
     answers: answers.map((a) => ({
@@ -462,6 +503,7 @@ export interface DecisionView {
 const decisionView = (
   d: typeof verificationDecisions.$inferSelect,
   today: string,
+  changed: boolean,
 ): DecisionView => ({
   id: d.id,
   lead_id: d.leadId,
@@ -469,7 +511,7 @@ const decisionView = (
   number: d.number,
   result: d.result as Decision,
   result_sha256: d.resultSha256,
-  standing: standing(d.result as Decision, today),
+  standing: standing(d.result as Decision, today, changed),
 });
 
 /** Other listings of the same opening, in any lead, count when looking for a repeat. */
@@ -513,9 +555,47 @@ async function openingDuplicate(
   return other ? { kind: 'other_lead', reference: other.leadId } : null;
 }
 
+/** Everything a decision of that day would rest on now. Runs under the lock its caller holds. */
+async function basisNow(
+  lh: TenantHandle,
+  userId: string,
+  leadId: string,
+  asOf: string,
+  deps: LeadDeps,
+): Promise<{ evaluationId: string; input: VerifyInput; result: Decision }> {
+  const e = await evaluate(lh, userId, leadId, asOf, deps);
+  const { items, revisions } = await loadManifest(lh, userId, e.manifest_id);
+  const principles = revisions.principles ? items.principles : null;
+  const input = await lh.run((tx) => gather(tx, lh, userId, e, principles, items.employers));
+  if (input.evaluation.duplicate?.kind !== 'submitted') {
+    const more = await openingDuplicate(
+      lh,
+      userId,
+      leadId,
+      input.openings.map((o) => o.id),
+    );
+    input.evaluation.duplicate = more ?? input.evaluation.duplicate;
+  }
+  const result = verifyLead(input);
+  // Answers to questions this lead never asked are not part of it.
+  const asked = new Set(result.sources.flatMap((s) => s.findings.map((f) => f.question_key)));
+  input.answers = input.answers.filter((a) => asked.has(a.question_key));
+  return { evaluationId: e.id, input, result };
+}
+
+async function newestDecision(tx: Tx, h: TenantHandle, userId: string, leadId: string) {
+  const [last] = await tx
+    .select()
+    .from(verificationDecisions)
+    .where(and(mine(verificationDecisions, h, userId), eq(verificationDecisions.leadId, leadId)))
+    .orderBy(desc(verificationDecisions.number))
+    .limit(1);
+  return last;
+}
+
 /**
- * Judges the lead again from its newest text, then verifies it. Frozen with its whole input, so an
- * old decision can always be computed again.
+ * Judges the lead again from its newest text, then verifies it, all under one lock, so nothing can
+ * change in between. Frozen with its whole input, so an old decision can always be computed again.
  */
 export async function verify(
   h: TenantHandle,
@@ -524,41 +604,19 @@ export async function verify(
   deps: LeadDeps,
 ): Promise<DecisionView> {
   const today = dayOf(deps.now());
-  const e = await evaluate(h, userId, leadId, today, deps);
-  const { items, revisions } = await loadManifest(h, userId, e.manifest_id);
-  const principles = revisions.principles ? items.principles : null;
   return withUserLock(h, userId, async (lh) => {
-    const input = await lh.run((tx) => gather(tx, h, userId, e, principles));
-    if (input.evaluation.duplicate?.kind !== 'submitted') {
-      const more = await openingDuplicate(
-        lh,
-        userId,
-        leadId,
-        input.openings.map((o) => o.id),
-      );
-      input.evaluation.duplicate = more ?? input.evaluation.duplicate;
-    }
-    const result = verifyLead(input);
-    const inputSha256 = sha256Hex(
-      canonicalJson({ ruleset: result.ruleset, evaluation: e.id, input }),
-    );
+    const { evaluationId, input, result } = await basisNow(lh, userId, leadId, today, deps);
+    const inputSha256 = sha256Hex(canonicalJson({ ruleset: result.ruleset, input }));
     return lh.run(async (tx) => {
-      const [last] = await tx
-        .select()
-        .from(verificationDecisions)
-        .where(
-          and(mine(verificationDecisions, h, userId), eq(verificationDecisions.leadId, leadId)),
-        )
-        .orderBy(desc(verificationDecisions.number))
-        .limit(1);
-      if (last?.inputSha256 === inputSha256) return decisionView(last, today);
+      const last = await newestDecision(tx, h, userId, leadId);
+      if (last?.inputSha256 === inputSha256) return decisionView(last, today, false);
       const [row] = await tx
         .insert(verificationDecisions)
         .values({
           tenantId: h.tenantId,
           userId,
           leadId,
-          evaluationId: e.id,
+          evaluationId,
           number: (last?.number ?? 0) + 1,
           input,
           inputSha256,
@@ -566,9 +624,41 @@ export async function verify(
           resultSha256: sha256Hex(canonicalJson(result)),
         })
         .returning();
-      return decisionView(row!, today);
+      return decisionView(row!, today, false);
     });
   });
+}
+
+class Undo extends Error {}
+
+/**
+ * The newest decision and what it is worth now. It is worked out again by the same steps and
+ * compared, then undone, so a read leaves nothing behind. Anything it rested on counts: evidence,
+ * links, checks, profile, eligibility, answers, damage and repeats. Later steps must ask this.
+ */
+export async function currentDecision(
+  h: TenantHandle,
+  userId: string,
+  leadId: string,
+  deps: LeadDeps,
+): Promise<DecisionView | null> {
+  const today = dayOf(deps.now());
+  const last = await h.run((tx) => newestDecision(tx, h, userId, leadId));
+  if (!last) return null;
+  const dated = decisionView(last, today, false);
+  if (dated.standing === 'recheck') return dated;
+  let now = '';
+  try {
+    await withUserLock(h, userId, async (lh) => {
+      const { result, input } = await basisNow(lh, userId, leadId, dated.result.as_of, deps);
+      now = sha256Hex(canonicalJson({ ruleset: result.ruleset, input }));
+      throw new Undo();
+    });
+  } catch (e) {
+    // What can no longer be judged at all, such as a damaged listing, does not stand either.
+    if (!(e instanceof Undo) && !(e instanceof LedgerValidationError)) throw e;
+  }
+  return decisionView(last, today, now !== last.inputSha256);
 }
 
 export async function reproduceDecision(h: TenantHandle, userId: string, id: string) {
@@ -618,10 +708,32 @@ async function suggestions(
         eq(leadSources.id, leadObservations.sourceId),
       ),
     )
-    .where(and(mine(leadExtractions, h, userId), eq(leadSources.purpose, 'listing')))
+    .where(
+      and(
+        mine(leadExtractions, h, userId),
+        eq(leadSources.purpose, 'listing'),
+        // Drafts nobody checked and summaries say nothing certain about who is hiring.
+        sql`${leadExtractions.body}->>'reviewed' = 'true'`,
+        sql`${leadExtractions.body}->>'form' = 'listing'`,
+      ),
+    )
     .orderBy(leadExtractions.observationId, desc(leadExtractions.revision));
+  const judged = await tx
+    .selectDistinctOn([leadEvaluations.leadId])
+    .from(leadEvaluations)
+    .where(mine(leadEvaluations, h, userId))
+    .orderBy(leadEvaluations.leadId, desc(leadEvaluations.number));
+  // Only listings that went through the early screen and were not excluded by it.
+  const screened = new Set(
+    judged.flatMap((e) =>
+      (e.result as EvaluationResult).sources.flatMap((s) =>
+        s.screening && s.screening.status !== 'reject' ? [s.source_id] : [],
+      ),
+    ),
+  );
   const newest = new Map<string, (typeof rows)[number]>();
   for (const r of rows) {
+    if (!screened.has(r.s.id) || damaged(r.o)) continue;
     if ((newest.get(r.s.id)?.o.sequence ?? 0) < r.o.sequence) newest.set(r.s.id, r);
   }
   const links = await newestLink(tx, h, userId, [...newest.keys()]);
@@ -632,10 +744,16 @@ async function suggestions(
       a?.evidence[0] ? o.body!.slice(a.evidence[0].start, a.evidence[0].end) : null;
     const party = (role: string) =>
       list.flatMap((a) => (a.kind === 'party' && a.role === role ? [a.name] : []))[0];
+    // An agency's own name is no name for a client it does not give.
+    const hidden = list.some(
+      (a) =>
+        (a.kind === 'party_withheld' && a.role === 'end_client') ||
+        (a.kind === 'hiring_for' && a.value !== 'own_team'),
+    );
     return {
       source_id: s.id,
       url: s.locatorKind === 'url' ? s.locator : null,
-      organization: party('end_client') ?? party('employer') ?? null,
+      organization: party('end_client') ?? (hidden ? null : party('employer')) ?? null,
       title: words(list.find((a) => a.kind === 'title')),
       requisition: REQUISITION.exec(o.body!)?.[1] ?? null,
     };
@@ -657,8 +775,9 @@ export async function leadVerification(
   leadId: string,
   deps: LeadDeps,
 ) {
+  await h.run((tx) => mustOwn(tx, h, userId, leads, leadId));
+  const newest = await currentDecision(h, userId, leadId, deps);
   return h.run(async (tx) => {
-    await mustOwn(tx, h, userId, leads, leadId);
     const sources = await tx
       .select()
       .from(leadSources)
@@ -744,14 +863,15 @@ export async function leadVerification(
             (c.organizationId && theirs.has(c.organizationId)),
         )
         .map((c) => ({ id: c.id, recorded_at: c.createdAt.toISOString(), check: c.body as Check })),
-      decisions: decisions.map((d) => decisionView(d, today)),
+      // Only the newest can stand. The ones before it are history.
+      decisions: decisions.map((d) =>
+        d.id === newest?.id ? newest : decisionView(d, today, true),
+      ),
       /** Nothing is ever deleted; what is missing or damaged is said. */
       evidence: {
         kept: obs.filter((o) => o.body !== null).length,
         failed_looks: obs.filter((o) => o.body === null).length,
-        damaged: obs
-          .filter((o) => o.body !== null && sha256Hex(o.body) !== o.sha256)
-          .map((o) => o.id),
+        damaged: obs.filter(damaged).map((o) => o.id),
         unfinished_reads: attempts.filter((a) => a.status === 'started').length,
       },
     };

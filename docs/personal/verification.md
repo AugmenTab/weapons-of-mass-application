@@ -13,26 +13,30 @@ The **Verification** part of a lead appears after its first evaluation.
 
 | Result | Meaning |
 |---|---|
-| Verified for now | Eligible, and every check stands |
+| Verified for now | Eligible on every listing of the job, and every check stands |
 | Hold | The same, but the application form is down for the moment |
 | Review | Something is missing, out of date, contradictory or yours to decide |
 | Closed | The employer says the vacancy is gone |
 | Reject | Excluded by the evaluation or by one of your rules |
-| Out of date | It was decided too long ago to act on |
+| Out of date | It is too old, or something it rested on has changed |
 
-None of these allows contacting anyone.
+None of these allows contacting anyone. An address to apply to is shown only for an opening that is verified today and that you have not applied to. That a publisher may collect applications is said separately.
+
+A reason against the job on one listing, an open question about the job, or your own skip holds for every copy of it. A listing that is excluded only for itself, such as an anonymous repost, leaves an independent original usable.
 
 ## Who may speak for whom
 
-- A listing cannot confirm its own employer.
-- A job board counts once the employer's own site links to exactly that board. A similar name on the same service is a different board.
+- No listing can confirm its employer, including one on the employer's own site. It takes a page somebody else put up: its own site and its boards are its own word.
+- A "no" from the employer counts even when the same record quotes other pages, and an expired or weak one stays open until something newer clears it.
+- What the employer says about remote work counts for the opening, whoever lists it. A direct listing needs no second confirmation, but a contradiction reopens it.
+- A job board counts once the employer's own site links to exactly that board. A similar name on the same service is a different board, and an address that names two boards counts for neither.
 - An agency or another site may take applications only if the employer's own site says so. Until then the original stays usable and the agency does not.
 - An application address must belong to the employer or a board it uses.
-- For paid work, who pays needs evidence apart from the listing and any broker, and each material term is checked.
+- For paid work, who pays needs evidence apart from the listing and any broker, and each material term needs the client's own words or an explicit *does not apply*. A broker's account of them settles nothing.
 
 ## How long evidence counts
 
-Counted from when the text was seen, or until the date you entered if that is sooner: where to apply 3 days; vacancy 7; remote work and what applying takes 14; authority, payer and terms 30; organization, board and conduct 180. A decision ends with the first of its checks, and after a week at the latest.
+Counted from when the text was seen, or until the date you entered if that is sooner: where to apply 3 days; vacancy 7; remote work and what applying takes 14; authority, payer and terms 30; organization, board and conduct 180. A decision ends with the first of its checks, with the next change that is already on record, and after a week at the latest. It also ends as soon as evidence, a link, a check, your profile or an answer it rests on changes.
 
 A newer record corrects an older one from the same source. Different sources that disagree are shown together.
 
@@ -42,11 +46,13 @@ Your principles stay in your private profile. Evidence is filed under a neutral 
 
 - Only documented acts of the organization count. There is no way to record anything about who works there, and where they live never counts.
 - An incidental connection does not exclude.
+- Findings keep their scope. Something about one division neither excludes nor clears another, and a listing that does not mention a matter clears nobody.
+- Whether a role would contribute is recorded for one opening.
 - Past, unclear or indirect matters are questions for you, not findings.
 - Something about a parent, a former parent or an earlier name is shown and never carried over.
 - *Not looked into* is not a pass. Neither is a weak impression that there was nothing, nor a profile without approved principles.
 
-Your answer holds for that exact rule, scope and evidence. When one changes, you are asked again.
+Your answer holds for that exact opening, rule, scope and evidence. When one changes, you are asked again.
 
 ## What is kept
 
@@ -54,8 +60,8 @@ Everything is in the database and in your encrypted backup. Records are only add
 
 ## Reading pages automatically
 
-`acquire` in `packages/db/src/verification/acquire.ts` defines how a future reader would behave: attempts on record first, three tries for outages, none after a refusal, no redirects to somebody else's page and no older copies. WoMA contains no such reader and nothing calls this. Tests use a scripted one.
+`acquire` in `packages/db/src/verification/acquire.ts` defines how a future reader would behave: each try claimed on record first so two readers never read twice, three tries and nine requests in all, none after a refusal, no redirects to another page or posting, no older copies and no answers that arrive after their claim ran out. WoMA contains no such reader and nothing calls this. Tests use a scripted one.
 
 ## For later phases
 
-Use `standing(decision, today)` from `@wma/shared/verification`, not the stored `outcome`. `duplicate` is separate and must stop a repeat whatever the outcome.
+Use `currentDecision` from `packages/db/src/verification`, not the stored `outcome`. `duplicate` is separate and must stop a repeat whatever the outcome.

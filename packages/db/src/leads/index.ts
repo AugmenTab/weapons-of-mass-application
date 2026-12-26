@@ -149,7 +149,11 @@ export async function insertObservation(
   if (o.text !== undefined && (o.text.includes('\0') || /\p{Surrogate}/u.test(o.text))) {
     throw invalid('text', 'invalid_text', 'The text contains a broken character.');
   }
-  const requestSha256 = sha256Hex(canonicalJson({ sourceId, ...o }));
+  const kept = o.text === undefined ? null : redact(o.text);
+  // Not even a digest is made of anything that was cut.
+  const requestSha256 = sha256Hex(
+    canonicalJson({ sourceId, ...o, ...(kept ? { text: kept.text } : {}) }),
+  );
   const [replay] = await tx
     .select()
     .from(leadObservations)
@@ -164,7 +168,6 @@ export async function insertObservation(
     .where(and(mine(leadObservations, h, userId), eq(leadObservations.sourceId, sourceId)))
     .orderBy(desc(leadObservations.sequence))
     .limit(1);
-  const kept = o.text === undefined ? null : redact(o.text);
   const now = deps.now();
   const observedAt = o.observed_at ? new Date(o.observed_at) : now;
   if (observedAt > now)
@@ -214,7 +217,18 @@ export async function createLead(h: TenantHandle, userId: string, input: NewLead
   if (!input.source.url && !input.text) {
     throw invalid('text', 'nothing_supplied', 'Paste the text, or give the address.');
   }
-  const requestSha256 = sha256Hex(canonicalJson(input));
+  const label = redact(input.label).text;
+  const requestSha256 = sha256Hex(
+    canonicalJson({
+      ...input,
+      label,
+      source: {
+        ...input.source,
+        ...(input.source.url ? { url: cleanAddress(input.source.url) } : {}),
+      },
+      ...(input.text === undefined ? {} : { text: redact(input.text).text }),
+    }),
+  );
   return withUserLock(h, userId, (lh) =>
     lh.run(async (tx) => {
       const [replay] = await tx
@@ -232,7 +246,7 @@ export async function createLead(h: TenantHandle, userId: string, input: NewLead
           userId,
           requestKey: input.request_key,
           requestSha256,
-          label: input.label,
+          label,
           context,
         })
         .returning();
@@ -689,7 +703,12 @@ export async function evaluate(
           .orderBy(asc(leadSources.createdAt), asc(leadSources.id));
         const ids = sources.map((s) => s.id);
         const obs = await tx
-          .select({ id: leadObservations.id, sourceId: leadObservations.sourceId })
+          .select({
+            id: leadObservations.id,
+            sourceId: leadObservations.sourceId,
+            body: leadObservations.body,
+            sha256: leadObservations.sha256,
+          })
           .from(leadObservations)
           .where(and(mine(leadObservations, h, userId), inArray(leadObservations.sourceId, ids)))
           .orderBy(asc(leadObservations.sequence));
@@ -717,6 +736,13 @@ export async function evaluate(
             'text',
             'no_evidence',
             'An address alone cannot be judged. Paste the text first.',
+          );
+        }
+        if (obs.some((o) => o.body !== null && sha256Hex(o.body) !== o.sha256)) {
+          throw invalid(
+            'text',
+            'damaged_text',
+            'A saved text of this lead is damaged. Restore a backup.',
           );
         }
         // In revision order, so the newest one wins. Facts the owner checked are not replaced by a
@@ -811,7 +837,8 @@ export async function decide(
   input: unknown,
   deps: LeadDeps,
 ): Promise<EvaluationView> {
-  const body = OwnerDecision.parse(input);
+  const parsed = OwnerDecision.parse(input);
+  const body = { ...parsed, rationale: redact(parsed.rationale).text };
   const today = dayOf(deps.now());
   if (body.expires_on && body.expires_on <= today) {
     throw invalid('expires_on', 'already_expired', 'Choose a later day.');

@@ -2,7 +2,8 @@ import type { EvaluationResult, SkippedCheck } from '../evaluation';
 import type { Topic } from './contract';
 
 export const DECISION_SCHEMA = 'woma.decision/1';
-export const DECISION_RULESET = 'verification/1';
+/** 2: one lead-wide eligibility, scoped corrections and exact tenants. 1 was never released. */
+export const DECISION_RULESET = 'verification/2';
 
 /**
  * `verified`: eligible, and every check stands for now. `hold`: the same, but the way to apply is
@@ -30,8 +31,11 @@ export interface SourceVerification {
   source_id: string;
   outcome: Outcome;
   review: 'investigate' | 'owner_choice' | null;
-  /** Whether an application could go through this publisher. */
-  submit_here: boolean;
+  /**
+   * Whether the employer lets this publisher collect applications. About the publisher only: a
+   * closed or excluded opening keeps it, and it never says that one could be sent now.
+   */
+  may_collect: boolean;
   states: Partial<Record<Topic, CheckState>>;
   findings: VerificationFinding[];
   skipped: SkippedCheck[];
@@ -47,7 +51,7 @@ export interface Decision {
   source_id: string;
   opening_id: string | null;
   organization_id: string | null;
-  /** Where an application would go, once somebody decides to make one. */
+  /** Where an application would go. Only for a `verified` opening nobody applied to yet. */
   destination: string | null;
   sources: SourceVerification[];
   /** Separate from the outcome. A repeat keeps its reasons and must not be acted on again. */
@@ -57,6 +61,15 @@ export interface Decision {
   permission_to_contact: false;
 }
 
-/** What a stored decision is worth today. Later steps must ask this, not read `outcome`. */
-export const standing = (d: Pick<Decision, 'outcome' | 'as_of' | 'valid_until'>, today: string) =>
-  today >= d.valid_until || today < d.as_of ? ('recheck' as const) : d.outcome;
+/**
+ * What a stored decision is worth today. `changed` says whether anything it rested on is different
+ * now, which only the store can tell. Later steps must ask the store, not read `outcome`.
+ */
+export const standing = (
+  d: Pick<Decision, 'outcome' | 'as_of' | 'valid_until' | 'ruleset'>,
+  today: string,
+  changed = false,
+): Outcome | 'recheck' =>
+  changed || d.ruleset !== DECISION_RULESET || today >= d.valid_until || today < d.as_of
+    ? 'recheck'
+    : d.outcome;

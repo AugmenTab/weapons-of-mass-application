@@ -121,6 +121,14 @@ async function seedLead(pool: pg.Pool, o: { id: string; userId: string }) {
   );
 }
 
+/** A read that phase 05 began and never finished. */
+const seedAttempt = (pool: pg.Pool, o: { id: string; userId: string }) =>
+  pool.query(
+    `insert into lead_attempts (tenant_id, user_id, source_id, request_key, status, tries)
+     select tenant_id, user_id, id, 'old-read-1', 'started', 1 from lead_sources where tenant_id = $1 and user_id = $2`,
+    [o.id, o.userId],
+  );
+
 describe('upgrade of an instance already in use', () => {
   it.each<[string, string, string[]]>([
     [
@@ -130,6 +138,7 @@ describe('upgrade of an instance already in use', () => {
     ],
     ['before phase 04, with an approved profile', '0026_owner_profile', ['leads', 'openings']],
     ['before phase 05, with an evaluated lead', '0027_leads', ['openings', 'verification_checks']],
+    ['with an unfinished read from before reads were claimed', '0028_verification', []],
   ])(
     '%s: adds tables only, and every earlier row keeps every byte',
     async (_n, tag, expected) => {
@@ -169,7 +178,8 @@ describe('upgrade of an instance already in use', () => {
           deps,
         );
         if (tag !== '0024_reports') await approveAll(o, deps.now);
-        if (tag === '0027_leads') await seedLead(pool, o);
+        if (tag >= '0027_leads') await seedLead(pool, o);
+        if (tag === '0028_verification') await seedAttempt(pool, o);
         const everything = async () => {
           const { rows } = await pool.query<{ name: string }>(
             `select table_name as name from information_schema.tables
@@ -195,6 +205,7 @@ describe('upgrade of an instance already in use', () => {
         const ADDED: Record<string, Record<string, unknown>> = {
           lead_sources: { purpose: 'listing' },
           lead_observations: { removed: 0 },
+          lead_attempts: { lease_token: null, lease_until: null, requests: 0 },
         };
         for (const [t, rows] of Object.entries(before)) {
           const parse = (list: string[], extra = {}) =>

@@ -103,8 +103,10 @@ export const Check = z.discriminatedUnion('topic', [
     /** `none_found`: looked, and found nothing. */
     relation: z.union([RelationKind, z.literal('none_found'), z.literal('unclear')]),
     period: z.enum(['current', 'historical', 'discontinued', 'unresolved']),
-    /** Whether this kind of role would contribute to it. */
+    /** Whether the role below would contribute to it. */
     role_contributes: z.enum(['yes', 'no', 'unknown']),
+    /** The one opening that was judged for. It says nothing about any other role there. */
+    role_opening_id: Id.nullable().default(null),
   }),
   z.strictObject({
     ...common,
@@ -125,7 +127,7 @@ export const Check = z.discriminatedUnion('topic', [
     topic: z.literal('term'),
     opening_id: Id,
     term: TermTopic,
-    says: z.enum(['acceptable', 'restrictive', 'forbidden', 'unclear']),
+    says: z.enum(['acceptable', 'restrictive', 'forbidden', 'unclear', 'not_applicable']),
   }),
 ]);
 export type Check = z.infer<typeof Check>;
