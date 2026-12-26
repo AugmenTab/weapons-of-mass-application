@@ -55,7 +55,32 @@ export function applicationRoutes(filesDir: string | null | undefined): Hono<Per
     return c.json({
       packets: await applications.listPackets(handle, userId, deps(c)),
       attempts: await applications.listAttempts(handle, userId),
+      grant: await applications.currentGrant(handle, userId, deps(c)),
+      last_pass: await applications.latestPass(handle, userId),
     });
+  });
+  r.get('/grant/options', async (c) => {
+    const { handle, userId } = c.get('session');
+    const { resume, items } = await applications.grantOptions(handle, userId, deps(c));
+    return c.json({ resume, items });
+  });
+  r.post('/grant', async (c) => {
+    const { handle, userId } = c.get('session');
+    try {
+      return c.json(await applications.grant(handle, userId, await jsonBody(c), deps(c)), 201);
+    } catch (e) {
+      if (!(e instanceof applications.GrantError)) throw e;
+      const message =
+        e.code === 'no_resume'
+          ? 'File your resume as evidence first, as a PDF with the label Resume.'
+          : 'Your profile changed. Look at the list again.';
+      return c.json({ code: e.code, message }, 409);
+    }
+  });
+  r.post('/grant/revoke', async (c) => {
+    const { handle, userId } = c.get('session');
+    await applications.revokeGrant(handle, userId, deps(c));
+    return c.json({ ok: true });
   });
   r.post('/packets/:id/authorize', async (c) => {
     const { handle, userId } = c.get('session');

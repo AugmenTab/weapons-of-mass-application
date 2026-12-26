@@ -5,7 +5,21 @@
  */
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { dedupeKey, hasJobKey } from '@wma/shared';
 import type { LeadContext } from '@wma/shared/evaluation';
 import { planPacket, type FormField, type PacketPlan } from '@wma/shared/application';
@@ -27,7 +41,9 @@ import {
   applicationAuthorizations,
   applicationEvents,
   applicationPackets,
+  applicationRuns,
   applications,
+  discoveryRuns,
   jobs,
   ledgerBlobs,
   ledgerEvidence,
@@ -42,6 +58,9 @@ import {
   users,
 } from '../schema';
 import { currentDecision } from '../verification';
+import { grantBody, liveGrant, misfit } from './grants';
+
+export * from './grants';
 
 /** `/1` had neither the hidden values nor what each control sends, so it is not sent any more. */
 export const PACKET_SCHEMA = 'woma.packet/2';
@@ -120,12 +139,17 @@ export type RefusalCode =
   | 'already_applied'
   | 'already_tried'
   | 'daily_limit'
+  | 'outside_grant'
   | 'attempt_lost'
   | 'wrong_state'
   | 'receipt_mismatch';
 /** Nothing was sent and nothing may be, for this reason. */
 export class ApplicationRefusedError extends Error {
-  constructor(readonly code: RefusalCode) {
+  constructor(
+    readonly code: RefusalCode,
+    /** For `outside_grant`: what is not covered. */
+    readonly detail: string | null = null,
+  ) {
     super(`application refused: ${code}`);
     this.name = 'ApplicationRefusedError';
   }
@@ -292,7 +316,10 @@ const packetView = (p: PacketRow) => ({
 });
 export type PacketView = ReturnType<typeof packetView>;
 
-/** The words that may still be used: not taken back, not over, and never used for an attempt. */
+/**
+ * The owner's own words that may still be used: not taken back, not over, and never used for an
+ * attempt. What a standing permission gave is not among them: it belongs to the pass that asked.
+ */
 async function liveWords(tx: Tx, h: TenantHandle, userId: string, now: Date) {
   const words = await tx
     .select()
@@ -301,6 +328,7 @@ async function liveWords(tx: Tx, h: TenantHandle, userId: string, now: Date) {
       and(
         mine(applicationAuthorizations, h, userId),
         isNull(applicationAuthorizations.revokedAt),
+        isNull(applicationAuthorizations.grantId),
         gt(applicationAuthorizations.expiresAt, now),
       ),
     )
@@ -346,6 +374,67 @@ export async function authorize(
     }),
   );
 }
+/** How long a word given under a grant holds: long enough for the pass that asked. */
+const GRANTED_MS = 3600_000;
+/**
+ * Asks the standing permission for this packet. The answer is again a word for one packet, once.
+ * Nothing else turns a decision about a lead into one to send.
+ */
+export async function authorizeByGrant(
+  h: TenantHandle,
+  userId: string,
+  packetId: string,
+  deps: LedgerDeps,
+): Promise<{ id: string }> {
+  return withUserLock(h, userId, (lh) =>
+    lh.run(async (tx) => {
+      const g = await liveGrant(tx, h, userId, deps);
+      if (!g) throw new ApplicationRefusedError('not_authorized');
+      const p = await packet(tx, h, userId, packetId);
+      if ((await newestPacket(tx, h, userId, p.openingId))?.id !== p.id)
+        throw new ApplicationRefusedError('packet_replaced');
+      if (isOld(p)) throw new ApplicationRefusedError('packet_outdated');
+      if (bodyOf(p).blocks.length) throw new ApplicationRefusedError('packet_blocked');
+      await covered(tx, lh, userId, g, p, deps);
+      const end = Math.min(g.expiresAt.getTime(), deps.now().getTime() + GRANTED_MS);
+      const [row] = await tx
+        .insert(applicationAuthorizations)
+        .values({
+          tenantId: h.tenantId,
+          userId,
+          packetId,
+          grantId: g.id,
+          expiresAt: new Date(end),
+        })
+        .returning();
+      return { id: row!.id };
+    }),
+  );
+}
+async function covered(
+  tx: Tx,
+  lh: TenantHandle,
+  userId: string,
+  g: NonNullable<Awaited<ReturnType<typeof liveGrant>>>,
+  p: PacketRow,
+  deps: LedgerDeps,
+) {
+  const [org] = await tx
+    .select({ domain: organizations.domain })
+    .from(openings)
+    .innerJoin(
+      organizations,
+      and(
+        eq(organizations.tenantId, openings.tenantId),
+        eq(organizations.id, openings.organizationId),
+      ),
+    )
+    .where(and(eq(openings.tenantId, lh.tenantId), eq(openings.id, p.openingId)));
+  const { revisions } = await freezeManifest(lh, userId, day(deps.now()));
+  const why = misfit(grantBody(g), bodyOf(p), { domain: org?.domain ?? null, revisions });
+  if (why) throw new ApplicationRefusedError('outside_grant', why);
+}
+
 /** Takes the word for a packet back, whichever one was named: none for that packet is left. */
 export async function revoke(h: TenantHandle, userId: string, id: string, deps: LedgerDeps) {
   await withUserLock(h, userId, (lh) =>
@@ -398,7 +487,7 @@ async function maySend(
   authorizationId: string,
   own: string | null,
   deps: LedgerDeps,
-): Promise<PacketRow> {
+): Promise<{ p: PacketRow; per_day: number }> {
   const refuse = (code: RefusalCode): never => {
     throw new ApplicationRefusedError(code);
   };
@@ -412,6 +501,9 @@ async function maySend(
       ),
     );
   if (!auth || auth.revokedAt || auth.expiresAt <= deps.now()) return refuse('not_authorized');
+  // Read again, not trusted from when the word was given.
+  const g = auth.grantId ? await liveGrant(tx, lh, userId, deps, auth.grantId) : null;
+  if (auth.grantId && !g) return refuse('not_authorized');
   const p = await packet(tx, lh, userId, auth.packetId);
   const b = bodyOf(p);
   if (sha256Hex(canonicalJson(b)) !== p.sha256) return refuse('packet_replaced');
@@ -459,7 +551,8 @@ async function maySend(
   if (decision?.standing !== 'verified' || decision.result.opening_id !== p.openingId)
     refuse('not_verified');
   if (decision!.result.destination !== b.destination) refuse('destination_changed');
-  return p;
+  if (g) await covered(tx, lh, userId, g, p, deps);
+  return { p, per_day: g?.perDay ?? Infinity };
 }
 
 /** Whether any history, by hand or by the earlier app, already has this posting or this role. */
@@ -529,7 +622,7 @@ export async function reserve(
   deps: LedgerDeps,
 ): Promise<{ id: string; token: string; packet: PacketView }> {
   return locked(h, userId, async (tx, lh) => {
-    const p = await maySend(tx, lh, userId, input.authorization_id, null, deps);
+    const { p, per_day } = await maySend(tx, lh, userId, input.authorization_id, null, deps);
     const now = deps.now();
     const [today] = await tx
       .select({ n: sql<number>`count(*)::int` })
@@ -541,7 +634,8 @@ export async function reserve(
           gte(applicationAttempts.reservedAt, new Date(now.getTime() - 24 * 3600_000)),
         ),
       );
-    if (today!.n >= input.per_day) throw new ApplicationRefusedError('daily_limit');
+    if (today!.n >= Math.min(input.per_day, per_day))
+      throw new ApplicationRefusedError('daily_limit');
     const token = randomUUID();
     const [a] = await tx
       .insert(applicationAttempts)
@@ -944,15 +1038,30 @@ export async function listAttempts(h: TenantHandle, userId: string) {
       userId,
       acknowledged.map(({ a }) => linkKey(a.id)),
     );
+    const granted = new Set(
+      (
+        await tx
+          .select({ id: applicationAuthorizations.id })
+          .from(applicationAuthorizations)
+          .where(
+            and(
+              mine(applicationAuthorizations, h, userId),
+              isNotNull(applicationAuthorizations.grantId),
+            ),
+          )
+      ).map((x) => x.id),
+    );
     return rows.map(({ a, p }) => ({
       id: a.id,
       lead_id: p.leadId,
+      opening_id: p.openingId,
       employer: bodyOf(p).employer,
       title: bodyOf(p).title,
       destination: bodyOf(p).destination,
       state: a.state as AttemptState,
       packet: { revision: p.revision, sha256: p.sha256 },
       authorization_id: a.authorizationId,
+      by_grant: granted.has(a.authorizationId),
       sending_at: a.sendingAt?.toISOString() ?? null,
       receipt: a.receipt as Receipt | null,
       activity_id: a.activityId,
@@ -961,26 +1070,6 @@ export async function listAttempts(h: TenantHandle, userId: string) {
         .filter((e) => e.attemptId === a.id)
         .map((e) => ({ state: e.state as AttemptState, detail: e.detail, at: e.at.toISOString() })),
     }));
-  });
-}
-
-/** The newest PDF the owner filed as a resume. Null when there is none. */
-export async function latestResume(h: TenantHandle, userId: string): Promise<string | null> {
-  return h.run(async (tx) => {
-    const [f] = await tx
-      .select({ id: ledgerEvidence.id })
-      .from(ledgerEvidence)
-      .where(
-        and(
-          eq(ledgerEvidence.tenantId, h.tenantId),
-          eq(ledgerEvidence.userId, userId),
-          eq(ledgerEvidence.label, 'resume'),
-          eq(ledgerEvidence.mediaType, 'application/pdf'),
-        ),
-      )
-      .orderBy(desc(ledgerEvidence.createdAt), desc(ledgerEvidence.id))
-      .limit(1);
-    return f?.id ?? null;
   });
 }
 
@@ -1042,4 +1131,85 @@ export async function settleByOwner(
     text: said.text,
   };
   return settle(h, userId, id, { state: 'acknowledged', receipt }, deps);
+}
+
+/** A pass that broke off is taken over after this long. */
+const RUN_LEASE_MS = 15 * 60_000;
+const ownRun = (h: TenantHandle, userId: string) =>
+  and(eq(applicationRuns.tenantId, h.tenantId), eq(applicationRuns.userId, userId));
+/**
+ * The pass after the newest finished discovery run, for one worker. Null when it was made, another
+ * worker is at it, or nothing was read yet.
+ */
+export async function claimPass(
+  h: TenantHandle,
+  userId: string,
+  deps: LedgerDeps,
+): Promise<string | null> {
+  return withUserLock(h, userId, (lh) =>
+    lh.run(async (tx) => {
+      const [run] = await tx
+        .select({ id: discoveryRuns.id })
+        .from(discoveryRuns)
+        .where(
+          and(
+            eq(discoveryRuns.tenantId, h.tenantId),
+            eq(discoveryRuns.userId, userId),
+            inArray(discoveryRuns.status, ['finished', 'partial']),
+          ),
+        )
+        .orderBy(desc(discoveryRuns.startedAt), desc(discoveryRuns.id))
+        .limit(1);
+      if (!run) return null;
+      const now = deps.now();
+      const [mineNow] = await tx
+        .insert(applicationRuns)
+        .values({ tenantId: h.tenantId, userId, discoveryRunId: run.id, startedAt: now })
+        .onConflictDoUpdate({
+          target: [
+            applicationRuns.tenantId,
+            applicationRuns.userId,
+            applicationRuns.discoveryRunId,
+          ],
+          set: { startedAt: now },
+          setWhere: and(
+            isNull(applicationRuns.finishedAt),
+            lt(applicationRuns.startedAt, new Date(now.getTime() - RUN_LEASE_MS)),
+          ),
+        })
+        .returning({ id: applicationRuns.id });
+      return mineNow?.id ?? null;
+    }),
+  );
+}
+export async function finishPass(
+  h: TenantHandle,
+  userId: string,
+  id: string,
+  counts: Record<string, number>,
+  deps: LedgerDeps,
+) {
+  await h.run((tx) =>
+    tx
+      .update(applicationRuns)
+      .set({ finishedAt: deps.now(), counts })
+      .where(and(ownRun(h, userId), eq(applicationRuns.id, id))),
+  );
+}
+export async function latestPass(h: TenantHandle, userId: string) {
+  const [r] = await h.run((tx) =>
+    tx
+      .select()
+      .from(applicationRuns)
+      .where(ownRun(h, userId))
+      .orderBy(desc(applicationRuns.startedAt))
+      .limit(1),
+  );
+  return r
+    ? {
+        started_at: r.startedAt.toISOString(),
+        finished_at: r.finishedAt?.toISOString() ?? null,
+        counts: r.counts as Record<string, number>,
+      }
+    : null;
 }

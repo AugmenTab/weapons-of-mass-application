@@ -59,12 +59,16 @@ describe('settings', () => {
 
 describe('the timer', () => {
   const o = { worker: '/srv/woma/apps/worker', node: '/usr/bin/node', home: '/home/x/woma' };
-  it('starts only the discovery command, in its own mode', () => {
+  it('starts the two personal commands, each in its own mode', () => {
     const f = units(o);
     expect(f['woma-discover.service']).toContain('Environment=WMA_MODE=discover\n');
     expect(f['woma-discover.service']).toMatch(
       /ExecStart=\S+ --import tsx src\/personal\/main\.ts due\n/,
     );
+    expect(f['woma-discover.service']!.match(/^ExecStart=.*$/gm)).toEqual([
+      'ExecStart=/usr/bin/node --import tsx src/personal/main.ts due',
+      'ExecStart=/usr/bin/env WMA_MODE=apply /usr/bin/node --import tsx src/personal/apply-main.ts auto',
+    ]);
     expect(f['woma-discover.timer']).toContain('Persistent=true');
     expect(JSON.stringify(f)).not.toContain('legacy');
     expect(() => units({ ...o, home: '/x\nExecStart=/bin/false' })).toThrow();

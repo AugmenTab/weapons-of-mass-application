@@ -2413,12 +2413,49 @@ export const applicationPackets = pgTable(
   ],
 );
 
+/** The owner's standing permission. None exists until the owner gives it. */
+export const applicationGrants = pgTable(
+  'application_grants',
+  {
+    ...ownedBy(),
+    /** Employers, forms, items, resume, profile versions and rules it covers. */
+    body: jsonb('body').notNull(),
+    perDay: integer('per_day').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [userRef(t), unique('application_grants_tenant_id_key').on(t.tenantId, t.id)],
+);
+
+/** One pass without the owner, after one discovery run, and what it came to. */
+export const applicationRuns = pgTable(
+  'application_runs',
+  {
+    ...ownedBy(),
+    discoveryRunId: uuid('discovery_run_id').notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    counts: jsonb('counts').notNull().default({}),
+  },
+  (t) => [
+    userRef(t),
+    unique('application_runs_once').on(t.tenantId, t.userId, t.discoveryRunId),
+    foreignKey({
+      columns: [t.tenantId, t.discoveryRunId],
+      foreignColumns: [discoveryRuns.tenantId, discoveryRuns.id],
+    }),
+  ],
+);
+
 /** The owner's word that one packet may be sent once. It ends by itself, and can be taken back. */
 export const applicationAuthorizations = pgTable(
   'application_authorizations',
   {
     ...ownedBy(),
     packetId: uuid('packet_id').notNull(),
+    /** The standing permission it was given under. Null: the owner approved this very packet. */
+    grantId: uuid('grant_id'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     createdAt: createdAt(),
@@ -2426,6 +2463,10 @@ export const applicationAuthorizations = pgTable(
   (t) => [
     userRef(t),
     unique('application_authorizations_tenant_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      columns: [t.tenantId, t.grantId],
+      foreignColumns: [applicationGrants.tenantId, applicationGrants.id],
+    }),
     foreignKey({
       columns: [t.tenantId, t.packetId],
       foreignColumns: [applicationPackets.tenantId, applicationPackets.id],

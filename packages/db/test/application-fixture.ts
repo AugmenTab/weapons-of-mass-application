@@ -21,7 +21,7 @@ export const PDF_SHA256 = createHash('sha256').update(PDF).digest('hex');
 export async function approveMore(
   o: Owner,
   deps: Deps,
-  section: 'facts' | 'answers',
+  section: 'facts' | 'answers' | 'commercial',
   items: Record<string, unknown>[],
 ) {
   const s = await ownerProfile.getSection(o.handle, o.userId, section);

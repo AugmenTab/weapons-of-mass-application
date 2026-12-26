@@ -81,6 +81,7 @@ export async function openEndpoint(dir: string) {
     format: 'der',
   });
   return Object.assign(state, {
+    port: (server.address() as AddressInfo).port,
     /** What the sender needs to find it. */
     way: {
       dial: () => connect((server.address() as AddressInfo).port, '127.0.0.1'),

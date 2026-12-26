@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { createDb } from '@wma/db';
 import { appUrl, personalPaths, readPersonalConfig } from '@wma/db/ops';
-import { prepare, sendApproved } from '../../src/personal/apply-cli';
+import { prepare, sayPrepared, sendApproved } from '../../src/personal/apply-cli';
 import { MOVE, openEndpoint, parts } from './endpoint';
 
 /**
@@ -39,7 +39,7 @@ const d = {
   stopped: () => false,
   endpoint: end.way,
 };
-const said = command === 'prepare' ? await prepare(d, lead!) : await sendApproved(d);
+const said = command === 'prepare' ? sayPrepared(await prepare(d, lead!)) : await sendApproved(d);
 const got = await Promise.all(
   end.posts().map(async (g) => ({
     to: g.host + g.path,

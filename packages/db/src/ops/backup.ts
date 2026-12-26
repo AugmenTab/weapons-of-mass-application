@@ -645,11 +645,8 @@ export async function restoreBackup(
       }
     }
     // What was approved before the backup may have been sent since, and this copy cannot know.
-    psqlOwner(
-      paths,
-      cfg,
-      'update application_authorizations set revoked_at = now() where revoked_at is null',
-    );
+    for (const t of ['application_authorizations', 'application_grants'])
+      psqlOwner(paths, cfg, `update ${t} set revoked_at = now() where revoked_at is null`);
     await endAllSessions(ownerUrl(cfg));
     const secret = newOwnerSecret();
     writePrivateFile(paths.ownerSecretFile, secret + '\n');

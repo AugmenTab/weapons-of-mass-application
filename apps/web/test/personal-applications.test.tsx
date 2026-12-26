@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router-dom';
-import { expect, it } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import {
   ApplicationsPage,
   type Attempt,
@@ -39,6 +39,7 @@ const packet = (id: string, over: Partial<Packet['body']> = {}): Packet => ({
   authorization: null,
 });
 const attempt: Attempt = {
+  by_grant: false,
   id: 't1',
   lead_id: 'l1',
   employer: 'Hazel Example',
@@ -50,6 +51,12 @@ const attempt: Attempt = {
   events: [{ state: 'unknown', detail: 'sent, but no answer came', at: '2026-12-21T18:00:00Z' }],
 };
 
+beforeEach(() =>
+  server.use(
+    http.get('/api/sending/grant/options', () => HttpResponse.json({ resume: null, items: [] })),
+  ),
+);
+
 it('approves the version on screen, never one with open points, and settles an unclear attempt', async () => {
   const sent: [string, unknown][] = [];
   const packets = [
@@ -57,7 +64,10 @@ it('approves the version on screen, never one with open points, and settles an u
     packet('stuck', { blocks: [{ code: 'consent', question: 'I agree to arbitration' }] }),
   ];
   server.use(
-    http.get('/api/sending', () => HttpResponse.json({ packets, attempts: [attempt] })),
+    http.get('/api/sending', () =>
+      HttpResponse.json({ packets, attempts: [attempt], grant: null, last_pass: null }),
+    ),
+    http.get('/api/sending/grant/options', () => HttpResponse.json({ resume: null, items: [] })),
     http.post('/api/sending/*', async ({ request }) => {
       sent.push([new URL(request.url).pathname, await request.json()]);
       return HttpResponse.json({});
@@ -210,3 +220,40 @@ it('shows a packet of an earlier version as one to prepare again, beside everyth
 const vi_wait = async (ok: () => boolean) => {
   for (let i = 0; i < 50 && !ok(); i++) await new Promise((r) => setTimeout(r, 20));
 };
+
+it('gives a standing permission only for what the owner ticked', async () => {
+  const sent: unknown[] = [];
+  const items = [
+    { id: 'n', asks: 'name', value: 'Robin' },
+    { id: 'p', asks: 'phone', value: '555' },
+  ];
+  server.use(
+    http.get('/api/sending', () =>
+      HttpResponse.json({ packets: [], attempts: [], grant: null, last_pass: null }),
+    ),
+    http.get('/api/sending/grant/options', () =>
+      HttpResponse.json({ resume: { evidence_id: 'e', display_name: 'cv.pdf' }, items }),
+    ),
+    http.post('/api/sending/grant', async ({ request }) => {
+      sent.push(await request.json());
+      return HttpResponse.json({}, { status: 201 });
+    }),
+  );
+  render(
+    <MemoryRouter>
+      <ApplicationsPage />
+    </MemoryRouter>,
+  );
+  const panel = await screen.findByRole('region', { name: 'Standing permission' });
+  expect(panel).toHaveTextContent('Off. Nothing is sent unless you approve');
+  await userEvent.click(within(panel).getByText('Turn it on'));
+  const allow = await within(panel).findByRole('button', { name: 'Allow it' });
+  for (const box of within(panel).getAllByRole('checkbox')) expect(box).not.toBeChecked();
+  await userEvent.click(allow);
+  expect(within(panel).getByRole('alert')).toHaveTextContent('Tick what may be given away');
+  await userEvent.click(within(panel).getByLabelText('name: Robin'));
+  await userEvent.type(within(panel).getByLabelText('Employer domains'), 'hazel.example');
+  await userEvent.click(allow);
+  await vi_wait(() => sent.length === 1);
+  expect(sent).toEqual([{ employers: ['hazel.example'], item_ids: ['n'], per_day: 1, days: 7 }]);
+});

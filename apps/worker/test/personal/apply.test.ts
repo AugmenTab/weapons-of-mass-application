@@ -12,7 +12,7 @@ import {
 } from '../../../../packages/db/test/application-fixture';
 import { setupEnv, type TestEnv } from '../../../../packages/db/test/helpers';
 import { MOVE, openEndpoint, parts, RECEIVED, type Answer, type FormPage } from './endpoint';
-import { prepare, sendApproved } from '../../src/personal/apply-cli';
+import { prepare, sayPrepared, sendApproved, sendCovered } from '../../src/personal/apply-cli';
 import {
   approvedPairs,
   readAnswer,
@@ -422,7 +422,7 @@ describe('stops with nothing sent', () => {
       { id: 'agree', kind: 'answer', topic: 'other', question: blocks[0]!.question, answer: 'Yes' },
     ]);
     await verification.verify(r.d.handle, r.d.userId, r.lead, r.d);
-    const [said] = await prepare(r.d, r.lead).then((x) => x.slice(1));
+    const [said] = sayPrepared(await prepare(r.d, r.lead)).slice(1);
     expect(said).toBe('  open: consent');
     expect(carries()).toEqual([]);
   });
@@ -742,6 +742,17 @@ it('keeps it received when the receipt cannot be filed, and files it with the ne
   const entry = await ledger.getActivityDetail(r.d.handle, r.d.userId, a!.activity_id!);
   expect([entry.evidence.length, posts().length, (await r.history()).length]).toEqual([1, 1, 1]);
 });
+it('files a missing receipt in a run without the owner as well, also with no permission', async () => {
+  const r = await ready();
+  const auth = await r.approve();
+  const file = vi.spyOn(apps, 'fileReceipt').mockRejectedValueOnce(new Error('full'));
+  await sendApplication(r.d, auth);
+  file.mockRestore();
+  expect((await r.attempts())[0]).toMatchObject({ receipt_missing: true });
+  expect((await sendCovered(r.d))[0]).toMatch(/^off: /);
+  expect((await r.attempts())[0]).toMatchObject({ receipt_missing: false });
+  expect(posts()).toHaveLength(1);
+});
 it('prepares nothing when the lead is judged again while the form is read', async () => {
   const r = await ready();
   const o = { handle: r.d.handle, userId: r.d.userId };
@@ -753,10 +764,10 @@ it('prepares nothing when the lead is judged again while the form is read', asyn
     expect((await verification.verify(o.handle, o.userId, r.lead, r.d)).standing).toBe('verified');
     return open(...at);
   });
-  expect(await prepare(r.d, r.lead)).toEqual(['not prepared: decision changed']);
+  expect(sayPrepared(await prepare(r.d, r.lead))).toEqual(['not prepared: decision changed']);
   door.mockRestore();
   expect(await apps.listPackets(o.handle, o.userId, r.d)).toEqual([]);
-  expect((await prepare(r.d, r.lead))[0]).toContain('prepared version 1');
+  expect(sayPrepared(await prepare(r.d, r.lead))[0]).toContain('prepared version 1');
 });
 
 describe('what counts as an answer', () => {

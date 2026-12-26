@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { applications, createDb, verification } from '@wma/db';
+import { applications, createDb, leads, verification } from '@wma/db';
 import { appUrl, personalPaths, readPersonalConfig, stopFlagPresent } from '@wma/db/ops';
 import { FormStop, readForm, sendApplication, type ApplyDeps } from './apply';
 
@@ -11,30 +11,39 @@ const out = (s: string) => process.stdout.write(`${s}\n`);
 export const PER_DAY = 5;
 const refusal = (e: unknown): string => {
   if (e instanceof FormStop) return e.why;
-  if (e instanceof applications.ApplicationRefusedError) return e.code.replaceAll('_', ' ');
+  if (e instanceof applications.ApplicationRefusedError)
+    return (e.detail ?? e.code).replaceAll('_', ' ');
   throw e;
 };
 
-export async function prepare(d: ApplyDeps, leadId: string): Promise<string[]> {
+export type Prepared =
+  { packet: applications.PacketView; why: null } | { packet: null; why: string };
+export async function prepare(d: ApplyDeps, leadId: string): Promise<Prepared> {
   const decision = await verification.currentDecision(d.handle, d.userId, leadId, d);
   if (decision?.standing !== 'verified' || !decision.result.destination)
-    return ['not prepared: the lead is not verified today'];
+    return { packet: null, why: 'the lead is not verified today' };
   const resume = await applications.latestResume(d.handle, d.userId);
-  if (!resume) return ['not prepared: file your resume as evidence first, as a PDF'];
+  if (!resume) return { packet: null, why: 'file your resume as evidence first, as a PDF' };
   try {
     const form = await readForm(d, decision.result.destination);
-    const p = await applications.prepare(
+    const packet = await applications.prepare(
       d.handle,
       d.userId,
       { lead_id: leadId, decision_id: decision.id, form, resume_evidence_id: resume },
       d,
     );
-    const open = p.body.blocks.map((b) => `  open: ${b.code.replaceAll('_', ' ')}`);
-    return [`prepared version ${p.revision}. Nothing was sent. Look at it in the app.`, ...open];
+    return { packet, why: null };
   } catch (e) {
-    return [`not prepared: ${refusal(e)}`];
+    return { packet: null, why: refusal(e) };
   }
 }
+export const sayPrepared = (p: Prepared): string[] =>
+  p.packet
+    ? [
+        `prepared version ${p.packet.revision}. Nothing was sent. Look at it in the app.`,
+        ...p.packet.body.blocks.map((b) => `  open: ${b.code.replaceAll('_', ' ')}`),
+      ]
+    : [`not prepared: ${p.why}`];
 
 /** Settles and files what a crash left open, then sends every packet the owner approved, one by one. */
 export async function sendApproved(d: ApplyDeps, per_day = PER_DAY): Promise<string[]> {
@@ -55,11 +64,80 @@ export async function sendApproved(d: ApplyDeps, per_day = PER_DAY): Promise<str
   return said.length ? said : ['nothing is approved'];
 }
 
+/** Forms opened in one pass at most. */
+const MAX_FORMS = 25;
+const NOT_NOW: Record<string, string> = {
+  grant: 'off: there is no standing permission, or it no longer covers anything',
+  pass: 'nothing new since the last pass',
+  stopped: 'stopped',
+};
+/**
+ * One pass without the owner, after a discovery run: prepares every verified opening, asks the
+ * standing permission for each, and sends what it covers. One that fails costs only itself.
+ */
+export async function sendCovered(d: ApplyDeps): Promise<string[]> {
+  const { handle: h, userId } = d;
+  // Leftovers of a crash are settled whether or not anything may be sent.
+  await applications.recover(h, userId, d);
+  await applications.fileMissingReceipts(h, userId, d.evidenceRoot, d);
+  if (!(await applications.currentGrant(h, userId, d))?.covers) return [NOT_NOW.grant!];
+  if (d.stopped()) return [NOT_NOW.stopped!];
+  const pass = await applications.claimPass(h, userId, d);
+  if (!pass) return [NOT_NOW.pass!];
+
+  const counts: Record<string, number> = {};
+  const count = (k: string) => (counts[k] = (counts[k] ?? 0) + 1);
+  const seen = new Set(
+    (await applications.listAttempts(h, userId))
+      .filter((a) => a.state !== 'not_sent')
+      .map((a) => a.opening_id),
+  );
+  let forms = 0;
+  for (const lead of (await leads.listLeads(h, userId, d)).reverse()) {
+    if (d.stopped()) return [NOT_NOW.stopped!];
+    try {
+      const v = await verification.currentDecision(h, userId, lead.id, d);
+      const opening = v?.standing === 'verified' ? v.result.opening_id : null;
+      if (!opening) continue;
+      count('verified');
+      if (seen.has(opening)) {
+        count('already_tried');
+        continue;
+      }
+      seen.add(opening);
+      if (++forms > MAX_FORMS) {
+        count('left_for_next_time');
+        continue;
+      }
+      const p = await prepare(d, lead.id);
+      if (!p.packet) {
+        count(`not_prepared.${p.why}`);
+        continue;
+      }
+      if (p.packet.body.blocks.length) {
+        count('needs_you');
+        continue;
+      }
+      const { id } = await applications.authorizeByGrant(h, userId, p.packet.id, d);
+      const s = await sendApplication(d, { authorization_id: id, per_day: PER_DAY });
+      count(s.state);
+    } catch (e) {
+      const known = e instanceof FormStop || e instanceof applications.ApplicationRefusedError;
+      count(known ? `not_sent.${refusal(e)}` : 'failed');
+    }
+  }
+  await applications.finishPass(h, userId, pass, counts, d);
+  return Object.entries(counts).length
+    ? Object.entries(counts).map(([k, n]) => `${k.replaceAll('_', ' ')}: ${n}`)
+    : ['no verified opening'];
+}
+
 export async function main(argv: string[], stopped: boolean): Promise<number> {
   const [command, lead] = argv;
-  const known = command === 'send' || command === 'status' || (command === 'prepare' && lead);
+  const known =
+    ['send', 'auto', 'status'].includes(command ?? '') || (command === 'prepare' && lead);
   if (!known) {
-    out('usage: pnpm personal:apply <prepare <lead>|send|status>');
+    out('usage: pnpm personal:apply <prepare <lead>|send|auto|status>');
     return 2;
   }
   if (stopped && command !== 'status') {
@@ -93,7 +171,13 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       now: () => new Date(),
       stopped: () => stopFlagPresent() || busy(),
     };
-    (command === 'send' ? await sendApproved(d) : await prepare(d, lead!)).forEach(out);
+    const said =
+      command === 'send'
+        ? await sendApproved(d)
+        : command === 'auto'
+          ? await sendCovered(d)
+          : sayPrepared(await prepare(d, lead!));
+    said.forEach(out);
     return 0;
   } finally {
     await db.close();

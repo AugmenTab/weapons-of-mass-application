@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ledger, leads, verification } from '../src';
 import { setupEnv, type TestEnv } from './helpers';
@@ -574,4 +575,18 @@ it('ledger, reports, profile and suppression keys are the same after all of it',
   await verifyAll(o, deps, lead);
   expect((await verify(o, lead.id)).result.outcome).toBe('verified');
   expect(await snapshot()).toEqual(before);
+});
+
+it('hides supporting pages from code that does not know them, as after going back to an earlier version', async () => {
+  const o = await owner();
+  const lead = await addLead(o, deps);
+  await addEvidence(o, deps, lead.id, 'https://juniper.example/careers', 'We make paper.');
+  const now = await leads.getLead(o.handle, o.userId, lead.id, deps);
+  expect(now.sources.map((s) => s.purpose).sort()).toEqual(['evidence', 'listing']);
+  // Earlier code sets the tenant only.
+  const seen = await o.handle.run(async (tx) => {
+    await tx.execute(sql`select set_config('app.knows_purpose', '', true)`);
+    return (await tx.execute<{ purpose: string }>(sql`select purpose from lead_sources`)).rows;
+  });
+  expect(seen).toEqual([{ purpose: 'listing' }]);
 });

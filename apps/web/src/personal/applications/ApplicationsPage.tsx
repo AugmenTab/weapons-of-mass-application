@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom';
 import { request } from '../../api';
 import { explain, Problem } from '../leads/shared';
+import { StandingPermission, type Grant, type Pass } from './StandingPermission';
 
 interface Entry {
   field_id: string;
@@ -29,6 +30,7 @@ export interface Packet {
   authorization: { id: string; expires_at: string } | null;
 }
 export interface Attempt {
+  by_grant: boolean;
   id: string;
   lead_id: string;
   employer: string;
@@ -38,6 +40,12 @@ export interface Attempt {
   activity_id: string | null;
   receipt_missing: boolean;
   events: { state: string; detail: string | null; at: string }[];
+}
+interface Data {
+  packets: Packet[];
+  attempts: Attempt[];
+  grant: Grant | null;
+  last_pass: Pass | null;
 }
 const A = '/api/sending';
 const post = (path: string, json: object) => request<unknown>('POST', `${A}${path}`, { json });
@@ -71,14 +79,14 @@ const STATE: Record<string, string> = {
 const when = (iso: string) => new Date(iso).toLocaleString();
 
 export function ApplicationsPage() {
-  const [data, setData] = useState<{ packets: Packet[]; attempts: Attempt[] } | null>(null);
+  const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
   const newest = useRef(0);
   const load = useCallback(async () => {
     // Only the newest look counts. An older one may be from before the last change.
     const mine = ++newest.current;
     try {
-      const seen = await request<{ packets: Packet[]; attempts: Attempt[] }>('GET', A);
+      const seen = await request<Data>('GET', A);
       if (mine === newest.current) setData(seen);
     } catch (e) {
       if (mine === newest.current) setError(explain(e));
@@ -116,6 +124,7 @@ export function ApplicationsPage() {
           p.outdated ? <OldPacket key={p.id} p={p} /> : <PacketCard key={p.id} p={p} act={act} />,
         )}
       </section>
+      {data && <StandingPermission grant={data.grant} pass={data.last_pass} act={act} />}
       <section className="stack" aria-label="Attempts">
         <h2>Attempts</h2>
         {data?.attempts.length === 0 && <p className="muted">None yet.</p>}
@@ -126,7 +135,7 @@ export function ApplicationsPage() {
     </div>
   );
 }
-type Act = (path: string, body?: object) => Promise<void>;
+export type Act = (path: string, body?: object) => Promise<void>;
 
 function OldPacket({ p }: { p: Packet }) {
   return (
@@ -237,6 +246,7 @@ function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
       </h3>
       <p>
         <strong>{STATE[a.state] ?? a.state}.</strong>
+        {a.by_grant && ' Under your standing permission.'}
         {a.receipt && (
           <>
             {' '}

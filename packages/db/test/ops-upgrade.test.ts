@@ -204,6 +204,7 @@ describe('upgrade of an instance already in use', () => {
     ['before phase 06', '0030_verification_order', ['discovery_runs', 'discovery_aliases']],
     ['before phase 06b', '0031_discovery', []],
     ['before phase 07', '0032_by_rule', ['application_packets', 'application_attempts']],
+    ['before phase 08b', '0033_applications', ['application_grants', 'application_runs']],
   ])(
     '%s: adds tables only, and every earlier row keeps every byte',
     async (_n, tag, expected) => {
@@ -230,12 +231,13 @@ describe('upgrade of an instance already in use', () => {
         const deps = { now: () => new Date('2026-12-21T18:00:00Z'), filesDir: root };
         // Today's code asks whether an attempt is open. Empty stand-ins answer for older schemas.
         await pool.query(
-          `create table application_attempts (id uuid, tenant_id uuid, user_id uuid, packet_id uuid, posting_key text, state text);
-           create table application_packets (id uuid, tenant_id uuid, body jsonb);
+          `create table if not exists application_attempts (id uuid, tenant_id uuid, user_id uuid, packet_id uuid, posting_key text, state text);
+           create table if not exists application_packets (id uuid, tenant_id uuid, body jsonb);
            grant select on application_attempts, application_packets to wma_app`,
         );
         await seedOracle(o, root, deps);
-        await pool.query('drop table application_attempts, application_packets');
+        if (tag < '0033_applications')
+          await pool.query('drop table application_attempts, application_packets');
         await reports.createReport(
           handle,
           user.id,

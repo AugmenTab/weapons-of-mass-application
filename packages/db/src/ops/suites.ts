@@ -898,48 +898,106 @@ const APPLICATION_TABLES = [
   'application_authorizations',
   'application_attempts',
   'application_events',
+  'application_grants',
+  'application_runs',
 ];
 const sentBefore: { digest?: string; attempts?: string } = {};
 
 /**
- * 07: what the browser check sent to an endpoint on this machine stays one attempt through a restart
- * and a restore. A restored copy cannot know what was sent since, so it holds no approval.
+ * 07 and 08: what the browser checks sent to an endpoint on this machine stays one attempt each
+ * through a restart, another turn of the timer and a restore. A restored copy cannot know what was
+ * sent since, so it holds no approval and no standing permission.
  */
 export const applicationSuite: PersonalSuite = async (ctx) => {
   const { check } = ctx;
-  const A = '/api/sending';
   const url = ctx.phase === 'original' ? await ctx.restart() : ctx.url;
   const call = api(url, await session(url, ctx.secretFile));
-  const kept = APPLICATION_TABLES.filter((t) => t !== 'application_authorizations');
+  const REVOCABLE = ['application_authorizations', 'application_grants'];
+  const kept = APPLICATION_TABLES.filter((t) => !REVOCABLE.includes(t));
   const db = new pg.Client({
     connectionString: ownerUrl(readPersonalConfig(personalPaths(ctx.home))!),
   });
   await db.connect();
   try {
-    const live = async () =>
-      (
-        await db.query<{ n: number }>(
-          'select count(*)::int n from application_authorizations where revoked_at is null',
-        )
-      ).rows[0]!.n;
-    const fp = await rowsFingerprint(ctx.home, kept);
-    const attempts = JSON.stringify(
-      ((await call('GET', A)).body as { attempts: unknown[] }).attempts,
-    );
+    const live = async () => {
+      const out: number[] = [];
+      for (const t of REVOCABLE) {
+        const { rows } = await db.query<{ n: number }>(
+          `select count(*)::int n from ${t} where revoked_at is null`,
+        );
+        out.push(rows[0]!.n);
+      }
+      return out;
+    };
+    const seen = async () => {
+      const fp = await rowsFingerprint(ctx.home, kept);
+      const { attempts } = (await call('GET', '/api/sending')).body as { attempts: unknown[] };
+      return { digest: fp.digest, counts: fp.counts, attempts: JSON.stringify(attempts) };
+    };
+    const now = await seen();
     if (ctx.phase === 'original') {
+      const [words, grants] = await live();
       check(
         '07-A',
-        'two approved applications, one attempt each, still there after a restart',
-        fp.counts.application_attempts === 2 && (await live()) === 2,
+        'one attempt for each approved application and one under the standing permission',
+        now.counts.application_attempts === 3 && words === 3 && grants === 1,
       );
-      sentBefore.digest = fp.digest;
-      sentBefore.attempts = attempts;
+      const root = dirname(ctx.home);
+      const ledger = await ledgerFingerprint(ctx.home);
+      // The earlier suites changed the profile, which ended the permission. It is given again, and
+      // another daily run is due: every source answers as before, with both ways to the same job.
+      const can = (await call('GET', '/api/sending/grant/options')).body as unknown as {
+        items: { id: string }[];
+      };
+      const given = await call('POST', '/api/sending/grant', {
+        employers: 'verified',
+        item_ids: can.items.map((i) => i.id),
+        per_day: 5,
+        days: 7,
+      });
+      const file = join(personalPaths(ctx.home).configDir, 'discovery.json');
+      const settings = JSON.parse(readFileSync(file, 'utf8')) as object;
+      writeFileSync(file, JSON.stringify({ ...settings, at: '00:02' }));
+      const r = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', 'test/personal/timer-tick.ts', root, 'glass_trade'],
+        {
+          cwd: join(REPO_ROOT, 'apps/worker'),
+          encoding: 'utf8',
+          timeout: 120_000,
+          env: { PATH: process.env.PATH, HOME: process.env.HOME, WMA_HOME: ctx.home },
+        },
+      );
+      writeFileSync(join(ctx.evidence, '08-tick-after-restart.json'), r.stdout + r.stderr);
+      const tick = JSON.parse(r.stdout || '{"commands":[]}') as {
+        got?: unknown[];
+        commands: { status: number; said: string[] }[];
+      };
+      const [found, applied] = tick.commands.map((c) => c.said.join('\n'));
+      const after = await seen();
+      check(
+        '08-A',
+        'after a restart, with the permission on, the next daily run reads the same jobs and sends nothing',
+        given.status === 201 &&
+          tick.commands.every((c) => c.status === 0) &&
+          /^run .*: partial/.test(found ?? '') &&
+          /hn-thread: ok, 1 unchanged/.test(found ?? '') &&
+          !/^(?:off|nothing)/.test(applied ?? 'off') &&
+          tick.got?.length === 0 &&
+          after.attempts === now.attempts &&
+          (await ledgerFingerprint(ctx.home)).digest === ledger.digest,
+        (applied ?? '').replaceAll('\n', ', '),
+      );
+      Object.assign(sentBefore, after);
+      rmSync(file);
       return;
     }
     check(
-      '07-F',
-      'a restore keeps every attempt and withdraws every approval',
-      fp.digest === sentBefore.digest && attempts === sentBefore.attempts && (await live()) === 0,
+      '07-F 08-F',
+      'a restore keeps every attempt and withdraws every approval and permission',
+      now.digest === sentBefore.digest &&
+        now.attempts === sentBefore.attempts &&
+        (await live()).every((n) => n === 0),
     );
   } finally {
     await db.end();
