@@ -6,8 +6,8 @@ import { stopFlagPresent } from '@wma/db/ops';
  * loopback bind, no provider configuration); legacy is an explicit opt-in. A missing or unknown
  * mode exits non-zero before anything is constructed.
  */
-// Record mode never reads the repository .env (it may hold provider keys).
-if (process.env.WMA_MODE !== 'record') {
+// A personal mode never reads the repository .env (it may hold provider keys).
+if (!['record', 'discover'].includes(process.env.WMA_MODE ?? '')) {
   const { loadEnv } = await import('@wma/db');
   loadEnv();
 }
@@ -25,6 +25,9 @@ try {
 if (runtime.mode === 'record') {
   const { startPersonal } = await import('./personal/main');
   await startPersonal(runtime);
-} else {
+} else if (runtime.mode === 'legacy') {
   await import('./legacy-main');
+} else {
+  console.error('api: only Record mode has a personal server');
+  process.exit(1);
 }

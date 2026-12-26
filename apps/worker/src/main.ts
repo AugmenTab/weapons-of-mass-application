@@ -2,8 +2,8 @@ import { setStopProbe } from '@wma/shared';
 import { decideWorkerStart } from './runtime/decide';
 import { stopFlagPresent } from './runtime/stop';
 
-// Record mode never reads the repository .env (it may hold provider keys).
-if (process.env.WMA_MODE !== 'record') {
+// A personal mode never reads the repository .env (it may hold provider keys).
+if (!['record', 'discover'].includes(process.env.WMA_MODE ?? '')) {
   const { loadEnv } = await import('@wma/db');
   loadEnv();
 }

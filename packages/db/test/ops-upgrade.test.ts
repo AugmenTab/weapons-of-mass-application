@@ -199,8 +199,9 @@ describe('upgrade of an instance already in use', () => {
     [
       'with checks and answers from before their order was recorded',
       '0029_verification_claims',
-      [],
+      ['discovery_runs', 'discovery_aliases'],
     ],
+    ['before phase 06', '0030_verification_order', ['discovery_runs', 'discovery_aliases']],
   ])(
     '%s: adds tables only, and every earlier row keeps every byte',
     async (_n, tag, expected) => {
@@ -241,7 +242,7 @@ describe('upgrade of an instance already in use', () => {
         );
         if (tag !== '0024_reports') await approveAll(o, deps.now);
         if (tag >= '0027_leads') await seedLead(pool, o);
-        if (tag === '0028_verification') await seedAttempt(pool, o);
+        if (tag >= '0028_verification') await seedAttempt(pool, o);
         if (tag === '0029_verification_claims') await seedRecords(pool, o);
         const old1 = tag === '0028_verification' ? await seedDecision(pool, o, deps) : null;
         const everything = async () => {

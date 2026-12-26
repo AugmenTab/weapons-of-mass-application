@@ -3,22 +3,28 @@ import { constants, lstatSync, readdirSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import PostalMime from 'postal-mime';
+import { discovery } from '@wma/db';
+import { boardPublicUrl } from '@wma/discovery';
+import { parseAtsJobUrl, type AtsJobRef } from '@wma/shared';
 import { decodeEntities, htmlToText } from './text';
 
 /**
  * Job alerts that LinkedIn and Indeed already sent by email. Only the job number in a link is used:
- * no address in a message is ever opened, and nothing a message says is taken as an instruction.
+ * no address in a message is ever opened, and nothing a message says is taken as an instruction. A
+ * link to a posting on a job board names that board, which is then read through its public API.
  */
 
 export const MAX_MESSAGE_BYTES = 4_000_000;
 
 export interface AlertJob {
-  /** `linkedin:123` or `indeed:abc`, the same however the link was written. */
+  /** `linkedin:123` or `greenhouse:acme/7`, the same however the link was written. */
   key: string;
   /** Rebuilt from the job number, so no tracking or sign-in detail survives. */
   url: string;
   /** Words of the link, when it had any. A claim, like everything else in a message. */
   title: string | null;
+  /** The posting, when it is on a board that can be read. */
+  ref: AtsJobRef | null;
 }
 export interface Alert {
   jobs: AlertJob[];
@@ -26,7 +32,11 @@ export interface Alert {
   unresolved: number;
 }
 
-type Read = { key: string; url: string } | 'unresolved' | null;
+type Read = Omit<AlertJob, 'title'> | 'unresolved' | null;
+
+/** A posting's public address, rebuilt from its parts. */
+export const postingUrl = (r: AtsJobRef): string =>
+  `${boardPublicUrl(r.ats, r.boardSlug, r.region)}/${r.ats === 'greenhouse' ? 'jobs/' : ''}${r.atsJobId}`;
 
 export function readJobLink(raw: string): Read {
   let u: URL;
@@ -36,6 +46,8 @@ export function readJobLink(raw: string): Read {
     return null;
   }
   if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.port) return null;
+  const ref = parseAtsJobUrl(raw);
+  if (ref) return { key: discovery.jobKey(ref), url: postingUrl(ref), ref };
   const site = /^(?:[a-z0-9-]+\.)*(linkedin|indeed)\.com$/.exec(u.hostname.toLowerCase())?.[1];
   if (site === 'linkedin') {
     const id =
@@ -44,13 +56,13 @@ export function readJobLink(raw: string): Read {
         ? u.searchParams.get('currentJobId')
         : null);
     if (id && /^\d{1,20}$/.test(id))
-      return { key: `linkedin:${id}`, url: `https://www.linkedin.com/jobs/view/${id}` };
+      return { key: `linkedin:${id}`, url: `https://www.linkedin.com/jobs/view/${id}`, ref: null };
     return /^\/(?:comm\/)?jobs\/view\//.test(u.pathname) ? 'unresolved' : null;
   }
   if (site === 'indeed') {
     const id = (u.searchParams.get('jk') ?? u.searchParams.get('vjk'))?.toLowerCase();
     if (id && /^[a-f0-9]{16}$/.test(id))
-      return { key: `indeed:${id}`, url: `https://www.indeed.com/viewjob?jk=${id}` };
+      return { key: `indeed:${id}`, url: `https://www.indeed.com/viewjob?jk=${id}`, ref: null };
     return /^\/(?:viewjob|rc\/clk|pagead\/clk)/.test(u.pathname) ? 'unresolved' : null;
   }
   return null;

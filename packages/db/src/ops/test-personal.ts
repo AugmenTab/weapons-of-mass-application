@@ -17,6 +17,7 @@ import { down, status, up } from './cli';
 import { compose, stopApi, WEB_DIR } from './instance';
 import { ownerUrl, personalPaths, readPersonalConfig } from './paths';
 import {
+  discoverySuite,
   evaluationSuite,
   ledgerSuite,
   profileSuite,
@@ -54,6 +55,7 @@ export const PERSONAL_SUITES: PersonalSuite[] = [
   profileSuite,
   evaluationSuite,
   verificationSuite,
+  discoverySuite,
 ];
 
 async function apiSignIn(url: string, secretFile: string): Promise<string | null> {
@@ -66,26 +68,23 @@ async function apiSignIn(url: string, secretFile: string): Promise<string | null
   return r.ok && c ? c.split(';')[0]! : null;
 }
 
-function playwright(url: string, secretFile: string, evidence: string, grep?: string): boolean {
+function playwright(home: string, url: string, secretFile: string, evidence: string): boolean {
   const bin = join(WEB_DIR, 'node_modules', '.bin', 'playwright');
-  const r = spawnSync(
-    bin,
-    ['test', '-c', 'playwright.personal.config.ts', ...(grep ? ['-g', grep] : [])],
-    {
-      cwd: WEB_DIR,
-      stdio: 'inherit',
-      env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
-        WMA_E2E_BASE_URL: url,
-        WMA_E2E_SECRET_FILE: secretFile,
-        WMA_E2E_EVIDENCE: evidence,
-        ...(process.env.PLAYWRIGHT_BROWSERS_PATH
-          ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH }
-          : {}),
-      },
+  const r = spawnSync(bin, ['test', '-c', 'playwright.personal.config.ts'], {
+    cwd: WEB_DIR,
+    stdio: 'inherit',
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      WMA_E2E_HOME: home,
+      WMA_E2E_BASE_URL: url,
+      WMA_E2E_SECRET_FILE: secretFile,
+      WMA_E2E_EVIDENCE: evidence,
+      ...(process.env.PLAYWRIGHT_BROWSERS_PATH
+        ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH }
+        : {}),
     },
-  );
+  });
   return r.status === 0;
 }
 
@@ -121,9 +120,9 @@ async function main(): Promise<number> {
 
     // Browser coverage: every spec in apps/web/e2e-personal, each with an egress monitor.
     check(
-      '00-A/B/D 01-A/B/D 02-A/C/E/H 03-A',
-      'browser: shell, ledger entry and import, reports and exports, profile, leads, verification, no egress',
-      playwright(a.url, a.secretFile, evidence),
+      '00-A/B/D 01-A/B/D 02-A/C/E/H 03-A 06-A',
+      'browser: shell, ledger entry and import, reports and exports, profile, leads, verification, discovery, no egress',
+      playwright(homeA, a.url, a.secretFile, evidence),
     );
 
     // 00-B: sentinel record and file survive two restarts; exactly one owner; secret kept.

@@ -112,6 +112,7 @@ beforeEach(() => {
       }),
     ),
     http.get(`${L}/${ID}`, () => HttpResponse.json(lead)),
+    http.get('/api/discovery', () => HttpResponse.json({ runs: [] })),
     http.post(`${L}/observations/obs-1/draft`, async ({ request }) => {
       await record(request);
       const p = parseDraft(sent.at(-1)!.body.draft);
@@ -773,5 +774,51 @@ describe('lead screens', () => {
     await user.click(screen.getByRole('button', { name: 'Save lead' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Paste the text.');
     expect(screen.getByLabelText('Name for your list')).toHaveValue('Mine');
+  });
+});
+
+describe('what was found automatically', () => {
+  const open = async (runs: unknown[]) => {
+    server.use(
+      http.get(L, () => HttpResponse.json({ leads: [] })),
+      http.get('/api/discovery', () => HttpResponse.json({ runs })),
+    );
+    render(
+      <MemoryRouter initialEntries={['/leads']}>
+        <App />
+      </MemoryRouter>,
+    );
+    return within(await screen.findByRole('region', { name: 'Found automatically' }));
+  };
+  it('says so when there was no run', async () => {
+    expect((await open([])).getByText(/No run yet/)).toBeTruthy();
+  });
+  it('lists each lead once, and a source that failed beside those that did not', async () => {
+    const item = { lead_id: ID, what: 'missing', label: 'Data Engineer' };
+    const source = { status: 'ok', detail: null, counts: { missing: 1 }, items: [item] };
+    const p = await open([
+      {
+        id: 'r1',
+        status: 'partial',
+        started_at: '2026-12-22T14:30:00Z',
+        sources: [
+          { ...source, source: 'lever-eu:cedar' },
+          { ...source, source: 'hn-jobs' },
+          {
+            source: 'alerts',
+            status: 'stale',
+            detail: 'no message since 2026-12-01',
+            counts: {},
+            items: [],
+          },
+        ],
+      },
+    ]);
+    expect(p.getAllByRole('link', { name: 'Data Engineer' })).toHaveLength(1);
+    expect(p.getByText(/does not prove they are closed/)).toBeTruthy();
+    expect(p.getByRole('row', { name: /cedar \(Lever EU\) Read 1 no longer listed/ })).toBeTruthy();
+    expect(
+      p.getByRole('row', { name: /Job alerts Nothing arrives.*2026-12-01.* None/ }),
+    ).toBeTruthy();
   });
 });

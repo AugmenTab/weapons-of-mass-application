@@ -22,6 +22,7 @@ import {
 import { EvaluationPanel } from './EvaluationPanel';
 import { OUTCOME } from './explain';
 import { FactEditor } from './FactEditor';
+import { FoundPanel } from './FoundPanel';
 import { explain, explainAll, Problem } from './shared';
 import { VerificationPanel } from './VerificationPanel';
 
@@ -48,8 +49,8 @@ export function LeadListPage() {
     <div className="stack">
       <h1>Leads</h1>
       <p className="muted">
-        Openings you supply, judged on this machine. Leads are not activities and never appear in
-        reports.
+        Openings you add or a discovery run finds, judged on this machine. Leads are not activities
+        and never appear in reports.
       </p>
       <div className="row">
         <Link to="/leads/new" className="button primary">
@@ -57,6 +58,7 @@ export function LeadListPage() {
         </Link>
         <Link to="/leads/pilot">Pilot calculator</Link>
       </div>
+      <FoundPanel />
       <Problem text={error} />
       {!leads && !error && <Loading />}
       {leads && !leads.length && <p>No leads yet.</p>}

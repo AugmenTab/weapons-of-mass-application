@@ -218,6 +218,13 @@
       "when": 1798342747590,
       "tag": "0030_verification_order",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798347345985,
+      "tag": "0031_discovery",
+      "breakpoints": true
     }
   ]
 }
