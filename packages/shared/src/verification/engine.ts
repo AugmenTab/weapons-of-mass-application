@@ -4,11 +4,11 @@ import type { PrincipleItem, SectionItems } from '../owner-profile/contract';
 import { nameKey } from '../owner-profile/rules';
 import type { SourceRole } from '../screening/vocabulary';
 import {
-  ambiguousPosting,
   boardAddress,
   namesTenant,
   otherPosting,
   onDomain,
+  postingsConflict,
   tenantOf,
 } from './address';
 import { MAX_AGE, type Check, type Topic } from './contract';
@@ -426,19 +426,23 @@ function conduct(
     }
     for (const r of found) {
       const { relation, period, division } = r.check;
-      // Judged for this opening and unit and no other, by the newest word of each source. Only one
-      // strong enough to say something by itself counts, and those have to agree.
-      const words = v
-        .newest(
-          'conduct',
-          (c) =>
-            c.organization_id === org &&
-            c.category === p.category &&
-            c.relation === relation &&
-            c.role_opening_id === opening.id &&
-            (!c.division || sameUnit(c.division, opening.division)),
-        )
-        .filter((q) => solid(q) && q.check.role_contributes !== 'unknown');
+      // Judged for this opening and unit and no other, by the newest word of each source on the unit
+      // and on the whole. Only one about today that is strong enough to say something by itself
+      // counts, and those have to agree.
+      const said = new Map<string, Conduct>();
+      for (const { r: q, from } of v.inEffect(
+        'conduct',
+        (c) =>
+          c.organization_id === org &&
+          c.category === p.category &&
+          c.relation === relation &&
+          c.role_opening_id === opening.id &&
+          (!c.division || sameUnit(c.division, opening.division)),
+      ))
+        said.set(JSON.stringify([from, !!q.check.division]), q);
+      const words = [...said.values()].filter(
+        (q) => solid(q) && q.check.period === 'current' && q.check.role_contributes !== 'unknown',
+      );
       const contributes =
         words.length > 0 && words.every((q) => q.check.role_contributes === 'yes');
       const stance = p.rules.find((q) => q.relation === relation)?.stance;
@@ -718,13 +722,13 @@ function verifySource(
   );
   // Every address the employer itself lists this opening under has to agree with the route. A copy
   // without a number cannot clear what a numbered one contradicts.
-  const known = input.sources.flatMap((s) =>
-    s.url &&
-    (s.source_id === source.source_id ||
-      (s.opening_id === opening.id && !intermediaries.has(s.source_id) && official(s.url)))
+  const listed = input.sources.flatMap((s) =>
+    s.url && s.opening_id === opening.id && !intermediaries.has(s.source_id) && official(s.url)
       ? [s.url]
       : [],
   );
+  // Listings that contradict each other are not one opening, whatever the route says.
+  if (postingsConflict(listed)) add('link', 'postings_conflict', 'investigate');
   const [says, url] = route.value?.split(' ') ?? [];
   let destination: string | null = null;
   if (!route.value) simple('route', route, '');
@@ -734,7 +738,7 @@ function verifySource(
       subject: tenantOf(url!),
       check_ids: route.ids,
     });
-  } else if (ambiguousPosting(url!) || known.some((k) => otherPosting(k, url!))) {
+  } else if ([source.url, ...listed].some((k) => otherPosting(k ?? url!, url!))) {
     states.route = 'unverified';
     add('route', 'destination_other_posting', 'investigate', { check_ids: route.ids });
   } else {

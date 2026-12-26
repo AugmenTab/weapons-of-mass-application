@@ -1,4 +1,6 @@
-import { render, screen, within } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -64,7 +66,7 @@ const finding = {
 };
 const decision = {
   schema: 'woma.decision/1',
-  ruleset: 'verification/3',
+  ruleset: 'verification/4',
   as_of: '2026-12-21',
   outcome: 'review',
   review: 'owner_choice',
@@ -247,6 +249,43 @@ describe('verification panel', () => {
     const card = within(screen.getByRole('group', { name: 'Decision 1' }));
     expect(card.queryByText(/An application could go through here/) !== null).toBe(shown);
     expect(card.queryByText('Nowhere right now') === null).toBe(shown);
+  });
+
+  it('shows a decision by the first rules as they made it, and sends nobody anywhere', async () => {
+    // As the code of 6516c14 computed it.
+    const old = JSON.parse(
+      readFileSync(
+        join(
+          import.meta.dirname,
+          '../../../packages/db/test/fixtures/decision-verification-1.json',
+        ),
+        'utf8',
+      ),
+    ) as { result: Decision };
+    const [source] = old.result.sources;
+    const view = (over: object) => ({
+      ...old.result,
+      sources: [{ ...source!, ...over }],
+    });
+    v.decisions = [{ id: u(50), number: 1, result: old.result, standing: 'recheck' }];
+    await open();
+    const card = within(screen.getByRole('group', { name: 'Decision 1' }));
+    expect(card.getByRole('heading', { name: 'Out of date: check again' })).toBeInTheDocument();
+    expect(
+      card.getByText(/By earlier rules, the employer used this publisher/),
+    ).toBeInTheDocument();
+    expect(card.getByText(/Do not apply through here now/)).toBeInTheDocument();
+    expect(card.getByText('Nowhere right now')).toBeInTheDocument();
+    expect(card.queryByText(old.result.destination!)).toBeNull();
+    for (const [submit_here, said] of [
+      [false, /By earlier rules, not shown to collect/],
+      [undefined, /is not recorded/],
+    ] as const) {
+      cleanup();
+      v.decisions[0]!.result = view({ submit_here });
+      await open();
+      expect(screen.getByText(said)).toBeInTheDocument();
+    }
   });
 
   it('binds a judgment about the role to one opening', async () => {

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { evidence, guardEgress, signIn } from './support';
 
@@ -225,5 +227,27 @@ test('05-A: one opening through every standing, and an address to apply to only 
   await decide('Hold: the way to apply is down', '6-hold', NOWHERE);
   await record(seen, line, { topic: 'vacancy', opening_id: opening, says: 'closed' });
   await decide('Closed', '7-closed', NOWHERE);
+
+  // What the first rules decided, as the code of 6516c14 computed it, in place of these decisions.
+  const old = JSON.parse(
+    readFileSync(
+      join(import.meta.dirname, '../../../packages/db/test/fixtures/decision-verification-1.json'),
+      'utf8',
+    ),
+  ) as { result: object };
+  await page.route(`**/api/verification/leads/${lead}`, async (r) => {
+    const response = await r.fetch();
+    const body = (await response.json()) as { decisions: object[] };
+    const decisions = [
+      { ...body.decisions[0], number: 1, standing: 'recheck', result: old.result },
+    ];
+    await r.fulfill({ response, json: { ...body, decisions } });
+  });
+  await page.reload();
+  const first = panel.getByRole('group', { name: 'Decision 1' });
+  await expect(first).toContainText('By earlier rules, the employer used this publisher.');
+  await expect(first).toContainText('Do not apply through here now.');
+  await expect(first.getByRole('definition').last()).toHaveText(NOWHERE);
+  await first.screenshot({ path: evidence('05-state-8-earlier-rules.png') });
   done();
 });

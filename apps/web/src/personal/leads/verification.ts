@@ -243,6 +243,7 @@ const FOUND: Record<string, string> = {
   vacancy_closed: 'The employer says it is closed',
   vacancy_unclear: 'It is unclear whether the vacancy is open',
   destination_unverified: 'The application address does not belong to the employer',
+  postings_conflict: 'The employer’s own listings of this opening carry different numbers',
   destination_other_posting: 'The application address belongs to another posting',
   route_down: 'The application form is down for the moment',
   route_disabled: 'The application form was switched off',

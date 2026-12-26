@@ -106,48 +106,60 @@ export function samePage(asked: string, answered: string): boolean {
 
 const JOB_FIELD =
   /^(?:gh_jid|(?:(?:job|req|requisition|posting|opening|vacancy)[_-]?)?id|job|req)$/i;
-/** The posting numbers an address carries in its query, by field. */
-const queryIds = (url: string): Map<string, Set<string>> => {
+/**
+ * The posting numbers an address carries, by the numbering they belong to: a board's, Greenhouse's
+ * wherever it is carried, or a host's own, in its path or in one field of its query.
+ */
+const postingIds = (url: string): Map<string, Set<string>> => {
   const out = new Map<string, Set<string>>();
-  for (const [k, v] of parse(url)?.searchParams ?? []) {
-    if (!v || !JOB_FIELD.test(k)) continue;
+  const add = (numbering: string, id: string) =>
+    out.set(numbering, (out.get(numbering) ?? new Set<string>()).add(id.toLowerCase()));
+  const u = parse(url);
+  const tenant = tenantOf(url);
+  if (!u || !tenant) return out;
+  for (const [k, v] of u.searchParams) {
     const name = k.toLowerCase();
-    out.set(name, (out.get(name) ?? new Set<string>()).add(v.toLowerCase()));
+    if (v && JOB_FIELD.test(k)) add(name === 'gh_jid' ? 'greenhouse' : `${tenant}?${name}`, v);
   }
+  const board = boardAddress(url);
+  if (board) {
+    if (board.posting !== null) {
+      add(tenant, board.posting);
+      if (tenant.startsWith('greenhouse')) add('greenhouse', board.posting);
+    }
+    return out;
+  }
+  const number = u.pathname
+    .split('/')
+    .flatMap((p) => /^(\d+)(?:-|$)|-(\d+)$/.exec(p)?.slice(1).filter(Boolean) ?? [])
+    .at(-1);
+  if (number) add(tenant, number);
   return out;
 };
-/** Gives one field two values, so it names no single posting. */
-export const ambiguousPosting = (url: string): boolean =>
-  [...queryIds(url).values()].some((ids) => ids.size > 1);
+/** Gives one numbering two values, so it names no single posting. */
+const ambiguous = (url: string): boolean =>
+  [...postingIds(url).values()].some((ids) => ids.size > 1);
 
 /**
- * Whether two addresses name postings of the same numbering that differ: one board, Greenhouse
- * numbers carried on the employer's own site, or numbered pages of one host. A route that names no
- * posting where the listing's board does is a different page too, and so is one that names two.
+ * Whether these addresses cannot all be one posting: in some numbering they give different numbers.
+ * Each numbering is compared by itself, so agreeing in one excuses nothing in another.
+ */
+export const postingsConflict = (urls: string[]): boolean => {
+  const all = new Map<string, Set<string>>();
+  for (const url of urls)
+    for (const [numbering, ids] of postingIds(url))
+      all.set(numbering, new Set([...(all.get(numbering) ?? []), ...ids]));
+  return [...all.values()].some((ids) => ids.size > 1);
+};
+
+/**
+ * Whether a route leads to another posting than the listing's. One that names no posting where the
+ * listing's board does is a different page too, and so is one that names two.
  */
 export function otherPosting(listing: string, route: string): boolean {
-  if (ambiguousPosting(listing) || ambiguousPosting(route)) return true;
+  if (ambiguous(route) || postingsConflict([listing, route])) return true;
   const [a, b] = [boardAddress(listing), boardAddress(route)];
-  if (a && b && a.tenant === b.tenant) return a.posting !== null && a.posting !== b.posting;
-  const greenhouse = (url: string, board: BoardAddress | null) =>
-    board
-      ? board.tenant.startsWith('greenhouse') && board.posting
-      : parse(url)?.searchParams.get('gh_jid');
-  const [x, y] = [greenhouse(listing, a), greenhouse(route, b)];
-  if (x && y) return x !== y;
-  if (a || b || tenantOf(listing) !== tenantOf(route)) return false;
-  const theirs = queryIds(route);
-  for (const [name, ids] of queryIds(listing)) {
-    const other = theirs.get(name);
-    if (other && ![...ids].some((id) => other.has(id))) return true;
-  }
-  const number = (url: string) =>
-    parse(url)!
-      .pathname.split('/')
-      .flatMap((p) => /^(\d+)(?:-|$)|-(\d+)$/.exec(p)?.slice(1).filter(Boolean) ?? [])
-      .at(-1);
-  const [m, n] = [number(listing), number(route)];
-  return !!m && !!n && m !== n;
+  return !!a && !!b && a.tenant === b.tenant && a.posting !== null && b.posting === null;
 }
 
 /** True on the organization's own domain or a subdomain of it. */
@@ -218,7 +230,7 @@ const carriesSecret = (value: string): boolean =>
   );
 /** The sign-in of an address inside another one, whichever of its signs are percent-encoded. */
 const NESTED_LOGIN =
-  /(https?(?::|%(?:25)*3A)(?:\/|%(?:25)*2F){1,2})(?!\[removed\])(?:(?!%(?:25)*(?:2F|3F|23|40))[^\s/?#&@"'<>])+(@|%(?:25)*40)/gi;
+  /(https?(?::|%(?:25)*3A)(?:\/|%(?:25)*2F){1,2})(?!\[removed\])(?:(?!%(?:25)*(?:2F|3F|23))[^\s/?#&"<>])+(@|%(?:25)*40)/gi;
 
 /** The address without sign-in details, tracking or fragment. Null unless it is http(s). */
 export function cleanUrl(raw: string): string | null {
@@ -240,6 +252,46 @@ const GONE = '[removed]';
 /** A quoted value ends at its quote and not at a space, whatever sign stands before it. */
 const QUOTED =
   /\b((?:[\w-]*[_-])?(?:password|passphrase|passcode|passwd|pwd|api[ _-]?key|(?:secret|private)[ _-]?(?:access[ _-]?)?key|access[ _-]?key(?:[ _-]?id)?|client[ _-]?secret|(?:(?:access|refresh|auth|session|id)[ _-]?)?token)["']?\s*[:=]\s*)(?:(["'`])(?!\[removed\])(?:\\.?|(?!\2)[^\r\n\\])+|(“)(?!\[removed\])[^\r\n”]+|(‘)(?!\[removed\])[^\r\n]+)/gi;
+const PARAMETER = /(?:[?&#;]|&amp;)([^\s=&#;?"'<>]+)=/gi;
+/**
+ * A value inside pasted text, up to where the address can only have ended. Brackets and quotes can
+ * be part of it, so one ends it only when nothing of a word follows, or a tag begins.
+ */
+const VALUE =
+  /(?:[^\s&"<>]|"(?=\w)|<(?!\/?[a-z][^<>]*>)|>(?=\w)|&(?:#39|#x27|#34|#x22|apos|quot);(?=\w))+/iy;
+/** Signs of the sentence around an address, not of the address. */
+const PROSE = new Set(`)]}'"’”.,;:!?\`*>`);
+const trimmed = (value: string): string => {
+  let end = value.length;
+  while (end > 0 && PROSE.has(value[end - 1]!)) end -= 1;
+  return value.slice(0, end);
+};
+
+/** Cuts credentials and tracking from the parameters of every address in a text. */
+function cutParameters(text: string, onCut: () => void): string {
+  let out = '';
+  let done = 0;
+  PARAMETER.lastIndex = 0;
+  for (let m = PARAMETER.exec(text); m; m = PARAMETER.exec(text)) {
+    const at = PARAMETER.lastIndex;
+    VALUE.lastIndex = at;
+    const value = trimmed(VALUE.exec(text)?.[0] ?? '');
+    if (!value || text.startsWith(GONE, at)) continue;
+    if (!dropped(m[1]!) && !carriesSecret(value)) {
+      // Whatever parameters stand inside it were looked at with it. Never read twice.
+      PARAMETER.lastIndex = at + value.length;
+      continue;
+    }
+    const before = /https?:\/\/[^\s"'<>]*$/i.exec(text.slice(Math.max(0, at - 2000), at))?.[0];
+    if (before && postingToken(before, m[1]!, value)) continue;
+    out += text.slice(done, at) + GONE;
+    done = at + value.length;
+    PARAMETER.lastIndex = done;
+    onCut();
+  }
+  return out + text.slice(done);
+}
+
 /**
  * Text without credentials. Runs before anything is stored, so digests and quotes refer to the
  * text that was kept. Everything else stays exactly as it was.
@@ -250,16 +302,10 @@ export function redact(text: string): { text: string; removed: number } {
     removed += 1;
     return `${keep}${GONE}`;
   };
-  const out = text
-    .replace(/(https?:\/\/)(?!\[removed\]@)[^\s/@?#]+(?=@)/gi, (_m, a: string) => cut(a))
-    .replace(
-      /((?:[?&#;]|&amp;)([^\s=&#;?"'<>]+)=)(?!\[removed\])([^\s&#"'<>)\]]+)/gi,
-      (m, a: string, name: string, value: string, at: number, all: string) => {
-        if (!dropped(name) && !carriesSecret(value)) return m;
-        const before = /https?:\/\/[^\s"'<>]*$/i.exec(all.slice(Math.max(0, at - 2000), at))?.[0];
-        return before && postingToken(before, name, value.replace(/[.,;:!?]+$/, '')) ? m : cut(a);
-      },
-    )
+  const logins = text.replace(/(https?:\/\/)(?!\[removed\]@)[^\s/?#]+(?=@)/gi, (_m, a: string) =>
+    cut(a),
+  );
+  const out = cutParameters(logins, () => (removed += 1))
     .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, (_m, a: string) => cut(a))
     .replace(/^([ \t]*(?:set-)?cookie:[ \t]*)(?!\[removed\])\S.*$/gim, (_m, a: string) => cut(a))
     .replace(
@@ -276,11 +322,11 @@ export function redact(text: string): { text: string; removed: number } {
       (_m, a: string, q?: string) => cut(a + (q ?? '')),
     )
     .replace(
-      /\b((?:[\w-]*[_-])?(?:password|passphrase|passcode|passwd|pwd|api[ _-]?key|(?:secret|private)[ _-]?(?:access[ _-]?)?key|access[ _-]?key(?:[ _-]?id)?|client[ _-]?secret|(?:access|refresh|auth|session|id)[ _-]?token)["']?\s*[:=]\s*["']?)(?![`“‘]?\[removed\])[^\s"',;]+/gi,
+      /\b((?:[\w-]*[_-])?(?:password|passphrase|passcode|passwd|pwd|api[ _-]?key|(?:secret|private)[ _-]?(?:access[ _-]?)?key|access[ _-]?key(?:[ _-]?id)?|client[ _-]?secret|(?:access|refresh|auth|session|id)[ _-]?token)["']?\s*[:=]\s*["']?)(?![`“‘]?\[removed\])(?:[^\s"',;]|["',;](?=\w))+/gi,
       (_m, a: string) => cut(a),
     )
     .replace(
-      /((?:^[ \t]*|["'])token["']?\s*[:=]\s*["']?)(?![`“‘]?\[removed\])[^\s"',;]+/gim,
+      /((?:^[ \t]*|["'])token["']?\s*[:=]\s*["']?)(?![`“‘]?\[removed\])(?:[^\s"',;]|["',;](?=\w))+/gim,
       (_m, a: string) => cut(a),
     );
   return { text: out, removed };

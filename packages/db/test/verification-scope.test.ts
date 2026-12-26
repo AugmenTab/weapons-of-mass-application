@@ -431,13 +431,13 @@ describe('what is stored', () => {
       {
         request_key: key(),
         method: 'manual',
-        text: `We make paper.\npassword="SAMPLE phrase"\nhttps://example.org/?api+key=SAMPLE&next=${nested}`,
+        text: `We make paper.\npassword="SAMPLE phrase"\nhttps://example.org/?api+key=SAMPLE&next=${nested}\n(See https://example.org/?access_token=one)SAMPLE'phrase, please.)`,
       },
       deps,
     );
     // Quoted from what was kept.
     await verification.recordCheck(o.handle, o.userId, {
-      ...base(seen.id, 'password="[removed]"'),
+      ...base(seen.id, '(See https://example.org/?access_token=[removed], please.)'),
       topic: 'vacancy',
       opening_id: w.opening,
       says: 'open',

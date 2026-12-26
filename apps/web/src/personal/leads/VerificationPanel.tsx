@@ -94,6 +94,19 @@ export function VerificationPanel({
   );
 }
 
+/** `verification/1` recorded it under another name, by rules that no longer count. */
+function publisher(s: DecisionView['result']['sources'][number]): string {
+  const { may_collect, submit_here } = s as { may_collect?: boolean; submit_here?: boolean };
+  if (may_collect !== undefined)
+    return may_collect
+      ? 'The employer uses this publisher.'
+      : 'Not shown to collect applications for the employer.';
+  if (submit_here === undefined) return 'Whether the employer uses this publisher is not recorded.';
+  return submit_here
+    ? 'By earlier rules, the employer used this publisher.'
+    : 'By earlier rules, not shown to collect applications for the employer.';
+}
+
 function DecisionCard({
   lead,
   v,
@@ -147,10 +160,7 @@ function DecisionCard({
           <h4>{nameOf(s.source_id)}</h4>
           <p className="small">
             {decision.standing === 'recheck' ? 'It was: ' : ''}
-            {STANDING[s.outcome]}.{' '}
-            {s.may_collect
-              ? 'The employer uses this publisher.'
-              : 'Not shown to collect applications for the employer.'}{' '}
+            {STANDING[s.outcome]}. {publisher(s)}{' '}
             {open && s.source_id === d.source_id && d.destination
               ? 'An application could go through here.'
               : 'Do not apply through here now.'}

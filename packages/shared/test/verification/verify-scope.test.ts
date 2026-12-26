@@ -217,6 +217,44 @@ describe('identity and boards', () => {
     // A copy that belongs to another opening says nothing about this one.
     expect(to(wrong, [{ ...listing(), opening_id: null }, plain]).destination).toBe(wrong);
   });
+  it.each([
+    ['/jobs/42', '/jobs/43', '/apply'],
+    ['/jobs/42?gh_jid=1', '/jobs/43?gh_jid=1', '/jobs/42?gh_jid=1'],
+    ['/jobs/42?gh_jid=1', '/jobs/43?gh_jid=1', '/apply'],
+    ['/jobs?id=42', '/jobs?id=43', '/apply'],
+    ['/jobs?gh_jid=42', BOARD.replace('42', '43'), '/apply'],
+    [BOARD, BOARD.replace('42', '43'), '/apply'],
+  ])('official listings %s and %s contradict each other, even for a route to %s', (a, b, to) => {
+    const at = (path: string) => (path.startsWith('/') ? `https://juniper.example${path}` : path);
+    const [x, y] = [listing({ url: at(a) }), listing({ source_id: REPOST, url: at(b) })];
+    const go = (sources: VerifyInput['sources']) =>
+      run([...without('route'), route('available', at(to))], { sources });
+    for (const sources of [
+      [x, y],
+      [y, x],
+    ]) {
+      const d = go(sources);
+      expect([d.outcome, d.destination]).toEqual(['review', null]);
+      for (const i of [0, 1]) expect(codes(d, i)).toContain('postings_conflict');
+    }
+    // Neither a recruiter's copy nor one of another opening is the employer's own listing.
+    const generic = 'https://juniper.example/apply';
+    for (const other of [
+      { ...y, role: 'recruiting_firm' as const },
+      { ...y, opening_id: null },
+    ])
+      expect(
+        run([...without('route'), route('available', generic)], { sources: [x, other] })
+          .destination,
+      ).toBe(generic);
+  });
+  it('an excluded repost with another number leaves the original usable', () => {
+    const w = world(FULL(), {
+      sources: [repost({ url: 'https://jobs.example.net/ad?gh_jid=7' }), listing()],
+    });
+    w.evaluation.sources[0]!.action = 'reject';
+    expect(verifyLead(w)).toMatchObject({ outcome: 'verified', destination: BOARD });
+  });
   it('an address that gives two numbers names no posting', () => {
     const two = 'https://juniper.example/jobs?gh_jid=42&gh_jid=43';
     const plain = listing({ url: 'https://juniper.example/careers' });
@@ -341,6 +379,30 @@ describe('conduct keeps its scope', () => {
       );
       expect(inA(support('A', 'unknown'), support('A', 'yes', 'repost')).outcome).toBe('review');
     });
+    it.each(['historical', 'discontinued', 'unresolved'] as const)(
+      'an act that is %s makes no role contribute today',
+      (period) => {
+        const past = support('A', 'yes', 'register');
+        past.check = { ...past.check, period } as Check;
+        for (const records of [
+          [support('A', 'unknown'), past],
+          [past, support('A', 'unknown')],
+        ]) {
+          const d = inA(...records);
+          expect([d.outcome, codes(d).includes('role_contribution')]).toEqual(['review', true]);
+        }
+      },
+    );
+    it('one source that says no for the division and yes for the whole is asked about', () => {
+      for (const records of [
+        [support('A', 'no'), support(null, 'yes')],
+        [support(null, 'yes'), support('A', 'no')],
+        [support('A', 'yes'), support(null, 'no')],
+      ])
+        expect(new Set(codes(inA(...records)))).toEqual(new Set(['role_contribution']));
+      // Its own correction on the same unit still counts.
+      expect(inA(support('A', 'no'), support('a', 'yes')).outcome).toBe('reject');
+    });
     it('names the record that decided', () => {
       const [unknown, yes] = [support('A', 'unknown'), support(null, 'yes', 'register')];
       const f = inA(unknown, yes).sources[0]!.findings.filter((x) => x.effect === 'reject');
@@ -396,7 +458,7 @@ describe('a decision ends with the next scheduled change', () => {
     const d = verifyLead(w);
     expect(d.valid_until).toBe('2026-12-22');
     expect(standing(d, '2026-12-21', true)).toBe('recheck');
-    for (const ruleset of ['verification/1', 'verification/2'])
+    for (const ruleset of ['verification/1', 'verification/2', 'verification/3'])
       expect(standing({ ...d, ruleset: ruleset as never }, '2026-12-21')).toBe('recheck');
   });
 });
@@ -644,6 +706,57 @@ describe('addresses and text lose the same things', () => {
     const r = redact(`See ${url} now`);
     expect(r.text).not.toContain('SECRET');
     expect(redact(r.text)).toEqual({ text: r.text, removed: 0 });
+  });
+  it.each([
+    'https://x.example/?access_token=one)SECRET',
+    "https://x.example/?access_token=one'SECRET",
+    'https://x.example/?access_token=one"SECRET&id=2',
+    'https://x.example/?access_token=one]SECRET>SECRET<SECRET',
+    'https://x.example/?access_token=one&#39;SECRET',
+    'https://x.example/?access_token=one),SECRET',
+    'https://x.example/?next=https://y.example/?code=one)SECRET',
+    'https://user:one@SECRET@y.example/',
+    'https://x.example/?next=https%3A%2F%2Fuser%3Aone%40SECRET%40y.example',
+    'client_secret=one,SECRET',
+    "access_token: one'SECRET",
+  ])('to the end of the value: %s', (text) => {
+    for (const [before, after] of [
+      ['See ', ' now'],
+      ['(see ', '), then'],
+      ['“', '”.'],
+      ["'", "', next"],
+      ['[link](', ').'],
+    ] as const) {
+      const r = redact(before + text + after);
+      expect(r.text).not.toContain('SECRET');
+      // Around an address the sentence stays as it was.
+      if (text.startsWith('http'))
+        expect([r.text.startsWith(before), r.text.endsWith(after)]).toEqual([true, true]);
+      expect(redact(r.text)).toEqual({ text: r.text, removed: 0 });
+    }
+    if (text.startsWith('http')) expect(cleanUrl(text)).not.toContain('SECRET');
+  });
+  it.each([
+    ['parameters', '?a=b'.repeat(50_000)],
+    ['brackets', `https://x.example/?token=${')'.repeat(200_000)}x`],
+    ['tags', `https://x.example/?q=${'<a'.repeat(50_000)}`],
+    ['nested sign-ins', `https%3A%2F%2F${'a%40'.repeat(50_000)}`],
+  ])('takes no long time over many %s', (_n, text) => {
+    const start = performance.now();
+    redact(text);
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+  it('ends at the markup around an address', () => {
+    const at = 'https://x.example/?token=SECRET';
+    for (const [before, after] of [
+      ['<a href="', '">Apply here</a>'],
+      ['<b>', '</b> and more'],
+      ['<', '> and more'],
+      ['{"url":"', '","n":1}'],
+    ] as const)
+      expect(redact(before + at + after).text).toBe(
+        `${before}https://x.example/?token=[removed]${after}`,
+      );
   });
   it.each([
     'Authorization: Basic SECRET',
