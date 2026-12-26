@@ -10,6 +10,7 @@ const Job = z.object({
   // A number beyond the safe range was rounded when it was read, and may be another job's.
   id: z.union([z.number().int().positive().max(Number.MAX_SAFE_INTEGER), z.string()]),
   title: z.string(),
+  company_name: Text,
   absolute_url: Text,
   location: z.object({ name: Text }).nullish(),
   updated_at: Text,
@@ -44,7 +45,10 @@ export const greenhouseAdapter: SourceAdapter = {
           description: j.content == null ? null : escapedHtmlToText(j.content),
           location: j.location?.name ?? null,
           postedAt: toIso(j.first_published ?? j.updated_at),
-          raw: { departments: (j.departments ?? []).map((d) => d.name).filter(Boolean) },
+          raw: {
+            departments: (j.departments ?? []).map((d) => d.name).filter(Boolean),
+            company: j.company_name?.trim() || null,
+          },
         });
         return { candidate, hosted: j.absolute_url };
       });

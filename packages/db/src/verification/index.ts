@@ -44,6 +44,7 @@ import {
 } from '../schema';
 
 export * from './acquire';
+export * from './by-rule';
 
 type Table =
   | typeof leads
@@ -182,7 +183,7 @@ const newestLink = (tx: Tx, h: TenantHandle, userId: string, sourceIds: string[]
         .orderBy(openingLinks.sourceId, desc(openingLinks.sequence))
     : Promise.resolve([]);
 
-/** Says which opening a listing is about, or takes that back. Always the owner's own act. */
+/** Says which opening a listing is about, or takes that back. The owner's own act. */
 export async function linkSource(
   h: TenantHandle,
   userId: string,
@@ -267,7 +268,24 @@ async function checkQuotes(
 }
 
 export async function recordCheck(h: TenantHandle, userId: string, input: unknown) {
-  let check = Check.parse(input);
+  const check = Check.parse(input);
+  // What the owner records is theirs. Only `recordByRule` may name a rule.
+  if (check.rule) throw invalid('rule', 'not_a_rule', 'A record of yours names no rule.');
+  return insertCheck(h, userId, check);
+}
+
+/** Records what a fixed rule found in a saved text, once. The words are checked like any others. */
+export async function recordByRule(
+  h: TenantHandle,
+  userId: string,
+  rule: string,
+  input: Record<string, unknown>,
+) {
+  return insertCheck(h, userId, Check.parse({ ...input, rule }));
+}
+
+async function insertCheck(h: TenantHandle, userId: string, given: Check) {
+  let check = given;
   if (check.topic === 'route') check = { ...check, url: cleanAddress(check.url) };
   if (check.note) check = { ...check, note: redact(check.note).text };
   return withUserLock(h, userId, (lh) =>
@@ -283,6 +301,20 @@ export async function recordCheck(h: TenantHandle, userId: string, input: unknow
       if (check.topic === 'conduct' && check.role_opening_id)
         await mustOwn(tx, h, userId, openings, check.role_opening_id);
       await checkQuotes(tx, h, userId, check.evidence);
+      if (check.rule) {
+        const before = await tx
+          .select()
+          .from(verificationChecks)
+          .where(
+            and(
+              mine(verificationChecks, h, userId),
+              eq(verificationChecks.topic, check.topic),
+              sql`${verificationChecks.body}->>'rule' = ${check.rule}`,
+            ),
+          );
+        const same = before.find((c) => canonicalJson(c.body) === canonicalJson(check));
+        if (same) return { id: same.id };
+      }
       const [row] = await tx
         .insert(verificationChecks)
         .values({ tenantId: h.tenantId, userId, topic: check.topic, ...scope, body: check })
@@ -880,6 +912,7 @@ export async function leadVerification(
     return {
       organizations: orgs.map((o) => ({
         id: o.id,
+        rule: o.rule,
         name: o.name,
         domain: o.domain,
         version: o.version,
@@ -901,6 +934,7 @@ export async function leadVerification(
         source_id: l.sourceId,
         opening_id: l.openingId,
         reason: l.reason,
+        rule: l.rule,
         at: l.createdAt.toISOString(),
       })),
       suggestions: await suggestions(tx, h, userId, leadId),

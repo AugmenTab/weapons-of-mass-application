@@ -25,6 +25,11 @@ const common = {
   /** Look again from this day. Some topics expire sooner whatever is entered. */
   expires_on: DayDate,
   note: z.string().trim().max(1000).nullable(),
+  /** The fixed rule that recorded it, such as `board-link/1`. Absent: the owner did. */
+  rule: z
+    .string()
+    .regex(/^[a-z][a-z-]{1,40}\/\d{1,3}$/)
+    .optional(),
 };
 
 export const TermTopic = z.enum([

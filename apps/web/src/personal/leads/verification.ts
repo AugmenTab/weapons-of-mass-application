@@ -22,7 +22,13 @@ export interface Verification {
   organizations: (OrganizationInput & { id: string; version: number })[];
   openings: (OpeningInput & { id: string })[];
   relations: (RelationInput & { id: string })[];
-  links: { source_id: string; opening_id: string | null; reason: string; at: string }[];
+  links: {
+    source_id: string;
+    opening_id: string | null;
+    reason: string;
+    at: string;
+    rule: string | null;
+  }[];
   suggestions: (Match & { other_lead_id: string })[];
   checks: { id: string; recorded_at: string; check: Check }[];
   decisions: DecisionView[];

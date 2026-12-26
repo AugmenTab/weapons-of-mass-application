@@ -105,7 +105,9 @@ beforeEach(() => {
       },
     ],
     relations: [],
-    links: [{ source_id: SRC, opening_id: OPEN, reason: 'x', at: '2026-12-21T00:00:00Z' }],
+    links: [
+      { source_id: SRC, opening_id: OPEN, reason: 'x', at: '2026-12-21T00:00:00Z', rule: null },
+    ],
     suggestions: [],
     checks: [],
     decisions: [],

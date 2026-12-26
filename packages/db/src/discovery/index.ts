@@ -126,6 +126,11 @@ async function held(tx: Tx, h: TenantHandle, userId: string, run: Run, now: Date
     .where(here);
 }
 
+/** Says a run is still at work between two sources. Fails once another took over. */
+export async function keepRun(h: TenantHandle, userId: string, run: Run, deps: LeadDeps) {
+  await withUserLock(h, userId, (lh) => lh.run((tx) => held(tx, h, userId, run, deps.now())));
+}
+
 export async function finishRun(
   h: TenantHandle,
   userId: string,
@@ -163,9 +168,11 @@ export interface Sighting {
   incomplete?: boolean;
 }
 export type Change = 'new' | 'changed' | 'missing' | 'unresolved';
+/** What judging came to, for the leads worth naming. */
+export type Verdict = 'verified' | 'yours';
 export interface Item {
   lead_id: string;
-  what: Change;
+  what: Change | Verdict;
 }
 export interface SourceReport {
   source: string;
@@ -181,6 +188,8 @@ export interface SourceReport {
   passed_over?: number;
   receipts?: string[];
   extra?: Record<string, number>;
+  /** Leads named by a step that finds nothing new itself. */
+  items?: Item[];
 }
 export type Counts = Record<string, number>;
 
@@ -190,7 +199,8 @@ const MISSING_IS_NO_PROOF = 'not_found' as const;
  * Saves what one source answered, in one transaction: leads, texts, aliases and the outcome. The
  * same text again adds nothing. A changed or missing one is a new look at its source, so every
  * decision that rested on the old text has to be made again. What was read only in part replaces no
- * text that is already here: it is counted as `held` until the source can be read in full.
+ * text that is already here: it is counted as `held` until the source can be read in full. `current`
+ * names the postings whose saved text is not known to differ from what the source says now.
  */
 export async function saveReport(
   h: TenantHandle,
@@ -198,7 +208,7 @@ export async function saveReport(
   run: Run,
   report: SourceReport,
   deps: LeadDeps,
-): Promise<{ counts: Counts; items: Item[] }> {
+): Promise<{ counts: Counts; items: Item[]; current: string[] }> {
   return withUserLock(h, userId, (lh) =>
     lh.run(async (tx) => {
       const now = deps.now();
@@ -213,7 +223,8 @@ export async function saveReport(
         passed_over: report.passed_over ?? 0,
         ...report.extra,
       };
-      const items: Item[] = [];
+      const items: Item[] = [...(report.items ?? [])];
+      const current: string[] = [];
       const aliases = new Map(
         (
           await tx
@@ -280,7 +291,9 @@ export async function saveReport(
             Object.assign(update, { state: 'listed', board: s.board });
           }
           const fresh = s.text !== null && (a.state !== 'listed' || a.contentSha256 !== sha);
-          if (text && (s.incomplete || (fresh && !whole))) counts.held! += 1;
+          const behind = text && (s.incomplete || (fresh && !whole));
+          if (s.text !== null && !behind) current.push(s.key);
+          if (behind) counts.held! += 1;
           else if (fresh) {
             // The owner's text stays until the board says something else than it does now.
             if (theirs && a.state !== 'missing') counts.unchanged! += 1;
@@ -309,6 +322,7 @@ export async function saveReport(
         }
         // What the owner's text is compared with later has to come from a full read.
         const base = s.text !== null && (!text || whole);
+        if (base) current.push(s.key);
         await tx.insert(discoveryAliases).values({
           tenantId: h.tenantId,
           userId,
@@ -358,7 +372,7 @@ export async function saveReport(
         counts,
         items,
       });
-      return { counts, items };
+      return { counts, items, current };
     }),
   );
 }
@@ -455,6 +469,30 @@ export async function boardsWaiting(h: TenantHandle, userId: string): Promise<Ma
     });
     return new Map([...first, ...looked.map((l) => [l.board, l.at!.getTime()] as const)]);
   });
+}
+
+/** Postings that were there when their board was last read, with the lead each belongs to. */
+export async function listed(h: TenantHandle, userId: string) {
+  return h.run((tx) =>
+    tx
+      .select({
+        key: discoveryAliases.key,
+        board: discoveryAliases.board,
+        seen: discoveryAliases.lastSeenAt,
+        source_id: leadSources.id,
+        lead_id: leadSources.leadId,
+      })
+      .from(discoveryAliases)
+      .innerJoin(
+        leadSources,
+        and(
+          eq(leadSources.tenantId, discoveryAliases.tenantId),
+          eq(leadSources.id, discoveryAliases.sourceId),
+        ),
+      )
+      .where(and(mine(discoveryAliases, h, userId), eq(discoveryAliases.state, 'listed')))
+      .orderBy(asc(discoveryAliases.firstSeenAt), asc(discoveryAliases.key)),
+  );
 }
 
 /** Which of these messages were read before. */

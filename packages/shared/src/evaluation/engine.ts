@@ -24,6 +24,7 @@ import {
   type TermName,
 } from './extraction';
 import { blocksRole } from './decide';
+import { provenanceOf } from './forms';
 import { missingApprovals, type SkippedCheck } from './input';
 import { readingGaps, toCapture } from './capture';
 import { legacyPayArea, type PayArea } from './legacy-places';
@@ -162,8 +163,19 @@ class Reader {
 
 function readEvidence(r: Reader) {
   const x = r.x;
-  if (!x.reviewed)
-    r.add('evidence', 'not_checked_by_owner', 'investigate', [], { scope: 'source' });
+  if (!x.reviewed) {
+    // Drafts were left out before. From `evaluation/5` on, what is left here was read by rules.
+    const byRules = since(r.ruleset, 5);
+    r.add(
+      'evidence',
+      byRules ? 'read_by_rules' : 'not_checked_by_owner',
+      byRules ? 'note' : 'investigate',
+      [],
+      {
+        scope: 'source',
+      },
+    );
+  }
   if (x.completeness !== 'complete') {
     r.add('evidence', 'text_incomplete', 'investigate', [], { scope: 'source' });
   }
@@ -353,8 +365,11 @@ function readWorkload(r: Reader) {
     covered.add(a.what);
     const limit = r.pref('workload').find((p) => p.what === a.what);
     const more = { of: a.id, subject: a.what, profile_ids: limit ? [limit.id] : [] };
+    const v5 = since(r.ruleset, 5);
     if (!limit) r.add('workload', 'workload_stated', 'note', [a], more);
-    else if (limit.limit !== null && a.value === null) {
+    else if (v5 && a.value === 0) r.add('workload', 'within_limit', 'note', [a], more);
+    // Where none is acceptable, some is too much, however much it turns out to be.
+    else if (limit.limit !== null && a.value === null && !(v5 && limit.limit === 0)) {
       r.add(
         'workload',
         'amount_not_stated',
@@ -362,7 +377,7 @@ function readWorkload(r: Reader) {
         [a],
         more,
       );
-    } else if (limit.limit === null || a.value! > limit.limit) {
+    } else if (limit.limit === null || a.value === null || a.value > limit.limit) {
       const effect = STANCE[limit.beyond];
       const sure = a.obligation === 'required';
       r.add(
@@ -585,6 +600,7 @@ function standingReasons(
       c.completeness === 'complete' &&
       (!apart || c.form === 'listing') &&
       input.extractions[c.snapshot_id] !== undefined &&
+      (!since(ruleset, 5) || input.extractions[c.snapshot_id]!.reviewed) &&
       !readingGaps(c.text, input.extractions[c.snapshot_id]!, ruleset).cut,
   );
   const texts = new Map(captures.map((c) => [c.snapshot_id, c.text]));
@@ -607,6 +623,8 @@ function standingReasons(
   for (const c of order) {
     const x = input.extractions[c.snapshot_id];
     if (c === main || !x) continue;
+    // What only the rules read holds for its own text.
+    if (since(ruleset, 5) && !x.reviewed) continue;
     const r = new Reader(input, c, x, ruleset);
     readReasons(r, strategy);
     const rejects = sorted(r.findings.filter((q) => q.effect === 'reject'));
@@ -893,16 +911,32 @@ const ASKABLE = [
 ];
 
 /**
- * Leaves out facts the owner has not checked, along with everything the early screen would have
- * taken from them. A draft can neither clear a lead nor reject it, whoever or whatever wrote it.
+ * Leaves out drafts, along with everything the early screen would have taken from them. A draft can
+ * neither clear a lead nor reject it, whoever or whatever wrote it. A reading by fixed rules is no
+ * draft while the same rules give it again for the same text.
  */
-function checkedOnly(input: EvaluateInput): EvaluateInput {
-  const drafts = Object.entries(input.extractions).flatMap(([id, x]) => (x.reviewed ? [] : [id]));
+function checkedOnly(input: EvaluateInput, ruleset: EvaluationRuleset): EvaluateInput {
+  const texts = new Map(
+    input.sources.flatMap((s) =>
+      s.observations.flatMap((o) => (o.kind === 'capture' ? [[o.snapshot_id, o] as const] : [])),
+    ),
+  );
+  const counts = (id: string, x: Extraction) => {
+    const o = texts.get(id);
+    // Only what an interface returned starts with its title, as the rules expect.
+    return (
+      x.reviewed ||
+      (since(ruleset, 5) && o?.method === 'api' && provenanceOf(o.text, x) === 'machine_validated')
+    );
+  };
+  const drafts = Object.entries(input.extractions).flatMap(([id, x]) =>
+    counts(id, x) ? [] : [id],
+  );
   if (!drafts.length) return input;
   return {
     ...input,
     extractions: Object.fromEntries(
-      Object.entries(input.extractions).filter(([, x]) => x.reviewed),
+      Object.entries(input.extractions).filter(([id]) => !drafts.includes(id)),
     ),
     unchecked: [...(input.unchecked ?? []), ...drafts],
     sources: input.sources.map((s) => ({
@@ -919,7 +953,7 @@ export function evaluateLead(
   supplied: EvaluateInput,
   ruleset: EvaluationRuleset = EVALUATION_RULESET,
 ): EvaluationResult {
-  const input = ruleset === 'evaluation/1' ? supplied : checkedOnly(supplied);
+  const input = ruleset === 'evaluation/1' ? supplied : checkedOnly(supplied, ruleset);
   const strategy = strategyOf(input.lead);
   const { items, revisions } = input.profile;
   const policy = screeningPolicy(items.preferences, revisions.preferences ?? 'none');

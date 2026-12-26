@@ -96,6 +96,8 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
         userId: owner.userId,
         settings,
         http: publicHttp(),
+        pages: fetch,
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         now: () => new Date(),
         // A backup that starts during a run stops it the same way. The slot stays due.
         stopped: () => stopFlagPresent() || existsSync(paths.maintenanceFile),

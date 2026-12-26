@@ -817,16 +817,27 @@ export const discoverySuite: PersonalSuite = async (ctx) => {
       const other = [...e.connections!, ...e.lookups!, ...e.processes!];
       return { out: r.stdout + r.stderr, status: r.status, asked: e.fetches!, other };
     };
-    const before = await rowsFingerprint(ctx.home, LEAD_TABLES);
     const ledger = await ledgerFingerprint(ctx.home);
 
     const alerts = mkdtempSync(join(root, 'alerts-'));
-    const again = node(['test/personal/cycle.ts', alerts, '2', 'now']);
+    const cycle = () => node(['test/personal/cycle.ts', alerts, '2', 'now']).status === 0;
+    const kept = LEAD_TABLES.filter((t) => t !== 'lead_evaluations');
+    const texts = await rowsFingerprint(ctx.home, kept);
+    const again = cycle();
     check(
       '06-A',
       'the same answers a third time add no lead and no text',
-      again.status === 0 && (await rowsFingerprint(ctx.home, LEAD_TABLES)).digest === before.digest,
-      `${before.counts.leads} leads`,
+      again && (await rowsFingerprint(ctx.home, kept)).digest === texts.digest,
+      `${texts.counts.leads} leads`,
+    );
+    // The profile was changed since the walk, so that run judged anew. The next one has no reason to.
+    const all = [...PROFILE_TABLES, ...VERIFICATION_TABLES];
+    const before = await rowsFingerprint(ctx.home, all);
+    check(
+      '06-A',
+      'and a fourth time change nothing at all: no judgement, check, link or decision',
+      cycle() && (await rowsFingerprint(ctx.home, all)).digest === before.digest,
+      `${before.counts.lead_evaluations} evaluations`,
     );
 
     const stop = personalPaths(ctx.home).stopFile;
@@ -851,9 +862,13 @@ export const discoverySuite: PersonalSuite = async (ctx) => {
     check(
       '06-C',
       'with every source down, no lead, decision or ledger entry changed',
-      (await rowsFingerprint(ctx.home, LEAD_TABLES)).digest === before.digest &&
+      (await rowsFingerprint(ctx.home, all)).digest === before.digest &&
         (await ledgerFingerprint(ctx.home)).digest === ledger.digest,
     );
+    // What was judged here is newer than what the earlier suites saw.
+    profileSeen.digest = (await rowsFingerprint(ctx.home, PROFILE_TABLES)).digest;
+    leadSeen.digest = (await rowsFingerprint(ctx.home, LEAD_TABLES)).digest;
+    verified.digest = (await rowsFingerprint(ctx.home, VERIFICATION_TABLES)).digest;
     writeFileSync(join(ctx.evidence, '06-discover-status.txt'), real('status').out);
 
     const rows = await rowsFingerprint(ctx.home, DISCOVERY_TABLES);

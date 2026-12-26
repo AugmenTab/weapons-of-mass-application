@@ -73,3 +73,76 @@ test('06-A: what two daily runs found, without a lead entered by hand', async ({
   await found.screenshot({ path: evidence('06-found-5-in-part-panel.png') });
   done();
 });
+
+test('06-B: an opening is read, linked, checked and verified by fixed rules alone', async ({
+  page,
+}) => {
+  const done = guardEgress(page);
+  await signIn(page);
+  const origin = new URL(page.url()).origin;
+  const call = async <T>(method: string, path: string, data?: unknown): Promise<T> => {
+    const r = await page.request.fetch(`/api${path}`, { method, data, headers: { origin } });
+    expect(r.ok(), `${method} ${path}: ${r.status()} ${await r.text()}`).toBe(true);
+    return (await r.json()) as T;
+  };
+  // Only the owner’s profile is prepared. Nothing about the opening is.
+  type Section = {
+    draft: { version: number; items: { id: string }[] };
+    approved: { id: string } | null;
+  };
+  const { id: source_id } = await call<{ id: string }>('POST', '/owner-profile/sources', {
+    kind: 'statement',
+    label: 'Synthetic work history',
+  });
+  const F = '/owner-profile/sections/facts';
+  const facts = await call<Section>('GET', F);
+  const { version } = await call<{ version: number }>('PUT', `${F}/draft`, {
+    expected_version: facts.draft.version,
+    items: [
+      ...facts.draft.items,
+      {
+        id: 'haskell-06b',
+        kind: 'experience',
+        state: 'stated',
+        confidence: 'documented',
+        sources: [{ source_id }],
+        competency: 'Haskell',
+        basis: 'paid_production',
+        authorship: 'independent',
+        periods: [{ start: '2018-01-01', end: '2022-01-01' }],
+      },
+    ],
+  });
+  await call('POST', `${F}/approve`, {
+    expected_version: version,
+    expected_revision_id: facts.approved?.id ?? null,
+    item_ids: ['haskell-06b'],
+    remove_ids: [],
+  });
+  const r = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', 'test/personal/cycle.ts', dirname(HOME), 'opening', 'glass_trade'],
+    {
+      cwd: WORKER,
+      encoding: 'utf8',
+      env: { ...process.env, WMA_MODE: 'discover', WMA_HOME: HOME },
+    },
+  );
+  expect(r.status, r.stderr).toBe(0);
+  await page.goto('/leads');
+  const found = page.getByRole('region', { name: 'Found automatically' });
+  await expect(found.getByRole('group', { name: 'Judged by fixed rules' }), r.stdout).toContainText(
+    '1 verified',
+  );
+  await found.getByText('What the rules could not settle').click();
+  await page.screenshot({ path: evidence('06b-1-judged.png'), fullPage: true });
+
+  await found.getByRole('link', { name: 'Tools Engineer (hazel)' }).first().click();
+  const panel = page.getByRole('region', { name: 'Verification' });
+  await expect(panel.getByRole('heading', { level: 3 }).first()).toHaveText('Verified for now');
+  await panel.getByText(/recorded checks$/).click();
+  await expect(panel.getByRole('row', { name: /Rule board-link\/1/ }).first()).toBeVisible();
+  await expect(page.getByText(/Read by fixed rules, not checked by you/)).toBeVisible();
+  await page.screenshot({ path: evidence('06b-2-verified.png'), fullPage: true });
+  done();
+});

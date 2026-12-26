@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { errorMessage } from '../../api';
 import { leadsApi, type FoundRun } from './api';
+import { REASON } from './explain';
 import { Problem } from './shared';
+import { found } from './verification';
 
 const RUN: Record<string, string> = {
   running: 'Still going',
@@ -31,6 +33,8 @@ const COUNT: [string, string, string?][] = [
   ['links_without_a_job', 'links that name no job clearly', 'link that names no job clearly'],
 ];
 const GROUPS: [string, string][] = [
+  ['verified', 'Verified by fixed rules'],
+  ['yours', 'Waiting for you'],
   ['new', 'New'],
   ['changed', 'Changed since the last look'],
   ['missing', 'No longer listed. That alone does not prove they are closed'],
@@ -41,6 +45,55 @@ const NAMES: Record<string, string> = {
   'hn-jobs': 'Hacker News job stories',
   alerts: 'Job alerts',
 };
+/** What judging came to, and then what it could not settle, most frequent first. */
+const JUDGED: [string, string, string?][] = [
+  ['verified', 'verified'],
+  ['eligible', 'suitable, not verified'],
+  ['open', 'with open points'],
+  ['rejected', 'ruled out'],
+  ['done', 'applied to or skipped'],
+  [
+    'not_read',
+    'left as they were, because their source could not be read in full',
+    'left as it was, because its source could not be read in full',
+  ],
+  ['not_judged', 'not judged because of an error'],
+];
+const NEEDS: Record<string, string> = {
+  employer_not_set_up: 'The employer is not in your settings',
+  employer_differs: 'The posting does not name the employer in your settings',
+  link_is_yours: 'You decided yourself what this listing is about',
+};
+const need = (code: string) =>
+  NEEDS[code] ?? REASON[code] ?? found({ topic: '', code, subject: null });
+function Judged({ s }: { s: FoundRun['sources'][number] }) {
+  const open = Object.entries(s.counts)
+    .filter(([k, n]) => k.startsWith('needs.') && n > 0)
+    .sort(([a, m], [b, n]) => n - m || a.localeCompare(b));
+  return (
+    <div role="group" aria-label="Judged by fixed rules">
+      <h3>Judged by fixed rules</h3>
+      <p>
+        {JUDGED.filter(([k]) => s.counts[k])
+          .map(([k, many, one = many]) => `${s.counts[k]} ${s.counts[k] === 1 ? one : many}`)
+          .join(', ')}
+        .{s.detail && ` ${s.detail}.`} No model was used.
+      </p>
+      {open.length > 0 && (
+        <details>
+          <summary>What the rules could not settle</summary>
+          <ul>
+            {open.map(([k, n]) => (
+              <li key={k}>
+                {need(k.slice('needs.'.length))}: {n}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
 const nameOf = (s: string) => {
   const m = /^(ashby|greenhouse|lever)(-eu)?:(.+)$/.exec(s);
   return m
@@ -62,6 +115,7 @@ export function FoundPanel() {
   if (error) return <Problem text={error} />;
   if (!runs) return null;
   const [last, ...earlier] = runs;
+  const judged = last?.sources.find((s) => s.source === 'judged');
   return (
     <section className="card stack" aria-label="Found automatically">
       <h2>Found automatically</h2>
@@ -74,6 +128,7 @@ export function FoundPanel() {
           <p>
             {RUN[last.status] ?? last.status}. Started {when(last.started_at)}.
           </p>
+          {judged && <Judged s={judged} />}
           {GROUPS.map(([what, title]) => {
             const items = last.sources.flatMap((s) => s.items.filter((i) => i.what === what));
             const one = [...new Map(items.map((i) => [i.lead_id, i])).values()];
@@ -99,23 +154,25 @@ export function FoundPanel() {
               </tr>
             </thead>
             <tbody>
-              {last.sources.map((s) => (
-                <tr key={s.source}>
-                  <td>{nameOf(s.source)}</td>
-                  <td>
-                    {STATUS[s.status] ?? s.status}
-                    {s.detail && <span className="muted"> ({s.detail})</span>}
-                  </td>
-                  <td>
-                    {COUNT.filter(([k]) => s.counts[k])
-                      .map(
-                        ([k, many, one = many]) =>
-                          `${s.counts[k]} ${s.counts[k] === 1 ? one : many}`,
-                      )
-                      .join(', ') || 'None'}
-                  </td>
-                </tr>
-              ))}
+              {last.sources
+                .filter((s) => s !== judged)
+                .map((s) => (
+                  <tr key={s.source}>
+                    <td>{nameOf(s.source)}</td>
+                    <td>
+                      {STATUS[s.status] ?? s.status}
+                      {s.detail && <span className="muted"> ({s.detail})</span>}
+                    </td>
+                    <td>
+                      {COUNT.filter(([k]) => s.counts[k])
+                        .map(
+                          ([k, many, one = many]) =>
+                            `${s.counts[k]} ${s.counts[k] === 1 ? one : many}`,
+                        )
+                        .join(', ') || 'None'}
+                    </td>
+                  </tr>
+                ))}
             </tbody>
           </table>
           {earlier.length > 0 && (

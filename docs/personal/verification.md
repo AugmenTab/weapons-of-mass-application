@@ -1,6 +1,6 @@
 # Verifying a lead
 
-Verification answers three questions about a lead you evaluated ([evaluation.md](evaluation.md)): who is behind it, whether the opening is still there, and where an application could go. You read the pages yourself and paste them. WoMA opens no address, fills in no form, calls no model, contacts nobody and adds nothing to your history.
+Verification answers three questions about a lead you evaluated ([evaluation.md](evaluation.md)): who is behind it, whether the opening is still there, and where an application could go. You read the pages yourself and paste them, or let a discovery run read the ones you named in its settings ([discovery.md](discovery.md)). The app itself opens no address. Nothing here fills in a form, calls a model, contacts anybody or adds to your history.
 
 ## Use it
 
@@ -54,13 +54,29 @@ Your principles stay in your private profile. Evidence is filed under a neutral 
 
 Your answer holds for that exact opening, rule, scope and evidence. When one changes, you are asked again.
 
+## Checks recorded by rules
+
+Each names its rule in the list of recorded checks. Only the discovery command can record one, and the words are looked up in the saved text like yours.
+
+| Rule | Records | From |
+|---|---|---|
+| `configured-employer/1` | The organization | Your settings, when the posting names the same employer |
+| `posting-number/1` | The opening and the link to it | The board and the posting's number, never its title |
+| `board-link/1` | That the employer uses the board | A link to exactly that board on the employer's own site |
+| `reference-page/1` | Identity, or that nothing was found under a principle | Your exact sentence, standing by itself on a page you named |
+| `listed-today/1` | Vacancy and where to apply | The board's own interface, in the same run |
+| `employer-board-says/1` | Remote work | The posting on that board |
+| `form-fields/1` | What applying takes | The fields of the public form. A required question with free text or a file stays unclear |
+
+A link you made or took back is never replaced. A rule records what a page shows on that day; choosing which pages deserve that trust is your decision, made once in the settings.
+
 ## What is kept
 
 Everything is in the database and in your encrypted backup. Records are only added. Passwords, tokens and sign-in details are cut from pasted text and addresses before they are saved. Nothing is deleted automatically, and the panel says if a saved text is damaged.
 
 ## Reading pages automatically
 
-`acquire` in `packages/db/src/verification/acquire.ts` defines how a future reader would behave: each try claimed on record first so two readers never read twice, three tries and nine requests in all, none after a refusal, no redirects to another page or posting, no older copies and no answers that arrive after their claim ran out. WoMA contains no such reader and nothing calls this. Tests use a scripted one.
+`acquire` in `packages/db/src/verification/acquire.ts` defines how a reader behaves: each try claimed on record first so two readers never read twice, three tries and nine requests in all, none after a refusal, no redirects to another page or posting, no older copies and no answers that arrive after their claim ran out. The only reader is `apps/worker/src/personal/pages.ts`, which the discovery command uses for the hosts in your settings and for public application forms.
 
 ## For later phases
 
