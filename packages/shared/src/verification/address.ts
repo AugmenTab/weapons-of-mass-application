@@ -280,47 +280,75 @@ const ANY_QUOTE = new RegExp(`["'\`“‘]|${QUOTE}`, 'iy');
 const ASSIGNED = new RegExp(String.raw`[^\s=:"'\u0060<>]["'\u0060]?\s*(?::|${EQUALS})\s*$`, 'i');
 const CLOSING: Record<string, string> = { '“': '”', '‘': '’' };
 /**
- * Where a quoted value ends: at its quote and not at a space. A quote with more of a word behind it
- * is an apostrophe, and when another one closes before a new one opens, the last of them counts:
- * `the dogs' secret'` is one value. Another field with a quoted value always ends the search,
- * whatever that value begins with. Without any quote that closes, it is the rest of the line.
+ * What a quote does at `i`, for a value that began at `start` with `quote`: it closes that value,
+ * opens another, or neither, as an apostrophe with more of a word behind it does.
+ */
+function quoteAt(text: string, i: number, start: number, quote: string): 'opens' | 'closes' | null {
+  const close = CLOSING[quote] ?? quote;
+  if (close !== quote) {
+    if (text[i] === quote) return 'opens';
+    return text[i] === close && at(WORD_ENDS, text, i + 1) ? 'closes' : null;
+  }
+  if (!text.startsWith(close, i)) return null;
+  const next = i + close.length;
+  const opens =
+    i > start &&
+    /[\s([{=:,;>]/.test(text[i - 1]!) &&
+    /[\w$%([{<"'“‘/+.#@~-]|(?![”’…»–—])[\u0080-\uFFFF]/.test(text[next] ?? '');
+  if (opens) return 'opens';
+  return at(CLOSED, text, next) ? 'closes' : null;
+}
+/** A sign behind a backslash is part of a value in straight quotes. */
+const escapes = (text: string, i: number, quote: string): boolean =>
+  text[i] === '\\' && quote.length === 1 && !(quote in CLOSING);
+
+/**
+ * Where a quoted value ends: at its quote and not at a space. When another quote closes before a
+ * new one opens, the last of them counts: `the dogs' secret'` is one value. Another field with a
+ * quoted value ends the search, whatever that value begins with, if it closes by the same rules.
+ * Without any quote that closes, it is the rest of the line.
  */
 function quotedEnd(text: string, start: number, quote: string): number {
   const rest = /[\r\n]/.exec(text.slice(start));
   const line = rest ? start + rest.index : text.length;
-  const close = CLOSING[quote] ?? quote;
-  const curly = close !== quote;
-  /** The last place each quote stands on this line. One that nothing closes opens no field. */
-  const lasts = new Map<string, number>();
-  const closesAfter = (q: string, i: number) => {
-    const c = CLOSING[q] ?? q;
-    if (!lasts.has(c)) lasts.set(c, text.slice(0, line).lastIndexOf(c));
-    return lasts.get(c)! >= i;
+  /** How far each quote was looked for and nothing closed it. Never looked for twice. */
+  const open = new Map<string, number>();
+  const isClosed = (q: string, from: number): boolean => {
+    if (from <= (open.get(q) ?? -1)) return false;
+    for (let i = from; i < line; i++) {
+      if (escapes(text, i, q)) i += 1;
+      else {
+        const does = quoteAt(text, i, from, q);
+        if (does === 'closes') return true;
+        if (does === 'opens') {
+          open.set(q, i);
+          return false;
+        }
+      }
+    }
+    open.set(q, line);
+    return false;
   };
+  const size = (CLOSING[quote] ?? quote).length;
   let last: number | null = null;
   for (let i = start; i < line; i++) {
-    if (text[i] === '\\' && !curly && close.length === 1) {
+    if (escapes(text, i, quote)) {
       i += 1;
       continue;
     }
-    const any = last === null ? undefined : at(ANY_QUOTE, text, i)?.[0];
-    if (
-      any &&
-      closesAfter(any, i + any.length) &&
-      ASSIGNED.test(text.slice(Math.max(0, i - 40), i))
-    )
-      return last!;
-    if (curly && text[i] === quote && last !== null) return last;
-    if (!text.startsWith(close, i)) continue;
-    const next = i + close.length;
-    const opens =
-      !curly &&
-      i > start &&
-      /[\s([{=:,;>]/.test(text[i - 1]!) &&
-      /[\w$%([{<"'“‘/+.#@~-]|(?![”’…»–—])[\u0080-\uFFFF]/.test(text[next] ?? '');
-    if (opens && last !== null) return last;
-    if (!opens && at(curly ? WORD_ENDS : CLOSED, text, next)) last = i;
-    i = next - 1;
+    if (last !== null) {
+      const field = at(ANY_QUOTE, text, i)?.[0];
+      if (
+        field &&
+        ASSIGNED.test(text.slice(Math.max(0, i - 40), i)) &&
+        isClosed(field, i + field.length)
+      )
+        return last;
+    }
+    const does = quoteAt(text, i, start, quote);
+    if (does === 'opens' && last !== null) return last;
+    if (does === 'closes') last = i;
+    if (does) i += size - 1;
   }
   return last ?? line;
 }

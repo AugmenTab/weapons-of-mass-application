@@ -838,6 +838,9 @@ describe('addresses and text lose the same things', () => {
     ['references', `https://x.example/?q=${'&#107;'.repeat(50_000)}`],
     ['quoted fields', `password='a' password="b" `.repeat(10_000)],
     ['fields with open quotes', `password='a' ${'n=“ '.repeat(50_000)}`],
+    ['fields with apostrophes', `password='a' ${"n=' it's n=“ we’re ".repeat(20_000)}`],
+    ['fields that never close', `password='a' ${'n="*x '.repeat(50_000)}`],
+    ['fields before an opening quote', `password='a' ${'n="*x '.repeat(50_000)} "b`],
     ['open quotes', `password='${"a' 'b ".repeat(30_000)}`],
     ['closed quotes', `"https://x.example/${'?a=b",['.repeat(30_000)}`],
     ['curly quotes', `password=‘${'a’ '.repeat(20_000)}${'a’a'.repeat(20_000)}`],
@@ -943,6 +946,22 @@ describe('addresses and text lose the same things', () => {
     ].map((text) => [text, text.replace('two words', '[removed]')]),
     ["password='the dogs' words=' and travel", "password='[removed]' and travel"],
     [`password="two n='x' words" and travel`, 'password="[removed]" and travel'],
+    ["password='the dogs' words=' and we're remote", "password='[removed]' and we're remote"],
+    [
+      'password=&#39;the dogs&#39; words=&#39; and we&#39;re remote',
+      'password=&#39;[removed]&#39; and we&#39;re remote',
+    ],
+    ["password='two' words=' and it\\' remote", "password='[removed]' and it\\' remote"],
+    ["password='two' words=' and 'some' travel", "password='[removed]' and 'some' travel"],
+    ['password="the 5" words=" and 5"x7 travel', 'password="[removed]" and 5"x7 travel'],
+    [
+      "password='two words' note=' we're remote' and travel",
+      "password='[removed]' note=' we're remote' and travel",
+    ],
+    [
+      'password="two words" note=" a \\" b" and travel',
+      'password="[removed]" note=" a \\" b" and travel',
+    ],
     ['client_secret="two words=" and travel', 'client_secret="[removed]" and travel'],
     ['{"client_secret":"two words==","n":"≥5"}', '{"client_secret":"[removed]","n":"≥5"}'],
     [

@@ -431,7 +431,7 @@ describe('what is stored', () => {
       {
         request_key: key(),
         method: 'manual',
-        text: `We make paper.\npassword="SAMPLE phrase"\nhttps://example.org/?api+key=SAMPLE&next=${nested}\n(See https://example.org/?access_token=one)SAMPLE'phrase, please.)\nOr https://example.org/?access_token=one&#39;-SAMPLE, https://example.org/?access_token=one&apos;.SAMPLE and https://example.org/?access_token=one&#x27;/SAMPLE.\nAnd https://example.org/?access_token=one&vert;-SAMPLE, https://example.org/?access_token=one&#x0000027;-SAMPLE and https://example.org/?access_token=one&quot;,[SAMPLE.\npassword=‘SAMPLE words’ and the job requires travel\nThen https://example.org/?token=!!!&id=2, https://example.org/?access_token=abc!!&amp;id=2 and https://example.org/?id=2&access_to&#107;en=SAMPLE.\npassword='the dogs' SAMPLE' and more travel\n<x password="SAMPLE" hours="≥50 hours a week"/>`,
+        text: `We make paper.\npassword="SAMPLE phrase"\nhttps://example.org/?api+key=SAMPLE&next=${nested}\n(See https://example.org/?access_token=one)SAMPLE'phrase, please.)\nOr https://example.org/?access_token=one&#39;-SAMPLE, https://example.org/?access_token=one&apos;.SAMPLE and https://example.org/?access_token=one&#x27;/SAMPLE.\nAnd https://example.org/?access_token=one&vert;-SAMPLE, https://example.org/?access_token=one&#x0000027;-SAMPLE and https://example.org/?access_token=one&quot;,[SAMPLE.\npassword=‘SAMPLE words’ and the job requires travel\nThen https://example.org/?token=!!!&id=2, https://example.org/?access_token=abc!!&amp;id=2 and https://example.org/?id=2&access_to&#107;en=SAMPLE.\npassword='the dogs' SAMPLE' and more travel\n<x password="SAMPLE" hours="≥50 hours a week"/>\npassword='the dogs' SAMPLE=' and we're remote`,
       },
       deps,
     );
@@ -439,7 +439,7 @@ describe('what is stored', () => {
     await verification.recordCheck(o.handle, o.userId, {
       ...base(
         seen.id,
-        'And https://example.org/?access_token=[removed], https://example.org/?access_token=[removed] and https://example.org/?access_token=[removed].\npassword=‘[removed]’ and the job requires travel\nThen https://example.org/?token=[removed]&id=2, https://example.org/?access_token=[removed]&amp;id=2 and https://example.org/?id=2&access_to&#107;en=[removed].\npassword=\'[removed]\' and more travel\n<x password="[removed]" hours="≥50 hours a week"/>',
+        "And https://example.org/?access_token=[removed], https://example.org/?access_token=[removed] and https://example.org/?access_token=[removed].\npassword=‘[removed]’ and the job requires travel\nThen https://example.org/?token=[removed]&id=2, https://example.org/?access_token=[removed]&amp;id=2 and https://example.org/?id=2&access_to&#107;en=[removed].\npassword='[removed]' and more travel\n<x password=\"[removed]\" hours=\"≥50 hours a week\"/>\npassword='[removed]' and we're remote",
       ),
       topic: 'vacancy',
       opening_id: w.opening,
