@@ -11,7 +11,8 @@
     "./evaluation/engine": "./src/evaluation/engine.ts",
     "./evaluation/capture": "./src/evaluation/capture.ts",
     "./verification": "./src/verification/index.ts",
-    "./verification/engine": "./src/verification/engine.ts"
+    "./verification/engine": "./src/verification/engine.ts",
+    "./application": "./src/application/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

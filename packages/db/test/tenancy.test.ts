@@ -67,6 +67,10 @@ describe('role and RLS configuration (rules 3, 4)', () => {
     expect(names).toEqual(
       [
         'activity_log',
+        'application_attempts',
+        'application_authorizations',
+        'application_events',
+        'application_packets',
         'applications',
         'ats_credentials',
         'captcha_requests',

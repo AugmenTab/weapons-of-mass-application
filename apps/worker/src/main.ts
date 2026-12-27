@@ -3,7 +3,7 @@ import { decideWorkerStart } from './runtime/decide';
 import { stopFlagPresent } from './runtime/stop';
 
 // A personal mode never reads the repository .env (it may hold provider keys).
-if (!['record', 'discover'].includes(process.env.WMA_MODE ?? '')) {
+if (!['record', 'discover', 'apply'].includes(process.env.WMA_MODE ?? '')) {
   const { loadEnv } = await import('@wma/db');
   loadEnv();
 }

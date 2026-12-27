@@ -45,6 +45,20 @@ describe('runtime mode contract (00.2)', () => {
     expect(() => resolveRuntime({ WMA_MODE: 'discover' })).toThrow(RuntimeConfigError);
   });
 
+  it('apply opens and sends a form, and can do nothing else', () => {
+    const env = { WMA_MODE: 'apply', WMA_HOME: '/tmp/x' };
+    const rt = resolveRuntime(env);
+    expect([rt.instance, EXTERNAL_CAPABILITIES.filter((c) => rt.capabilities[c])]).toEqual([
+      'personal',
+      ['external_read', 'job_board_write', 'browser_action'],
+    ]);
+    for (const c of ['external_read', 'job_board_write', 'browser_action'] as const)
+      expect(() => assertExternalCapability(c, { ...env, WMA_STOP: '1' })).toThrow(
+        CapabilityDeniedError,
+      );
+    expect(() => resolveRuntime({ WMA_MODE: 'apply' })).toThrow(RuntimeConfigError);
+  });
+
   it('covers the commercial and lead denials named by the handoff', () => {
     for (const c of [
       'lead_fetch',

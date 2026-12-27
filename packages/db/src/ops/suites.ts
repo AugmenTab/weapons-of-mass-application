@@ -892,3 +892,56 @@ export const discoverySuite: PersonalSuite = async (ctx) => {
     `${fp.counts.discovery_runs} runs, ${fp.counts.discovery_aliases} postings`,
   );
 };
+
+const APPLICATION_TABLES = [
+  'application_packets',
+  'application_authorizations',
+  'application_attempts',
+  'application_events',
+];
+const sentBefore: { digest?: string; attempts?: string } = {};
+
+/**
+ * 07: what the browser check sent to an endpoint on this machine stays one attempt through a restart
+ * and a restore. A restored copy cannot know what was sent since, so it holds no approval.
+ */
+export const applicationSuite: PersonalSuite = async (ctx) => {
+  const { check } = ctx;
+  const A = '/api/sending';
+  const url = ctx.phase === 'original' ? await ctx.restart() : ctx.url;
+  const call = api(url, await session(url, ctx.secretFile));
+  const kept = APPLICATION_TABLES.filter((t) => t !== 'application_authorizations');
+  const db = new pg.Client({
+    connectionString: ownerUrl(readPersonalConfig(personalPaths(ctx.home))!),
+  });
+  await db.connect();
+  try {
+    const live = async () =>
+      (
+        await db.query<{ n: number }>(
+          'select count(*)::int n from application_authorizations where revoked_at is null',
+        )
+      ).rows[0]!.n;
+    const fp = await rowsFingerprint(ctx.home, kept);
+    const attempts = JSON.stringify(
+      ((await call('GET', A)).body as { attempts: unknown[] }).attempts,
+    );
+    if (ctx.phase === 'original') {
+      check(
+        '07-A',
+        'two approved applications, one attempt each, still there after a restart',
+        fp.counts.application_attempts === 2 && (await live()) === 2,
+      );
+      sentBefore.digest = fp.digest;
+      sentBefore.attempts = attempts;
+      return;
+    }
+    check(
+      '07-F',
+      'a restore keeps every attempt and withdraws every approval',
+      fp.digest === sentBefore.digest && attempts === sentBefore.attempts && (await live()) === 0,
+    );
+  } finally {
+    await db.end();
+  }
+};

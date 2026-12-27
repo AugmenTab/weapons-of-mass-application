@@ -1,9 +1,18 @@
 /**
+ * The words a browser shows for an option of a native select: its label attribute, or its text when
+ * that is absent or has no characters at all. A label of only spaces is shown, as nothing: such an
+ * option has no words, whatever its text is, and cannot be the answer to anything. Reading, filling
+ * and comparing all have to go by these.
+ */
+export const SHOWN_OPTION = String.raw`((o) =>
+  (o.getAttribute('label') || o.text).replace(/\s+/g, ' ').trim())`;
+
+/**
  * Browser-side scripts of the generic form layer. They are strings, not functions, so the
  * TypeScript toolchain cannot rewrite them (the worker tsconfig has no DOM lib, and bundlers inject
  * helpers into serialized functions). Playwright evaluates each string to a function and calls it.
  * They are written as `String.raw` templates: the page code below must contain no backtick and no
- * dollar-brace sequence.
+ * dollar-brace sequence, except to insert SHOWN_OPTION.
  *
  * SCAN_SCRIPT reads the accessibility semantics of the page (design rules 1-6 of
  * docs/design/wave5-generic-submitter.md) and stamps what it found so Playwright can act on it:
@@ -17,6 +26,7 @@ export const SCAN_SCRIPT = String.raw`(opts) => {
   const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const low = (s) => norm(s).toLowerCase();
   const attr = (el, name) => (el.getAttribute ? el.getAttribute(name) : null);
+  const shownOption = ${SHOWN_OPTION};
   const klass = (el) => (el.getAttribute ? el.getAttribute('class') || '' : '');
   const each = (list, fn) => Array.prototype.forEach.call(list, fn);
   const arr = (list) => Array.prototype.slice.call(list);
@@ -431,7 +441,7 @@ export const SCAN_SCRIPT = String.raw`(opts) => {
     }
     if (kind === 'select') {
       const o = c.selectedOptions && c.selectedOptions[0];
-      return o && o.value !== '' ? norm(o.textContent) : '';
+      return o && o.value !== '' ? shownOption(o) : '';
     }
     if (kind === 'file') return c.files && c.files.length ? c.files[0].name : '';
     if (kind === 'combobox') {
@@ -681,7 +691,7 @@ export const SCAN_SCRIPT = String.raw`(opts) => {
 
     let largeList = false;
     if (kind === 'select') {
-      options = arr(first.options).filter((o) => o.value !== '').map((o) => norm(o.textContent));
+      options = arr(first.options).filter((o) => o.value !== '').map(shownOption).filter(Boolean);
       // rule 20: a native select over the bound is described without its options, like a combobox
       if (options.length > (opts.largeList || 60)) {
         options = undefined;

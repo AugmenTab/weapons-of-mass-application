@@ -51,11 +51,12 @@ export interface EmploymentPostingRow {
   key: string | null;
 }
 
-/** Every employment opening of this owner with its applications' effective posting keys. */
+/** Every employment opening of this owner with its applications' effective posting keys, or one. */
 export async function employmentPostings(
   tx: Tx,
   tenantId: string,
   userId: string,
+  activityId?: string,
 ): Promise<EmploymentPostingRow[]> {
   const r = await tx.execute<{
     opportunity_id: string;
@@ -79,6 +80,7 @@ export async function employmentPostings(
              bool_or(e.posting_url is not null) as ever_url
         from ledger_events e
        where e.tenant_id = ${tenantId} and e.user_id = ${userId}
+         ${activityId ? sql`and e.activity_id = ${activityId}` : sql``}
        group by e.activity_id
     )
     select o.id as opportunity_id, o.label, o.ats, o.ats_job_id, o.match_key, o.source_url,
@@ -93,6 +95,7 @@ export async function employmentPostings(
        and a.kind in ('application', 'attempt')
       left join ev on ev.activity_id = a.id
      where o.tenant_id = ${tenantId} and o.user_id = ${userId} and o.domain = 'employment'
+       ${activityId ? sql`and a.id = ${activityId}` : sql``}
      order by o.created_at, o.id, a.created_at, a.id`);
   return r.rows.map((x) => ({
     opportunity_id: x.opportunity_id,

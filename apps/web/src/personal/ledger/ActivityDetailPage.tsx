@@ -124,6 +124,8 @@ export function ActivityDetailPage() {
   if (!detail) return <Loading pad />;
   const a = detail.activity;
   const current = detail.revisions[detail.revisions.length - 1]!;
+  // Only this app records as the agent. An imported file may call itself anything.
+  const sentHere = a.source_namespace === 'application' && detail.revisions[0]!.actor === 'agent';
   const typeParam = a.opportunity_type
     ? a.opportunity_variant
       ? `${a.opportunity_type}:${a.opportunity_variant}`
@@ -186,7 +188,9 @@ export function ActivityDetailPage() {
         <dd>{METHOD_LABEL[current.facts.method] ?? current.facts.method}</dd>
         <dt>Who did it</dt>
         <dd>
-          {MODE_LABEL[current.facts.mode] ?? current.facts.mode}
+          {sentHere && current.facts.mode === 'autonomous'
+            ? 'WoMA, with your approval'
+            : (MODE_LABEL[current.facts.mode] ?? current.facts.mode)}
           {current.facts.authorization_ref
             ? ` · authorization ${current.facts.authorization_ref}`
             : ''}
@@ -211,9 +215,9 @@ export function ActivityDetailPage() {
         )}
         {a.source_key && (
           <>
-            <dt>Imported from</dt>
+            <dt>{sentHere ? 'Sent as' : 'Imported from'}</dt>
             <dd>
-              {a.source_namespace} · {a.source_key}
+              {sentHere ? 'attempt' : a.source_namespace} · {a.source_key}
             </dd>
           </>
         )}
@@ -303,7 +307,7 @@ export function ActivityDetailPage() {
                   </strong>{' '}
                   <span className="muted small">
                     {new Date(r.recorded_at).toLocaleString('en-US', { timeZone: zone })} ·{' '}
-                    {r.actor === 'import' ? 'import' : 'you'}
+                    {r.actor === 'import' ? 'import' : r.actor === 'agent' ? 'WoMA' : 'you'}
                     {r.status === 'draft' ? ' · draft' : ''}
                   </span>
                 </div>

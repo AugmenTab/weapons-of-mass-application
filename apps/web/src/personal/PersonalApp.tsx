@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { PersonalHomePage } from './PersonalHomePage';
 import { PersonalLayout } from './PersonalLayout';
 import { PersonalSignInPage } from './PersonalSignInPage';
+import { ApplicationsPage } from './applications/ApplicationsPage';
 import { ActivityDetailPage } from './ledger/ActivityDetailPage';
 import { LeadListPage, LeadPage, NewLeadPage, PilotPage } from './leads/LeadPages';
 import { ImportPage } from './ledger/ImportPage';
@@ -36,6 +37,7 @@ export function PersonalApp() {
         <Route path="/leads/new" element={<NewLeadPage />} />
         <Route path="/leads/pilot" element={<PilotPage />} />
         <Route path="/leads/:id" element={<LeadPage />} />
+        <Route path="/applications" element={<ApplicationsPage />} />
         <Route path="/profile" element={<ProfileLayout />}>
           <Route index element={<ProfileOverviewPage />} />
           <Route path="import" element={<ProfileImportPage />} />

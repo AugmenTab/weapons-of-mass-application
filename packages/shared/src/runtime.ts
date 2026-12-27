@@ -9,7 +9,8 @@
  * only displays what the server reports.
  *
  * `discover` is the one personal mode that reads outside: public job sources, for
- * `personal:discover` only. It starts neither the API nor the old worker.
+ * `personal:discover` only. `apply` is the one that opens and sends an application form, for
+ * `personal:apply` only. Neither starts the API or the old worker.
  */
 
 export const LOCAL_CAPABILITIES = [
@@ -49,12 +50,18 @@ export type LocalCapability = (typeof LOCAL_CAPABILITIES)[number];
 export type ExternalCapability = (typeof EXTERNAL_CAPABILITIES)[number];
 export type Capability = LocalCapability | ExternalCapability;
 
-export const RUNTIME_MODES = ['record', 'discover', 'legacy'] as const;
+export const RUNTIME_MODES = ['record', 'discover', 'apply', 'legacy'] as const;
 /** What a discovery run may do outside this machine. */
 export const DISCOVER_CAPABILITIES: readonly ExternalCapability[] = [
   'external_read',
   'lead_fetch',
   'scheduler_dispatch',
+];
+/** What sending an approved application may do. No mail, no account, no model, no terms. */
+export const APPLY_CAPABILITIES: readonly ExternalCapability[] = [
+  'external_read',
+  'browser_action',
+  'job_board_write',
 ];
 export type RuntimeMode = (typeof RUNTIME_MODES)[number];
 
@@ -140,13 +147,14 @@ export function resolveRuntime(env: Env, opts: { stopFlagPresent?: boolean } = {
   if (raw === 'record') {
     return { mode: 'record', instance: 'personal', stopped, capabilities: capabilityMap([]) };
   }
-  if (raw === 'discover') {
-    if (!env.WMA_HOME) throw new RuntimeConfigError('WMA_MODE=discover needs a personal WMA_HOME');
+  if (raw === 'discover' || raw === 'apply') {
+    if (!env.WMA_HOME) throw new RuntimeConfigError(`WMA_MODE=${raw} needs a personal WMA_HOME`);
+    const allowed = raw === 'apply' ? APPLY_CAPABILITIES : DISCOVER_CAPABILITIES;
     return {
-      mode: 'discover',
+      mode: raw,
       instance: 'personal',
       stopped,
-      capabilities: capabilityMap(stopped ? [] : DISCOVER_CAPABILITIES),
+      capabilities: capabilityMap(stopped ? [] : allowed),
     };
   }
   if (raw === 'legacy') {

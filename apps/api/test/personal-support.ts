@@ -68,13 +68,13 @@ export function req(
 }
 
 /** A whole personal instance on its own database, with its one owner signed in. */
-export async function personalInstance(now: () => Date) {
+export async function personalInstance(now: () => Date, filesDir?: string) {
   const scratch = await createScratchDatabase(testOwnerUrl);
   const db = createDb(scratch.appUrl);
   const owner = new pg.Pool({ connectionString: scratch.ownerUrl });
   const secret = newOwnerSecret();
   await provisionLocalOwner(scratch.ownerUrl, { secretHash: hashOwnerSecret(secret) });
-  const app = createPersonalApp({ db, runtime: recordRuntime(), origins: [ORIGIN], now });
+  const app = createPersonalApp({ db, runtime: recordRuntime(), origins: [ORIGIN], now, filesDir });
   const signin = await app.request(req('/auth/local/signin', { method: 'POST', body: { secret } }));
   const cookie = signin.headers
     .getSetCookie()

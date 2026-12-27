@@ -56,7 +56,17 @@ export const base = (observation_id: string, quote: string) => ({
   note: null,
 });
 /** Links the lead to a new opening and records everything a verified opening needs. */
-export async function verifyAll(o: Owner, deps: Deps, lead: Awaited<ReturnType<typeof addLead>>) {
+export const GREENHOUSE = {
+  url: BOARD,
+  tenant: 'greenhouse:juniper',
+  board: 'https://boards.greenhouse.io/juniper',
+};
+export async function verifyAll(
+  o: Owner,
+  deps: Deps,
+  lead: Awaited<ReturnType<typeof addLead>>,
+  at = GREENHOUSE,
+) {
   const { handle: h, userId: u } = o;
   const org = (
     await verification.createOrganization(h, u, {
@@ -77,7 +87,13 @@ export async function verifyAll(o: Owner, deps: Deps, lead: Awaited<ReturnType<t
     expected_opening_id: null,
     reason: 'Same requisition',
   });
-  const site = await addEvidence(o, deps, lead.id, 'https://juniper.example/careers', SITE_TEXT);
+  const site = await addEvidence(
+    o,
+    deps,
+    lead.id,
+    'https://juniper.example/careers',
+    SITE_TEXT.replace(GREENHOUSE.board, at.board),
+  );
   const register = await addEvidence(
     o,
     deps,
@@ -94,10 +110,10 @@ export async function verifyAll(o: Owner, deps: Deps, lead: Awaited<ReturnType<t
     says: 'confirmed',
   });
   await add({
-    ...base(site.obs, 'Open jobs are at https://boards.greenhouse.io/juniper only.'),
+    ...base(site.obs, `Open jobs are at ${at.board} only.`),
     topic: 'board',
     organization_id: org,
-    tenant: 'greenhouse:juniper',
+    tenant: at.tenant,
     says: 'endorsed',
   });
   await add({ ...listing, topic: 'vacancy', opening_id: opening, says: 'open' });
@@ -105,7 +121,7 @@ export async function verifyAll(o: Owner, deps: Deps, lead: Awaited<ReturnType<t
     ...listing,
     topic: 'route',
     opening_id: opening,
-    url: `${BOARD}?token=SENTINEL`,
+    url: `${at.url}?token=SENTINEL`,
     says: 'available',
   });
   await add({ ...listing, topic: 'burden', opening_id: opening, items: [], later_stages: 'known' });

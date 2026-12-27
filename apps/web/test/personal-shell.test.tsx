@@ -105,6 +105,7 @@ describe('Record-mode shell (00.3)', () => {
       '/ledger/new',
       '/reports',
       '/leads',
+      '/applications',
       '/profile',
     ]);
     for (const link of screen.getAllByRole('link')) {

@@ -13,6 +13,8 @@ export type LedgerConflictCode =
   | 'stale_revision'
   | 'idempotency_mismatch'
   | 'possible_duplicate'
+  /** This machine is applying to the posting, or may have. */
+  | 'attempt_open'
   | 'not_voided'
   | 'already_voided'
   | 'already_recorded'
