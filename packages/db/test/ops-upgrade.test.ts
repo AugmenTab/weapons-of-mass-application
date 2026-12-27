@@ -5,7 +5,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, createUser, reports, verification, type TenantHandle } from '../src';
+import { createDb, createUser, leads, reports, verification, type TenantHandle } from '../src';
 import { canonicalJson, sha256Hex } from '../src/ledger/util';
 import { runMigrations } from '../src/migrate';
 import { createScratchDatabase, type ScratchDatabase } from '../src/ops/scratch-db';
@@ -131,6 +131,32 @@ const seedAttempt = (pool: pg.Pool, o: { id: string; userId: string }) =>
     [o.id, o.userId],
   );
 
+/** Relations, checks and answers, two of each from one moment. */
+async function seedRecords(pool: pg.Pool, o: { id: string; userId: string }) {
+  const { rows } = await pool.query<{ id: string }>(
+    `insert into organizations (tenant_id, user_id, name) values ($1,$2,'Juniper Example'), ($1,$2,'Alder Example') returning id`,
+    [o.id, o.userId],
+  );
+  const [a, b] = rows.map((r) => r.id);
+  for (const [sql, values] of [
+    ['organization_relations (tenant_id, user_id, body, from_id, to_id)', '$3,$4'],
+    ['verification_checks (tenant_id, user_id, body, topic, organization_id)', "'identity',$3"],
+    [
+      'verification_answers (tenant_id, user_id, body, question_key, decided_on)',
+      "'x','2026-12-20'",
+    ],
+  ] as const)
+    await pool.query(
+      `insert into ${sql} values ($1,$2,'{"n":1}',${values}), ($1,$2,'{"n":2}',${values})`,
+      [
+        o.id,
+        o.userId,
+        ...(values.includes('$3') ? [a] : []),
+        ...(values.includes('$4') ? [b] : []),
+      ],
+    );
+}
+
 /** A decision as `verification/1` made it: computed by the code of 6516c14 from its own test world. */
 const OLD = JSON.parse(
   readFileSync(join(import.meta.dirname, 'fixtures/decision-verification-1.json'), 'utf8'),
@@ -141,18 +167,23 @@ async function seedDecision(
   deps: { now: () => Date },
 ) {
   const lead = await addLead(o, deps);
-  const d = await verification.verify(o.handle, o.userId, lead.id, deps);
-  await pool.query(
-    'update verification_decisions set input = $2, input_sha256 = $3, result = $4, result_sha256 = $5 where id = $1',
+  const e = await leads.evaluate(o.handle, o.userId, lead.id, '2026-12-21', deps);
+  // Through SQL, because today's code knows newer columns.
+  const { rows } = await pool.query<{ id: string }>(
+    `insert into verification_decisions (tenant_id, user_id, lead_id, evaluation_id, number, input, input_sha256, result, result_sha256)
+     values ($1,$2,$3,$4,1,$5,$6,$7,$8) returning id`,
     [
-      d.id,
+      o.handle.tenantId,
+      o.userId,
+      lead.id,
+      e.id,
       OLD.input,
       sha256Hex(canonicalJson({ ruleset: OLD.result.ruleset, input: OLD.input })),
       OLD.result,
       sha256Hex(canonicalJson(OLD.result)),
     ],
   );
-  return { lead: lead.id, decision: d.id };
+  return { lead: lead.id, decision: rows[0]!.id };
 }
 
 describe('upgrade of an instance already in use', () => {
@@ -165,6 +196,11 @@ describe('upgrade of an instance already in use', () => {
     ['before phase 04, with an approved profile', '0026_owner_profile', ['leads', 'openings']],
     ['before phase 05, with an evaluated lead', '0027_leads', ['openings', 'verification_checks']],
     ['with an unfinished read and a decision by earlier rules', '0028_verification', []],
+    [
+      'with checks and answers from before their order was recorded',
+      '0029_verification_claims',
+      [],
+    ],
   ])(
     '%s: adds tables only, and every earlier row keeps every byte',
     async (_n, tag, expected) => {
@@ -206,6 +242,7 @@ describe('upgrade of an instance already in use', () => {
         if (tag !== '0024_reports') await approveAll(o, deps.now);
         if (tag >= '0027_leads') await seedLead(pool, o);
         if (tag === '0028_verification') await seedAttempt(pool, o);
+        if (tag === '0029_verification_claims') await seedRecords(pool, o);
         const old1 = tag === '0028_verification' ? await seedDecision(pool, o, deps) : null;
         const everything = async () => {
           const { rows } = await pool.query<{ name: string }>(
@@ -232,7 +269,14 @@ describe('upgrade of an instance already in use', () => {
         const ADDED: Record<string, Record<string, unknown>> = {
           lead_sources: { purpose: 'listing' },
           lead_observations: { removed: 0 },
-          lead_attempts: { lease_token: null, lease_until: null, requests: 0 },
+          lead_attempts:
+            tag >= '0029_verification_claims'
+              ? {}
+              : { lease_token: null, lease_until: null, requests: 0 },
+          // Their order is not made up.
+          organization_relations: { seq: null },
+          verification_checks: { seq: null },
+          verification_answers: { seq: null },
         };
         for (const [t, rows] of Object.entries(before)) {
           const parse = (list: string[], extra = {}) =>
@@ -252,7 +296,7 @@ describe('upgrade of an instance already in use', () => {
             unsupported_ruleset: 'verification/1',
           });
           const next = await verification.verify(handle, user.id, old1.lead, deps);
-          expect([next.number, next.result.ruleset]).toEqual([2, 'verification/6']);
+          expect([next.number, next.result.ruleset]).toEqual([2, 'verification/7']);
         }
         await db.close();
       } finally {

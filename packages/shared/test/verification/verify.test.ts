@@ -321,7 +321,13 @@ describe('conduct against private rules (invented categories)', () => {
       d.sources[0]!.findings.find((f) => f.question_key)!.question_key!;
     const question = key(judge([past]));
     const answers = (expires_on: string | null) => [
-      { question_key: question, answer: 'accept' as const, decided_on: '2026-12-21', expires_on },
+      {
+        question_key: question,
+        answer: 'accept' as const,
+        decided_on: '2026-12-21',
+        expires_on,
+        order: 1,
+      },
     ];
     expect(judge([past], undefined, { answers: answers('2026-12-22') })).toMatchObject({
       outcome: 'verified',
@@ -339,6 +345,25 @@ describe('conduct against private rules (invented categories)', () => {
     expect(
       judge([past], undefined, { answers: [{ ...answers(null)[0]!, answer: 'exclude' }] }).outcome,
     ).toBe('reject');
+    // The later answer counts, wherever it stands. Two nobody can put in order settle nothing.
+    const [yes, no] = [answers(null)[0]!, { ...answers(null)[0]!, answer: 'exclude' as const }];
+    const both = (a: number, b: number) =>
+      [
+        [
+          { ...yes, order: a },
+          { ...no, order: b },
+        ],
+        [
+          { ...no, order: b },
+          { ...yes, order: a },
+        ],
+      ].map((list) => judge([past], undefined, { answers: list }).outcome);
+    expect([both(1, 2), both(2, 1), both(1, 1)]).toEqual([
+      ['reject', 'reject'],
+      ['verified', 'verified'],
+      ['review', 'review'],
+    ]);
+    expect(judge([past], undefined, { answers: [yes, yes] }).outcome).toBe('verified');
   });
 });
 

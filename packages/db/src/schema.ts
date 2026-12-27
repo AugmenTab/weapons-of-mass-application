@@ -2056,6 +2056,15 @@ export const organizations = pgTable(
   (t) => [userRef(t), unique('organizations_tenant_id_key').on(t.tenantId, t.id)],
 );
 
+/** The order in which relations, checks and answers were recorded. */
+export const verificationSeq = pgSequence('verification_seq');
+/**
+ * Taken on insert, under the owner's lock, so it follows the order of the acts even inside one
+ * transaction. Null in rows from before it existed, whose order may not be known.
+ */
+const recordedSeq = () =>
+  bigint('seq', { mode: 'bigint' }).default(sql`nextval('verification_seq')`);
+
 /** How two organizations relate, and when. A correction is a new row. */
 export const organizationRelations = pgTable(
   'organization_relations',
@@ -2068,6 +2077,7 @@ export const organizationRelations = pgTable(
     fromId: uuid('from_id').notNull(),
     toId: uuid('to_id').notNull(),
     body: jsonb('body').notNull(),
+    seq: recordedSeq(),
     createdAt: createdAt(),
   },
   (t) => [
@@ -2156,6 +2166,7 @@ export const verificationChecks = pgTable(
     openingId: uuid('opening_id'),
     sourceId: uuid('source_id'),
     body: jsonb('body').notNull(),
+    seq: recordedSeq(),
     createdAt: createdAt(),
   },
   (t) => [
@@ -2192,6 +2203,7 @@ export const verificationAnswers = pgTable(
     questionKey: text('question_key').notNull(),
     body: jsonb('body').notNull(),
     decidedOn: date('decided_on').notNull(),
+    seq: recordedSeq(),
     createdAt: createdAt(),
   },
   (t) => [

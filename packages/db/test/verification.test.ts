@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -256,6 +257,146 @@ describe('records', () => {
     expect((await verify(o, lead.id)).result.outcome).toBe('verified');
     await past('Juniper Example Ltd');
     expect((await verify(o, lead.id)).result.outcome).toBe('review');
+  });
+
+  describe('two acts in one transaction, which the clock cannot tell apart', () => {
+    const [LOW, HIGH] = ['0', 'f'].map((c) => () => randomUUID().replace(/^./, c)) as [
+      () => string,
+      () => string,
+    ];
+    /** Gives the first one the higher id, and proves that the clock says nothing. */
+    const reverse = async (table: string, ids: string[]) => {
+      const { rows } = await env.owner.query<{ n: number }>(
+        `select count(distinct created_at)::int n from ${table} where id = any($1)`,
+        [ids],
+      );
+      expect(rows[0]!.n).toBe(1);
+      await env.owner.query(`update ${table} set id = $1 where id = $2`, [HIGH(), ids[0]]);
+      await env.owner.query(`update ${table} set id = $1 where id = $2`, [LOW(), ids[1]]);
+    };
+    const forget = (table: string, o: Owner) =>
+      env.owner.query(`update ${table} set seq = null where tenant_id = $1`, [o.id]);
+    const setup = async () => {
+      const o = await owner();
+      const lead = await addLead(o, deps);
+      return { o, lead, w: await verifyAll(o, deps, lead) };
+    };
+    const shown = async (o: Owner, id: string) => {
+      const d = await verify(o, id);
+      expect(await verification.reproduceDecision(o.handle, o.userId, d.id)).toEqual({
+        matches: true,
+      });
+      return [d.result.outcome, d.result.destination, codes(d)];
+    };
+
+    it.each([
+      [
+        ['available', 'disabled'],
+        ['review', null, ['route_disabled']],
+      ],
+      [
+        ['disabled', 'available'],
+        ['verified', BOARD, []],
+      ],
+    ] as const)('checks: %s', async (says, expected) => {
+      const { o, lead, w } = await setup();
+      const add = (h: typeof o.handle, x: string) =>
+        verification.recordCheck(h, o.userId, {
+          ...base(lead.obs, 'Fully remote. Ohio residents are eligible.'),
+          topic: 'route',
+          opening_id: w.opening,
+          url: BOARD,
+          says: x,
+        });
+      const ids = await o.handle.transaction(async (h) => [
+        (await h.transaction((inner) => add(inner, says[0]))).id,
+        (await h.transaction((inner) => add(inner, says[1]))).id,
+      ]);
+      await reverse('verification_checks', ids);
+      expect(await shown(o, lead.id)).toEqual(expected);
+      // Rows from before the order was recorded: nobody knows, so nothing is said to be available.
+      await forget('verification_checks', o);
+      expect(await shown(o, lead.id)).toEqual(['review', null, ['route_conflicting']]);
+      await add(o.handle, 'available');
+      expect(await shown(o, lead.id)).toEqual(['verified', BOARD, []]);
+    });
+
+    it.each([
+      [['accept', 'exclude'], 'reject'],
+      [['exclude', 'accept'], 'verified'],
+    ] as const)('answers: %s', async (says, expected) => {
+      const { o, lead, w } = await setup();
+      await verification.recordCheck(o.handle, o.userId, {
+        ...base(w.register.obs, 'registered company.'),
+        topic: 'conduct',
+        organization_id: w.org,
+        division: null,
+        category: 'neutral_a',
+        relation: 'own_activity',
+        period: 'historical',
+        role_contributes: 'no',
+      });
+      const question_key = (await verify(o, lead.id)).result.sources[0]!.findings.find(
+        (f) => f.question_key,
+      )!.question_key!;
+      await o.handle.transaction(async (h) => {
+        for (const answer of says)
+          await verification.answerQuestion(
+            h,
+            o.userId,
+            { question_key, answer, rationale: 'Synthetic', expires_on: null },
+            deps,
+          );
+      });
+      const { rows } = await env.owner.query<{ id: string }>(
+        'select id from verification_answers where tenant_id = $1 order by seq',
+        [o.id],
+      );
+      await reverse(
+        'verification_answers',
+        rows.map((r) => r.id),
+      );
+      expect((await shown(o, lead.id))[0]).toBe(expected);
+      await forget('verification_answers', o);
+      expect((await shown(o, lead.id))[0]).toBe('review');
+    });
+
+    it('ties between organizations: the later one, or both where nobody knows', async () => {
+      const { o, lead, w } = await setup();
+      const other = await verification.createOrganization(o.handle, o.userId, {
+        name: 'Alder Example',
+        domain: null,
+      });
+      const ids = await o.handle.transaction(async (h) => {
+        const out: string[] = [];
+        for (const kind of ['parent_of', 'spun_off'])
+          out.push(
+            (
+              await verification.addRelation(h, o.userId, {
+                from_id: w.org,
+                to_id: other.id,
+                kind,
+                starts: '2020',
+                ends: null,
+                evidence: [{ observation_id: w.register.obs, quote: 'registered company.' }],
+              })
+            ).id,
+          );
+        return out;
+      });
+      await reverse('organization_relations', ids);
+      const kinds = async () => {
+        const d = await verify(o, lead.id);
+        const { rows } = await env.owner.query<{ input: { relations: { kind: string }[] } }>(
+          'select input from verification_decisions where id = $1',
+          [d.id],
+        );
+        return rows[0]!.input.relations.map((r) => r.kind);
+      };
+      expect(await kinds()).toEqual(['spun_off']);
+      await forget('organization_relations', o);
+      expect(await kinds()).toEqual(['parent_of', 'spun_off']);
+    });
   });
 });
 

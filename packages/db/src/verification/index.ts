@@ -322,6 +322,17 @@ export async function answerQuestion(
 
 type EvaluationView = Awaited<ReturnType<typeof evaluate>>;
 
+type Recorded =
+  typeof verificationChecks | typeof verificationAnswers | typeof organizationRelations;
+/** Rows without a number are the oldest. Of those, one moment says nothing about which came first. */
+const place = (t: Recorded) =>
+  sql<number>`(rank() over (order by ${t.seq} nulls first, ${t.createdAt}))::int`;
+const inOrder = (t: Recorded) => [sql`${t.seq} nulls first`, asc(t.createdAt), asc(t.id)];
+const kindOfTie = (r: typeof organizationRelations.$inferSelect) => {
+  const { kind, starts, ends } = r.body as RelationInput;
+  return { kind, starts, ends };
+};
+
 async function gather(
   tx: Tx,
   h: TenantHandle,
@@ -368,9 +379,12 @@ async function gather(
         .orderBy(asc(openings.id))
     : [];
   const direct = [...new Set(opened.map((o) => o.organizationId))];
-  const relations = direct.length
+  const ties = direct.length
     ? await tx
-        .selectDistinctOn([organizationRelations.fromId, organizationRelations.toId])
+        .select({
+          r: organizationRelations,
+          age: sql<number>`(rank() over (partition by ${organizationRelations.fromId}, ${organizationRelations.toId} order by ${organizationRelations.seq} desc nulls last, ${organizationRelations.createdAt} desc))::int`,
+        })
         .from(organizationRelations)
         .where(
           and(
@@ -381,12 +395,18 @@ async function gather(
             ),
           ),
         )
-        .orderBy(
-          organizationRelations.fromId,
-          organizationRelations.toId,
-          desc(organizationRelations.createdAt),
-        )
+        .orderBy(asc(organizationRelations.fromId), asc(organizationRelations.toId))
     : [];
+  // The newest of each pair, or all of them where nobody knows which is, each said once.
+  const relations = [
+    ...new Map(
+      ties
+        .filter((t) => t.age === 1)
+        .map(({ r }) => [canonicalJson([r.fromId, r.toId, kindOfTie(r)]), r]),
+    ),
+  ]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([, r]) => r);
   const orgIds = [...new Set([...direct, ...relations.flatMap((r) => [r.fromId, r.toId])])];
   const orgs = orgIds.length
     ? await tx
@@ -402,13 +422,14 @@ async function gather(
   ];
   const checks = (
     await tx
-      .select()
+      .select({ c: verificationChecks, order: place(verificationChecks) })
       .from(verificationChecks)
       .where(and(mine(verificationChecks, h, userId), or(...about)))
-      .orderBy(asc(verificationChecks.createdAt), asc(verificationChecks.id))
-  ).map((c): RecordedCheck => ({
+      .orderBy(...inOrder(verificationChecks))
+  ).map(({ c, order }): RecordedCheck => ({
     id: c.id,
     recorded_at: c.createdAt.toISOString(),
+    order,
     check: c.body as Check,
   }));
   const quoted = [...new Set(checks.flatMap((c) => c.check.evidence.map((q) => q.observation_id)))];
@@ -427,10 +448,10 @@ async function gather(
         .orderBy(asc(leadObservations.id))
     : [];
   const answers = await tx
-    .select()
+    .select({ a: verificationAnswers, order: place(verificationAnswers) })
     .from(verificationAnswers)
     .where(mine(verificationAnswers, h, userId))
-    .orderBy(asc(verificationAnswers.createdAt), asc(verificationAnswers.id));
+    .orderBy(...inOrder(verificationAnswers));
   return {
     as_of: e.as_of,
     evaluation: {
@@ -469,10 +490,7 @@ async function gather(
       division: o.division,
     })),
     organizations: orgs.map((o) => ({ id: o.id, domain: o.domain })),
-    relations: relations.map((r) => {
-      const b = r.body as Omit<RelationInput, 'from_id' | 'to_id'>;
-      return { from_id: r.fromId, to_id: r.toId, kind: b.kind, starts: b.starts, ends: b.ends };
-    }),
+    relations: relations.map((r) => ({ from_id: r.fromId, to_id: r.toId, ...kindOfTie(r) })),
     checks,
     evidence: docs.map(({ o, s }) => ({
       observation_id: o.id,
@@ -484,10 +502,11 @@ async function gather(
       damaged: damaged(o),
     })),
     principles,
-    answers: answers.map((a) => ({
+    answers: answers.map(({ a, order }) => ({
       question_key: a.questionKey,
       decided_on: a.decidedOn,
       ...(a.body as Pick<AnswerInput, 'answer' | 'expires_on'>),
+      order,
     })),
   };
 }
@@ -832,12 +851,12 @@ export async function leadVerification(
       .select()
       .from(organizationRelations)
       .where(mine(organizationRelations, h, userId))
-      .orderBy(asc(organizationRelations.createdAt));
+      .orderBy(...inOrder(organizationRelations));
     const checks = await tx
       .select()
       .from(verificationChecks)
       .where(mine(verificationChecks, h, userId))
-      .orderBy(asc(verificationChecks.createdAt), asc(verificationChecks.id));
+      .orderBy(...inOrder(verificationChecks));
     const decisions = await tx
       .select()
       .from(verificationDecisions)
