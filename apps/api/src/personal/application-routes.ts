@@ -20,6 +20,7 @@ const Settle = z.discriminatedUnion('outcome', [
 ]);
 const SAID: Partial<Record<applications.RefusalCode, string>> = {
   packet_replaced: 'There is a newer version of this application. Look at that one.',
+  packet_outdated: 'An earlier version of WoMA prepared this. Prepare it again.',
   packet_blocked: 'This application still has open points, so it cannot be approved.',
   wrong_state: 'This attempt is not open.',
   receipt_mismatch: 'The confirmation has to be from after it was sent, and not from the future.',

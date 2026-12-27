@@ -36,6 +36,7 @@ it('takes the owner’s word for one packet, takes it back, and sends nothing it
     action: BOARD,
     fields: [field('name', 'Full name', 'text'), field('cv', 'Resume', 'file')],
     hidden: [],
+    wire: [],
   };
   const input = { lead_id: lead.id, decision_id: decision, form, resume_evidence_id: resume };
   const p = await applications.prepare(handle, userId, input, { now });

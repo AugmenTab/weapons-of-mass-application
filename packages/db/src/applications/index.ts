@@ -43,7 +43,8 @@ import {
 } from '../schema';
 import { currentDecision } from '../verification';
 
-export const PACKET_SCHEMA = 'woma.packet/1';
+/** `/1` had neither the hidden values nor what each control sends, so it is not sent any more. */
+export const PACKET_SCHEMA = 'woma.packet/2';
 /** Longer than one form takes. After it, what the attempt left behind is settled by `recover`. */
 export const ATTEMPT_LEASE_MS = 10 * 60_000;
 
@@ -55,6 +56,21 @@ export interface ReadForm {
   fields: FormField[];
   /** What the page sends besides its questions, with the value it has. The owner sees it. */
   hidden: { name: string; value: string | null }[];
+  /** What each control behind the questions puts into the request, in the order of the form. */
+  wire: WireControl[];
+}
+export interface WireControl {
+  field_id: string;
+  name: string;
+  type: string;
+  /** Not switched off. */
+  on: boolean;
+  /** Of one box or one of several buttons: the words beside it, and what it sends when set. */
+  label: string | null;
+  value: string | null;
+  options: { label: string; value: string; on: boolean }[] | null;
+  /** What it sends when nobody touches it. */
+  blank: string[];
 }
 export interface ApprovedResume {
   /** The stored file. The owner sees which one before approving the packet. */
@@ -94,6 +110,7 @@ export type RefusalCode =
   | 'no_resume'
   | 'packet_blocked'
   | 'packet_replaced'
+  | 'packet_outdated'
   | 'not_verified'
   | 'decision_changed'
   | 'other_form'
@@ -124,10 +141,19 @@ const mine = (t: Owned, h: TenantHandle, userId: string) =>
 type AttemptRow = typeof applicationAttempts.$inferSelect;
 type PacketRow = typeof applicationPackets.$inferSelect;
 const bodyOf = (p: PacketRow) => p.body as PacketBody;
+const isOld = (p: PacketRow) => bodyOf(p).schema !== PACKET_SCHEMA;
 const day = (d: Date) => d.toISOString().slice(0, 10);
 
 export const formSha256 = (f: ReadForm): string =>
-  sha256Hex(canonicalJson({ url: f.url, action: f.action, fields: f.fields, hidden: f.hidden }));
+  sha256Hex(
+    canonicalJson({
+      url: f.url,
+      action: f.action,
+      fields: f.fields,
+      hidden: f.hidden,
+      wire: f.wire,
+    }),
+  );
 
 /** Both locks, always in this order: the owner's, then the ledger's. */
 const locked = <T>(h: TenantHandle, userId: string, fn: (tx: Tx, lh: TenantHandle) => Promise<T>) =>
@@ -156,10 +182,8 @@ export async function prepare(
       throw new ApplicationRefusedError('not_verified');
     if (decision.id !== input.decision_id) throw new ApplicationRefusedError('decision_changed');
     const key = dedupeKey({ url: d.destination });
-    if (
-      dedupeKey({ url: input.form.url }) !== key ||
-      new URL(input.form.action).origin !== new URL(input.form.url).origin
-    )
+    // A form that is supported sends to its own address. Any other one may be another posting.
+    if (dedupeKey({ url: input.form.url }) !== key || input.form.action !== input.form.url)
       throw new ApplicationRefusedError('other_form');
     const manifest = await freezeManifest(lh, userId, day(deps.now()));
     const { items } = await loadManifest(lh, userId, manifest.id);
@@ -263,6 +287,8 @@ const packetView = (p: PacketRow) => ({
   revision: p.revision,
   sha256: p.sha256,
   body: bodyOf(p),
+  /** Prepared by an earlier version, so its body may lack parts. It has to be prepared again. */
+  outdated: isOld(p),
 });
 export type PacketView = ReturnType<typeof packetView>;
 
@@ -306,6 +332,7 @@ export async function authorize(
         (await newestPacket(tx, h, userId, p.openingId))?.id !== p.id
       )
         throw new ApplicationRefusedError('packet_replaced');
+      if (isOld(p)) throw new ApplicationRefusedError('packet_outdated');
       if (bodyOf(p).blocks.length) throw new ApplicationRefusedError('packet_blocked');
       const expiresAt = new Date(input.expires_at);
       if (!(expiresAt > deps.now())) throw new ApplicationRefusedError('not_authorized');
@@ -389,6 +416,7 @@ async function maySend(
   const b = bodyOf(p);
   if (sha256Hex(canonicalJson(b)) !== p.sha256) return refuse('packet_replaced');
   if ((await newestPacket(tx, lh, userId, p.openingId))?.id !== p.id) refuse('packet_replaced');
+  if (isOld(p)) refuse('packet_outdated');
   if (b.blocks.length) refuse('packet_blocked');
 
   // Repeats first: they say more than that the decision no longer stands because of them.
@@ -974,7 +1002,7 @@ export async function listPackets(h: TenantHandle, userId: string, deps: LedgerD
       .filter((p) => !gone.has(p.openingId))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .map((p) => {
-        const w = words.find((x) => x.packetId === p.id);
+        const w = isOld(p) ? undefined : words.find((x) => x.packetId === p.id);
         return {
           ...packetView(p),
           authorization: w ? { id: w.id, expires_at: w.expiresAt.toISOString() } : null,

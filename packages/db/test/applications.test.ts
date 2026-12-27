@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FormField } from '@wma/shared/application';
 import { applications as apps, ledger, verification } from '../src';
+import { canonicalJson, sha256Hex } from '../src/ledger/util';
 import { setupEnv, type TestEnv } from './helpers';
 import { key } from './lead-fixture';
 import { approveMore, nameFact, readyOwner } from './application-fixture';
@@ -37,6 +38,7 @@ const FORM = {
   action: BOARD,
   fields: [field('name', 'Full name'), field('resume', 'Resume/CV', { type: 'file' })],
   hidden: [],
+  wire: [],
 };
 async function ready() {
   const o = await env.makeTenant();
@@ -361,6 +363,39 @@ describe('one word for one attempt', () => {
   });
 });
 
+describe('a packet of an earlier version', () => {
+  it('is listed, and can neither be approved nor sent until it is prepared again', async () => {
+    const r = await ready();
+    // As 4500da5 stored it, with an approval that still holds.
+    const { url, action, fields, sha256 } = r.packet.body.form;
+    const form = { url, action, fields, sha256 };
+    const body = { ...r.packet.body, schema: 'woma.packet/1', form };
+    const { rows } = await env.owner.query<{ sha256: string }>(
+      'update application_packets set body = $2, sha256 = $3 where id = $1 returning sha256',
+      [r.packet.id, body, sha256Hex(canonicalJson(body))],
+    );
+    const [seen] = await apps.listPackets(r.h, r.u, T0);
+    expect(seen).toMatchObject({ id: r.packet.id, outdated: true, authorization: null });
+    await expect(reserve(r)).rejects.toEqual(refused('packet_outdated'));
+    await expect(
+      apps.authorize(
+        r.h,
+        r.u,
+        r.packet.id,
+        { sha256: rows[0]!.sha256, expires_at: '2026-12-22T18:00:00Z' },
+        T0,
+      ),
+    ).rejects.toEqual(refused('packet_outdated'));
+    const next = await apps.prepare(
+      r.h,
+      r.u,
+      { lead_id: r.lead.id, decision_id: r.decision, form: FORM, resume_evidence_id: r.resume },
+      T0,
+    );
+    expect(next).toMatchObject({ revision: 2, outdated: false });
+  });
+});
+
 describe('the form belongs to the decision it was opened for', () => {
   const again = (r: Ready, over: object = {}) =>
     apps.prepare(
@@ -389,6 +424,8 @@ describe('the form belongs to the decision it was opened for', () => {
     for (const form of [
       { ...FORM, url: other, action: other },
       { ...FORM, action: 'https://elsewhere.example.net/' },
+      // Only where it sends to differs, on the same site.
+      { ...FORM, action: other },
     ])
       await expect(again(r, { form })).rejects.toEqual(refused('other_form'));
   });

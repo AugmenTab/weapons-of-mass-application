@@ -9,7 +9,12 @@ import {
 } from 'playwright';
 import { applications, ledger, type TenantHandle } from '@wma/db';
 import { assertExternalCapability, parseAtsJobUrl } from '@wma/shared';
-import { agreesBySending, buttonAgrees, type FormField } from '@wma/shared/application';
+import {
+  agreesBySending,
+  asksConsent,
+  buttonAgrees,
+  type FormField,
+} from '@wma/shared/application';
 import {
   attachResumeGeneric,
   describe,
@@ -17,7 +22,6 @@ import {
   fillPage,
   scanPage,
   settlePage,
-  THANKS_SOURCE,
   type PageScan,
   type Question,
 } from '../submission/adapters/generic';
@@ -163,10 +167,58 @@ const NO_SIDE_DOORS = `for (const n of ['RTCPeerConnection','webkitRTCPeerConnec
   Object.defineProperty(window, n, { value: undefined, writable: false, configurable: false });`;
 
 /**
- * What the scan does not list: where it goes, everything it would send, and every passage of the
- * page that can be read, since agreement by sending is often written outside the form.
+ * The text of a page by passage. `own` are elements whose words belong to a control. `strict` is for
+ * an answer: there, what a reader does not see or this cannot read is named, so it is not overlooked.
  */
-const AROUND = `(() => {
+const PASSAGES = `(skip, own, strict) => {
+  const out = [];
+  let all = '', rest = '', depth = 0;
+  const flat = (t) => t.replace(/\\s+/g, ' ').trim();
+  const say = (t) => { all += t; rest += depth ? ' ' : t; };
+  const end = () => { if (flat(all)) out.push({ all: flat(all), rest: flat(rest) }); all = rest = ''; };
+  const alone = (t) => { end(); say(t); end(); };
+  const drawn = (n, at) => {
+    const c = getComputedStyle(n, at).content;
+    if (/^".*[a-z].*"$/i.test(c)) say(' ' + c.slice(1, -1) + ' ');
+  };
+  const walk = (n) => {
+    if (n.nodeType === 3) {
+      if (strict && n.data.trim() && n.parentElement &&
+        !n.parentElement.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true }))
+        return alone('(not shown) ' + n.data);
+      return say(n.data);
+    }
+    if (n.nodeType !== 1 || n === skip) return;
+    const tag = n.tagName.toUpperCase();
+    if (['SCRIPT','STYLE','NOSCRIPT','TEMPLATE'].includes(tag)) return;
+    const css = getComputedStyle(n);
+    if (css.display === 'none') return;
+    if (['SELECT','TEXTAREA','INPUT'].includes(tag)) { if (strict) alone('(a field)'); return; }
+    if (['IFRAME','OBJECT','EMBED','CANVAS'].includes(tag)) { if (strict) alone('(a frame)'); return; }
+    if (tag === 'BR') return strict ? end() : say(' ');
+    // The words of a question stand alone. Labels are inline, so they would run into each other.
+    const apart = !/^(inline|contents)/.test(css.display) || (tag === 'LABEL' && n.control);
+    const mine = own.has(n);
+    if (apart) end();
+    if (mine) depth++;
+    drawn(n, '::before');
+    if (tag === 'IMG') say(' ' + (n.alt || '') + ' ');
+    for (const c of (n.shadowRoot || n).childNodes) walk(c);
+    drawn(n, '::after');
+    if (mine) depth--;
+    if (apart) end();
+  };
+  walk(document.body);
+  end();
+  return out;
+}`;
+
+/**
+ * What the scan does not list: where it goes, everything it would send, and every passage of the
+ * page that can be read, since agreement by sending is often written outside the form. `ticks` are choices that say by
+ * themselves whether they are an agreement, and are left empty or stop the application.
+ */
+const AROUND = `((ticks) => {
   const button = document.querySelector('[data-wma-nav="submit"]');
   const form = button && (button.form || button.closest('form'));
   if (!form) return null;
@@ -201,42 +253,40 @@ const AROUND = `(() => {
   }
   for (const [name, value] of left) hidden.push({ name, value });
 
-  const passages = [];
-  let words = '';
-  const end = () => { const t = words.replace(/\\s+/g, ' ').trim(); if (t) passages.push(t); words = ''; };
-  const walk = (n) => {
-    if (n.nodeType === 3) { words += n.data; return; }
-    if (n.nodeType !== 1 || n === button) return;
-    if (['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','SELECT','TEXTAREA','INPUT'].includes(n.tagName)) return;
-    if (n.tagName === 'BR') { words += ' '; return; }
-    const css = getComputedStyle(n);
-    if (css.display === 'none') return;
-    // The words of a question stand alone. Labels are inline, so they would run into each other.
-    const apart = !/^(inline|contents)/.test(css.display) || (n.tagName === 'LABEL' && known.has(n.control));
-    if (apart) end();
-    if (n.tagName === 'IMG') words += ' ' + (n.alt || '') + ' ';
-    for (const c of (n.shadowRoot || n).childNodes) walk(c);
-    if (apart) end();
-  };
-  walk(document.body);
-  end();
-  const named = (button.getAttribute('aria-labelledby') || '') + ' ' + (button.getAttribute('aria-describedby') || '');
+  const chosen = new Set(ticks.map((n) => document.querySelector('[data-wma-c="' + n + '"]')).filter(Boolean));
+  const own = new Set();
+  const named = (e) => (e.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)
+    .map((id) => document.getElementById(id)).filter(Boolean);
+  for (const c of chosen) {
+    for (const l of c.labels || []) own.add(l);
+    const group = c.closest('[role=group],[role=radiogroup]');
+    for (const e of [c, group]) if (e) for (const l of named(e)) own.add(l);
+    // The heading of a group is theirs when nothing else is asked in it.
+    const set = c.closest('fieldset');
+    if (set && [...known].every((k) => !set.contains(k) || chosen.has(k)))
+      for (const l of set.children) if (l.tagName === 'LEGEND') own.add(l);
+  }
+  const passages = (${PASSAGES})(button, own, false);
+  const about = (button.getAttribute('aria-labelledby') || '') + ' ' + (button.getAttribute('aria-describedby') || '');
   const send = button.getAttribute('formaction') ? button.formAction : form.getAttribute('action') ? form.action : location.href.split('#')[0];
   return {
     action: String(send),
     method: String(button.getAttribute('formmethod') || form.method).toUpperCase(),
     button: [button.innerText, button.value, button.getAttribute('aria-label'), button.title,
       ...[...button.querySelectorAll('img')].map((i) => i.alt),
-      ...named.split(/\\s+/).filter(Boolean).map((id) => document.getElementById(id)?.textContent)]
+      ...about.split(/\\s+/).filter(Boolean).map((id) => document.getElementById(id)?.textContent)]
       .filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim(),
     all, hidden, altered, passages,
-    controls: [...form.elements].filter((e) => known.has(e)).map((e) => [
-      e.name, e.type, e.required, e.matches(':disabled'),
-      e.type === 'checkbox' || e.type === 'radio' ? e.value : null,
-      e.options ? [...e.options].map((o) => [o.value, o.text, o.disabled]) : null,
-    ]),
+    controls: [...form.elements].filter((e) => known.has(e)).map((e) => ({
+      ref: Number(e.getAttribute('data-wma-c')),
+      required: !!e.required,
+      blank: sends(e),
+      name: e.name || '', type: e.type || '', on: !e.matches(':disabled'),
+      value: e.type === 'checkbox' || e.type === 'radio' ? e.value : null,
+      options: e.options ? [...e.options].map((o) => ({ label: o.text, value: o.value, on: !o.matches(':disabled') })) : null,
+    })),
   };
-})()`;
+})`;
 interface Around {
   action: string;
   method: string;
@@ -246,8 +296,11 @@ interface Around {
   hidden: applications.ReadForm['hidden'];
   /** A script of the page takes out or changes what its own fields hold. */
   altered: boolean;
-  passages: string[];
-  controls: unknown[];
+  passages: { all: string; rest: string }[];
+  controls: (Omit<applications.WireControl, 'field_id' | 'label'> & {
+    ref: number;
+    required: boolean;
+  })[];
 }
 
 const CHALLENGE =
@@ -258,6 +311,7 @@ interface Look {
   scan: PageScan;
   around: Around;
   notices: string[];
+  wire: applications.WireControl[];
   asks: string;
 }
 const fieldOf = (q: Question): FormField => {
@@ -271,20 +325,31 @@ async function look(page: Page, url: string): Promise<Look> {
     throw new FormStop('the form asks to prove a person is there');
   const scan = await scanPage(page);
   if (scan.steps.count > 1) throw new FormStop('the form has several steps');
-  const around = (await page.evaluate(AROUND)) as Around | null;
+  // Nobody ticks an optional one, and one that asks for consent stops the application itself.
+  const ticks = scan.questions.filter((q) => {
+    const f = fieldOf(q);
+    return ['checkbox', 'radio', 'select'].includes(f.type) && (!f.required || asksConsent(f));
+  });
+  const refs = JSON.stringify(ticks.flatMap((q) => q.members.map((m) => m.ref)));
+  const around = (await page.evaluate(`${AROUND}(${refs})`)) as Around | null;
   if (!around || !scan.submit) throw new FormStop('no form with a button to send it was found');
-  if (around.method !== 'POST' || new URL(around.action).origin !== new URL(url).origin)
-    throw new FormStop('the form does not send to its own site');
+  // Its own address and no other one, which could be another posting on the same site.
+  if (around.method !== 'POST' || around.action !== url)
+    throw new FormStop('the form does not send to its own address');
   if (around.altered) throw new FormStop('the page changes what its form sends');
   const fields = scan.questions.map(fieldOf);
-  const choices = fields
-    .filter((f) => f.type === 'checkbox' || f.type === 'radio' || f.type === 'select')
-    .flatMap((f) => [f.label, ...(f.options ?? [])]);
-  const notices = around.passages.filter((p) => agreesBySending(p, choices));
+  const notices = around.passages.filter((p) => agreesBySending(p.all, p.rest)).map((p) => p.all);
   if (buttonAgrees(around.button)) notices.push(around.button);
-  const { action, method, button, hidden, controls } = around;
+  const { action, method, button, hidden } = around;
+  const wire = around.controls.map(({ ref, name, type, on, value, options, blank }) => {
+    const q = scan.questions.find((x) => x.members.some((m) => m.ref === ref));
+    const label = value === null ? null : (q?.members.find((m) => m.ref === ref)?.label ?? '');
+    return { field_id: q?.id ?? '', name, type, on, label, value, options, blank };
+  });
+  // What was filled in shows in `blank`, and is looked at on its own.
+  const controls = wire.map((w, i) => [{ ...w, blank: null }, around.controls[i]!.required]);
   const asks = JSON.stringify({ fields, notices, action, method, button, hidden, controls });
-  return { scan, around, notices, asks };
+  return { scan, around, notices, wire, asks };
 }
 
 /** The form as it asks, without typing anything. */
@@ -292,8 +357,11 @@ async function readPage(
   page: Page,
   url: string,
 ): Promise<{ form: applications.ReadForm; asks: string }> {
-  const { scan, around, notices, asks } = await look(page, url);
-  const fields = (await enrichOptions(page, scan)).questions.map(fieldOf);
+  const { scan, around, notices, wire, asks } = await look(page, url);
+  const fields = (await enrichOptions(page, scan)).questions.map((q): FormField => {
+    const sent = wire.some((w) => w.field_id === q.id && w.on && w.name);
+    return sent ? fieldOf(q) : { ...fieldOf(q), hint: 'not-sent' };
+  });
   const agreed = (id: string, label: string): FormField => ({
     id,
     label,
@@ -309,7 +377,7 @@ async function readPage(
       fields.push(
         agreed(`wma:hidden:${name}`, `Consent set by the page without showing it (${name})`),
       );
-  return { form: { url, action: around.action, fields, hidden: around.hidden }, asks };
+  return { form: { url, action: around.action, fields, hidden: around.hidden, wire }, asks };
 }
 
 async function withForm<T>(
@@ -384,11 +452,66 @@ async function holds(page: Page, scan: PageScan, b: applications.PacketBody): Pr
   return entries.size === 0;
 }
 
+type Pairs = [string, string][];
+const samePairs = (a: Pairs, b: Pairs) => {
+  const all = (x: Pairs) =>
+    x
+      .map((p) => JSON.stringify(p))
+      .sort()
+      .join('\n');
+  return all(a) === all(b);
+};
+/**
+ * What the approved version puts into the request, from what was approved alone: its answers, and
+ * what each control of the form stood for then. Null when an answer has no one place to go.
+ */
+export function approvedPairs(
+  b: Pick<applications.PacketBody, 'entries'> & {
+    resume: Pick<applications.ApprovedResume, 'display_name'>;
+    form: Pick<applications.ReadForm, 'wire' | 'hidden'>;
+  },
+): Pairs | null {
+  const pairs: Pairs = b.form.hidden.flatMap((x): Pairs =>
+    x.value === null ? [] : [[x.name, x.value]],
+  );
+  const answers = new Map(b.entries.map((e) => [e.field_id, e.value]));
+  const placed = new Map<string, number>();
+  for (const w of b.form.wire) {
+    if (!w.on || !w.name) continue;
+    const add = (v: string) => pairs.push([w.name, v]);
+    if (!answers.has(w.field_id)) {
+      w.blank.forEach(add);
+      continue;
+    }
+    const answer = answers.get(w.field_id)!;
+    const values = answer === null ? [] : [answer].flat().map(flat);
+    const place = (n = 1) => placed.set(w.field_id, (placed.get(w.field_id) ?? 0) + n);
+    if (w.type === 'file') {
+      add(b.resume.display_name);
+      place();
+    } else if (w.value !== null) {
+      if (!values.includes(flat(w.label ?? ''))) continue;
+      add(w.value);
+      place();
+    } else if (w.options) {
+      const picked = w.options.filter((o) => o.on && values.includes(flat(o.label)));
+      picked.forEach((o) => add(o.value));
+      place(picked.length);
+    } else {
+      add([answer].flat().join('').replace(/\r\n?/g, '\n'));
+      place();
+    }
+  }
+  for (const [id, answer] of answers)
+    if (placed.get(id) !== (Array.isArray(answer) ? answer.length : 1)) return null;
+  return pairs;
+}
+
 /** Whether a request carries exactly these pairs, and as its only file the approved resume. */
 async function carries(
   body: Buffer | null,
   type: string,
-  pairs: [string, string][],
+  pairs: Pairs,
   resumeSha256: string,
 ): Promise<boolean> {
   if (!body) return false;
@@ -396,7 +519,7 @@ async function carries(
     headers: { 'content-type': type },
   }).formData();
   let files = 0;
-  const got: string[] = [];
+  const got: Pairs = [];
   for (const [k, v] of form) {
     if (typeof v !== 'string' && v.size) {
       files++;
@@ -404,23 +527,51 @@ async function carries(
       if (createHash('sha256').update(bytes).digest('hex') !== resumeSha256) return false;
     }
     const said = typeof v === 'string' ? v.replace(/\r\n?/g, '\n') : v.size ? v.name : '';
-    got.push(JSON.stringify([k, said]));
+    got.push([k, said]);
   }
-  const want = pairs.map((p) => JSON.stringify(p));
-  return files === 1 && got.sort().join('\n') === want.sort().join('\n');
+  return files === 1 && samePairs(got, pairs);
 }
 
-const NUMBER =
-  /\b(?:application|confirmation|reference|receipt)\s*(?:number|id|code|no\.?|#)\s*[:#]?\s*((?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{3,39})\b/gi;
-/** Words that take a confirmation back, put it off, or bring other jobs into the page. */
-const BUT =
-  /\b(?:not|cannot|\w+n['’]t|unable|fail(?:s|ed|ure)?|errors?|problems?|wrong|incomplete|invalid|missing|required|reject\w*|expired|closed|already|duplicate|unfortunately|sorry|pending|draft|try again|(?:similar|other|related|recommended|more|open) (?:jobs|roles|positions|openings))\b/i;
-const NOT_YET = /\b(?:if|once|when|until|unless|before|after|will|would|should|may|please)\b/i;
 const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Every sentence an answer may consist of. T is this title, E this employer, as a whole. */
+const SAYS = (() => {
+  const role =
+    '(?:the |our )?(?:(?:position|role|job) (?:of )?)?T(?: (?:position|role|job|opening))?(?: (?:at|with) E)?';
+  const of = `(?: (?:for|to) (?:${role}|E|(?:this|the|our) (?:position|role|job|opening)))*`;
+  const got = '(?:successfully )?(?:submitted|received)(?: successfully)?';
+  const only = (...any: string[]) => new RegExp(`^(?:${any.join('|')})$`, 'i');
+  return {
+    received: only(
+      `(?:thank you|thanks) for (?:applying|your application)${of}`,
+      `(?:your )?application (?:(?:has been|was) )?${got}${of}`,
+      `your application${of} (?:has been|was) ${got}`,
+      `we(?:['’]ve| have)? (?:successfully )?received your application${of}`,
+    ),
+    title: only(`(?:(?:position|role|job|title|job title) ?: ?)?${role}`),
+    number:
+      /^(?:your )?(?:application|confirmation|reference|receipt) ?(?:number|id|code|no\.?|#)(?: is)? ?[:#]? ?((?=[a-z0-9-]*\d)[a-z0-9][a-z0-9-]{3,39})$/i,
+    nothing: only(
+      'E(?: (?:logo|careers|jobs|home ?page))?',
+      'thank you|thanks',
+      "we(?:['’]ll| will) be in touch(?: soon| shortly)?",
+      "we(?:['’]ll| will) (?:review|read) (?:your application|it)(?: soon| shortly| carefully)?(?: and (?:be in touch|contact you|get back to you)(?: soon| shortly)?)?",
+      '(?:back to|see|view) (?:all |our )*(?:open )?(?:jobs|roles|positions|openings)',
+      'home|imprint|privacy|(?:privacy|cookie) policy',
+      '(?:jobs )?powered by lever(?: logo)?',
+      '(?:©|copyright)(?: \\d{4})? E',
+    ),
+  };
+})();
+const sentences = (line: string) =>
+  line
+    .split(/(?<!\bno)[.!?]+(?=\s|$)/i)
+    .map((x) => x.trim())
+    .filter(Boolean);
 /**
- * What the site answered to this one request. A status, a thank-you or a title says little on its
- * own. It counts when the page says that the application was received, names this posting and no
- * other, gives one number, and says nothing that speaks against it. Everything else stays open.
+ * What the site answered to this one request. It counts when the page says that the application was
+ * received, names this posting, gives one number, and says nothing else that is not known here to
+ * mean nothing. A failure can be worded in any way and another role can stand anywhere, so one
+ * sentence that is not understood leaves it open. Its own words are kept, all of them.
  * `before` is what the page of the form said: words that were there already confirm nothing.
  */
 export function readAnswer(
@@ -428,53 +579,50 @@ export function readAnswer(
   b: Pick<applications.PacketBody, 'title' | 'employer'>,
   before = '',
 ): { receipt_id: string; text: string } | null {
-  if (BUT.test(text)) return null;
   const lines = text.split(/\n+/).map(flat).filter(Boolean);
-  const old = flat(before).toLowerCase();
-  const numbers = new Set([...text.matchAll(NUMBER)].map((m) => m[1]!));
+  const said = lines.join('\n');
+  // Placeholders of its own, which no page may bring along.
+  if (['\u0001', '\u0002'].some((x) => text.includes(x)) || said.length > 2000) return null;
+  const whole = (s: string, name: string, by: string) =>
+    flat(name)
+      ? s.replace(
+          new RegExp(
+            `["“]?(?<![\\p{L}\\p{N}_])${literal(flat(name))}(?![\\p{L}\\p{N}_])["”]?`,
+            'giu',
+          ),
+          by,
+        )
+      : s;
+  const read = (line: string) =>
+    sentences(whole(whole(line, b.title, '\u0001'), b.employer, '\u0002')).map((x) =>
+      // A capital letter alone would not be told apart from the placeholder.
+      x
+        .replace(/\b[TE]\b/gi, '?')
+        .replaceAll('\u0001', 'T')
+        .replaceAll('\u0002', 'E'),
+    );
+  const old = new Set(
+    before
+      .split(/\n+/)
+      .map(flat)
+      .flatMap(read)
+      .map((x) => x.toLowerCase()),
+  );
+  const numbers = new Set<string>();
+  let [received, named] = [false, false];
+  for (const x of lines.flatMap(read)) {
+    const number = SAYS.number.exec(x)?.[1];
+    if (number) numbers.add(number);
+    else if (SAYS.received.test(x)) {
+      if (old.has(x.toLowerCase())) return null;
+      received = true;
+      named ||= /\bT\b/.test(x);
+    } else if (SAYS.title.test(x)) named = true;
+    else if (!SAYS.nothing.test(x)) return null;
+  }
   const [receipt_id] = numbers;
-  if (numbers.size !== 1 || old.includes(receipt_id!.toLowerCase())) return null;
-
-  // The title as a whole. "Senior Tools Engineer" or "Tools Engineer II" is another job.
-  const title = literal(flat(b.title));
-  const at = `(?:\\s+(?:at|with)\\s+${literal(flat(b.employer))})?`;
-  const whole = new RegExp(
-    `(?:^|[.!?:]\\s+|["“]|\\b(?:for|to|as|of)\\s+(?:the\\s+|our\\s+)?["“]?)${title}["”]?(?:\\s+(?:position|role|job|opening))?${at}(?=\\s*$|[.!?](?:\\s|$)|["”]|\\s+(?:has|was|is)\\b)`,
-    'gi',
-  );
-  const count = (s: string, re: RegExp) => [...s.matchAll(re)].length;
-  const names = lines.map((l) => count(l, whole));
-  if (!names.some(Boolean)) return null;
-  if (lines.some((l, i) => count(l, new RegExp(title, 'gi')) !== names[i])) return null;
-
-  const object = new RegExp(
-    `^\\s*(?:(?:for|to|as)\\s+(?!(?:the\\s+|our\\s+)?["“]?${title}|(?:this|the|our)\\s+(?:position|role|job|opening)\\b|${literal(flat(b.employer))}))`,
-    'i',
-  );
-  const thanks: number[] = [];
-  for (const [i, line] of lines.entries())
-    for (const m of line.matchAll(new RegExp(THANKS_SOURCE, 'gi'))) {
-      const from = Math.max(
-        0,
-        ...[...line.slice(0, m.index).matchAll(/[.!?]\s+/g)].map((x) => x.index + x[0].length),
-      );
-      const rest = line.slice(m.index + m[0].length);
-      // Said of another job, or only about what comes later.
-      if (object.test(rest)) return null;
-      if (NOT_YET.test(line.slice(from, m.index + m[0].length))) return null;
-      if (old.includes(flat(line).toLowerCase())) return null;
-      thanks.push(i);
-    }
-  if (!thanks.length) return null;
-  // Kept as the site wrote it, with everything between: the confirmation, the title, the number.
-  const marks = [
-    ...thanks,
-    ...names.flatMap((n, i) => (n ? [i] : [])),
-    ...lines.flatMap((l, i) => (l.includes(receipt_id!) ? [i] : [])),
-  ];
-  const kept = lines.slice(Math.min(...marks), Math.max(...marks) + 1);
-  const said = kept.join('\n');
-  if (kept.length > 12 || said.length > 2000) return null;
+  if (!received || !named || numbers.size !== 1) return null;
+  if (before.toLowerCase().includes(receipt_id!.toLowerCase())) return null;
   return { receipt_id: receipt_id!, text: said };
 }
 /** Answers that mean the site did not take it. Anything else leaves it open. */
@@ -533,7 +681,9 @@ export async function sendApplication(
       // The whole form is read again: what it asks, what it says, and what it would send.
       const now = await look(page, b.form.url);
       if (now.asks !== asks) throw new FormStop('the form changed while it was filled in');
-      if (now.around.action !== b.form.action || !(await holds(page, now.scan, b)))
+      // Not what the page says it would send, but what the approved version stands for.
+      const pairs = approvedPairs(b);
+      if (!pairs || !samePairs(pairs, now.around.all) || !(await holds(page, now.scan, b)))
         throw new FormStop('the form does not hold what was approved');
       if (d.stopped()) throw new FormStop('stopped');
       const theOne = (r: Request) => r.method() === 'POST' && r.url() === b.form.action;
@@ -558,7 +708,7 @@ export async function sendApplication(
         page
           .evaluate((o) => o !== (globalThis as unknown as { document: unknown }).document, old)
           .catch(() => true);
-      g.allow(b.form.action, (body, type) => carries(body, type, now.around.all, b.resume.sha256));
+      g.allow(b.form.action, (body, type) => carries(body, type, pairs, b.resume.sha256));
       // Once. Whatever happens next, it is not pressed again.
       await page
         .locator('[data-wma-nav="submit"]')
@@ -622,7 +772,13 @@ export async function sendApplication(
 }
 
 const visible = async (page: Page) =>
-  (await page.evaluate('document.body.innerText').catch(() => '')) as string;
+  (
+    (await page.evaluate(`(${PASSAGES})(null, new Set(), true)`).catch(() => [])) as {
+      all: string;
+    }[]
+  )
+    .map((p) => p.all)
+    .join('\n');
 
 async function resumeBytes(d: ApplyDeps, b: applications.PacketBody): Promise<Buffer> {
   const f = await ledger.openEvidence(d.handle, d.userId, d.evidenceRoot, b.resume.evidence_id, d);

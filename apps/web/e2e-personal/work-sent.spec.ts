@@ -125,13 +125,14 @@ test('07-A: one application, from the approved packet to its receipt in the hist
   await page.reload();
   await expect(card).toContainText('Version 2');
   await expect(card.getByRole('row', { name: /relocation/ })).toContainText('No');
+  await expect(card.getByRole('row', { name: /origin/ })).toContainText('job-board');
   await page.screenshot({ path: evidence('07-2-packet.png'), fullPage: true });
   expect(run('send')).toEqual({ said: ['nothing is approved'], got: [] });
   await card.getByRole('button', { name: 'Approve sending this version once' }).click();
   await expect(card).toContainText('You approved this version once');
 
-  const sent = run('send');
-  expect(sent.said).toEqual(['acknowledged']);
+  const sent = run('send', 'unfiled');
+  expect(sent.said).toEqual(['acknowledged: its receipt could not be filed yet']);
   expect(sent.got).toEqual([
     {
       to: expect.stringMatching(/^jobs\.lever\.co\/hazel\/.*\/apply$/) as unknown as string,
@@ -142,16 +143,18 @@ test('07-A: one application, from the approved packet to its receipt in the hist
         'urls[LinkedIn]': '',
         'eeo[gender]': 'Decline to self-identify',
         move: 'No',
+        origin: 'job-board',
       },
     },
   ]);
-  expect(run('send')).toEqual({ said: ['nothing is approved'], got: [] });
-
   await page.reload();
   const attempt = page.getByRole('region', { name: 'Attempts' }).getByRole('article');
   await expect(attempt).toContainText('receipt number LV-20417');
   await attempt.getByText('What happened').click();
-  await page.screenshot({ path: evidence('07-3-received.png'), fullPage: true });
+  await page.screenshot({ path: evidence('07-3-receipt-missing.png'), fullPage: true });
+  await attempt.getByRole('button', { name: 'File the receipt' }).click();
+  await expect(attempt.getByRole('button', { name: 'File the receipt' })).toHaveCount(0);
+  expect(run('send')).toEqual({ said: ['nothing is approved'], got: [] });
   await attempt.getByRole('link', { name: 'Entry in history' }).click();
   await expect(page.getByText('application-receipt.txt')).toBeVisible();
   await expect(page.getByText('WoMA, with your approval')).toBeVisible();

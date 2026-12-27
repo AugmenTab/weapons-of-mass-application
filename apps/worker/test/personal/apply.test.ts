@@ -13,7 +13,13 @@ import {
 import { setupEnv, type TestEnv } from '../../../../packages/db/test/helpers';
 import { MOVE, openEndpoint, parts, RECEIVED, type Answer, type FormPage } from './endpoint';
 import { prepare, sendApproved } from '../../src/personal/apply-cli';
-import { readAnswer, readForm, sendApplication, type ApplyDeps } from '../../src/personal/apply';
+import {
+  approvedPairs,
+  readAnswer,
+  readForm,
+  sendApplication,
+  type ApplyDeps,
+} from '../../src/personal/apply';
 
 /**
  * A real browser against an endpoint on this machine that stands in for the job board. Every host
@@ -186,7 +192,7 @@ describe('what the page tries while it is filled in', () => {
 });
 
 describe('stops with nothing sent', () => {
-  it.each([
+  it.each<[string, () => unknown, string?]>([
     [
       'a new question',
       () => (page.fields += '<label>Shoe size ✱ <input name="shoe" required></label>'),
@@ -195,15 +201,45 @@ describe('stops with nothing sent', () => {
       'a consent that was added',
       () => (page.after = '<p>By clicking Submit you agree to arbitration.</p>'),
     ],
-    ['an address that changed', () => (page.script = "document.forms[0].action = '/elsewhere'")],
-  ])('after approval: %s', async (_n, change) => {
+    [
+      'an address that changed',
+      () => (page.script = "document.forms[0].action = '/elsewhere'"),
+      'the form does not send to its own address',
+    ],
+    [
+      'the address of another posting',
+      () =>
+        (page.script = `document.forms[0].action = ${JSON.stringify(FORM_PATH.replace('000001/', '000002/'))}`),
+      'the form does not send to its own address',
+    ],
+    [
+      'a choice that sends something else under the same words',
+      () => (page.fields = MOVE.replace('value="No"', 'value="Yes"')),
+    ],
+    [
+      'an option that sends something else under the same words',
+      () => (page.script = "document.querySelector('option:last-child').value = 'Female'"),
+    ],
+    [
+      'a control with another name',
+      () => (page.script = "document.querySelector('[name=email]').name = 'referrer_email'"),
+    ],
+    [
+      'a control that is switched off',
+      () => (page.script = "document.querySelector('[name=email]').disabled = true"),
+    ],
+    [
+      'a choice that is switched off',
+      () => (page.script = "document.querySelector('[name=move][value=No]').disabled = true"),
+    ],
+  ])('after approval: %s', async (_n, change, detail) => {
     const r = await ready();
     const auth = await r.approve();
     change();
     const sent = await sendApplication(r.d, auth);
     expect(sent).toMatchObject({
       state: 'not_sent',
-      detail: 'the form is not the one that was approved',
+      detail: detail ?? 'the form is not the one that was approved',
     });
     expect([posts(), carries(), await r.history()]).toEqual([[], [], []]);
   });
@@ -281,7 +317,7 @@ describe('stops with nothing sent', () => {
       "f.querySelector('[name=move][value=No]').value = 'Yes';",
       CHANGED,
     ],
-    ['changes how it is sent', "f.method = 'get';", 'the form does not send to its own site'],
+    ['changes how it is sent', "f.method = 'get';", 'the form does not send to its own address'],
     [
       'asks for a person',
       add('<div class="h-captcha" data-sitekey="x">.</div>'),
@@ -337,6 +373,21 @@ describe('stops with nothing sent', () => {
       'across a line break and a link',
       { outside: '<p>By submitting<br>you <a href="#">agree</a> to it all</p>' },
     ],
+    [
+      'beside choices whose letters are in it',
+      {
+        fields:
+          '<label>Grade <select name="g"><option value="">-</option><option>A</option><option>B</option><option>C</option></select></label>',
+        outside: '<p>I certify that all information is accurate.</p>',
+      },
+    ],
+    [
+      'beside a choice with the same first words',
+      {
+        fields: '<label><input type="checkbox" name="news"> I agree</label>',
+        outside: '<p>I agree to the processing of my data.</p>',
+      },
+    ],
     ['on the button', { button: 'Agree and send', outside: '' }],
     [
       'in the text of an optional question',
@@ -358,6 +409,17 @@ describe('stops with nothing sent', () => {
     const [said] = await prepare(r.d, r.lead).then((x) => x.slice(1));
     expect(said).toBe('  open: consent');
     expect(carries()).toEqual([]);
+  });
+  it('shows no answer for a control that would not send it', async () => {
+    page.fields = '<label>Phone <input name="phone" disabled></label><label>Notes <input></label>';
+    const r = await ready();
+    const p = await r.prepare();
+    expect(p.body.blank).toEqual(['LinkedIn URL', 'Notes']);
+    expect(p.body.form.hidden).toEqual([{ name: 'phone', value: null }]);
+    page.script = "document.querySelector('[name=name]').name = '';";
+    const next = (await r.prepare()).body;
+    expect(next.entries.map((e) => e.question)).not.toContain('Full name');
+    expect(next.blocks).toMatchObject([{ code: 'control_not_read' }]);
   });
   it('not for an ordinary paragraph, or a box that stays empty', async () => {
     page.after = '<p>We build paper machines, and we welcome people from everywhere.</p>';
@@ -395,7 +457,10 @@ describe('stops with nothing sent', () => {
     await expect(r.prepare()).rejects.toThrow('prove a person');
     page.fields = MOVE;
     page.script = "document.forms[0].action = 'https://elsewhere.example.net/'";
-    await expect(r.prepare()).rejects.toThrow('its own site');
+    await expect(r.prepare()).rejects.toThrow('its own address');
+    // Another posting on the same site is another place as well.
+    page.script = `document.forms[0].action = ${JSON.stringify(FORM_PATH.replace('000001/', '000002/'))}`;
+    await expect(r.prepare()).rejects.toThrow('its own address');
   });
 });
 
@@ -421,6 +486,29 @@ describe('when it is not certain', () => {
         status: 200,
         body: '<p>Application received for Senior Tools Engineer. Confirmation number: LV-1</p>',
       },
+      'unknown',
+    ],
+    [
+      'an answer that ends in a failure',
+      {
+        status: 200,
+        body: '<p>Tools Engineer</p><p>Thank you for applying.</p><p>Reference number: LV-1234</p><p>Submission unsuccessful.</p>',
+      },
+      'unknown',
+    ],
+    [
+      'an answer whose failure is only a picture',
+      { status: 200, body: `${RECEIVED}<img alt="Declined">` },
+      'unknown',
+    ],
+    [
+      'a confirmation that no reader sees',
+      { status: 200, body: `<div style="visibility:hidden">${RECEIVED}</div>` },
+      'unknown',
+    ],
+    [
+      'an answer with the form in it again',
+      { status: 200, body: `${RECEIVED}<form><input name="email"></form>` },
       'unknown',
     ],
     ['an answer without a new page', { status: 204 }, 'unknown'],
@@ -534,6 +622,7 @@ describe('what counts as an answer', () => {
   it.each([
     ok.replace('Tools', 'Data'),
     ok.replace(' submitted', ''),
+    ok.replace(' Tools Engineer.', ''),
     ok.replace('LV-1', 'pending'),
     'Thank you for applying for Tools Engineer. We could not process your application. Reference number: ERR-1234',
     'Application received for Senior Tools Engineer. Confirmation number: LV-1',
@@ -545,13 +634,91 @@ describe('what counts as an answer', () => {
     `${ok}\nSenior Tools Engineer`,
     `${ok}. Reference number: LV-2`,
     `${ok}\nOne required answer is missing`,
+    'Tools Engineer\nThank you for applying.\nReference number: LV-1234\nSubmission unsuccessful.',
+    'Tools Engineer\nData Analyst: Application received. Confirmation number: LV-1234',
+    'Tools Engineer\nData Analyst\nApplication received.\nConfirmation number: LV-1234',
+    'Application received for Tools Engineer. Confirmation number: LV-1234/56',
+    'Application received for Tools Engineer. Confirmation number: LV-1234 56',
+    'Application received for Tools Engineer. Confirmation number: LV-1234.56',
+    `${ok}\nPlease start over`,
+    `${ok}\nTest environment`,
+    'Application received for T. Confirmation number: LV-1',
     'Once your application was received we write. Tools Engineer. Confirmation number: LV-1',
   ])('no: %s', (t) => expect(readAnswer(t, b)).toBeNull());
-  it('keeps the words of the site, also between them', () => {
-    const t = `Hazel Example\n${ok.replaceAll('. ', '.\nWe read every one.\n')}\nImprint`;
-    expect(readAnswer(t, b)!.text).toBe(
-      'Application submitted.\nWe read every one.\nTools Engineer.\nWe read every one.\nConfirmation number: LV-1',
-    );
+  it('keeps the words of the site, all of them', () => {
+    const t =
+      'Hazel Example\nApplication  submitted!\nTools Engineer\nConfirmation number: LV-1\nWe will be in touch.';
+    expect(readAnswer(t, b)!.text).toBe(t.replace('  ', ' '));
+  });
+  it('for a title with other signs in it, or an employer with a dot', () => {
+    const other = { title: 'Sr. C++ Engineer (Tools)', employer: 'Hazel Inc.' };
+    const t = `Application received for ${other.title} at ${other.employer}\nConfirmation number: LV-1`;
+    expect(readAnswer(t, other)?.receipt_id).toBe('LV-1');
+    expect(readAnswer(t.replace('(Tools)', '(Data)'), other)).toBeNull();
   });
   it('not when the form said it before', () => expect(readAnswer(ok, b, ok)).toBeNull());
+});
+
+it('works out what is sent from the approved version alone', () => {
+  const control = (field_id: string, over: object) => ({
+    field_id,
+    name: field_id,
+    type: 'text',
+    on: true,
+    label: null,
+    value: null,
+    options: null,
+    blank: [''],
+    ...over,
+  });
+  const radio = (label: string, value: string, over = {}) =>
+    control('move', { type: 'radio', label, value, blank: [], ...over });
+  const entry = (field_id: string, value: string | string[] | null) => ({
+    field_id,
+    question: field_id,
+    value,
+    authority: { by: 'refusal_policy' as const },
+  });
+  const options = [
+    { label: 'Pick one', value: '', on: true },
+    { label: 'Decline', value: 'x-9', on: true },
+  ];
+  const of = (wire: ReturnType<typeof control>[], entries: ReturnType<typeof entry>[]) =>
+    approvedPairs({
+      entries,
+      resume: { display_name: 'resume.pdf' },
+      form: {
+        wire,
+        hidden: [
+          { name: 'origin', value: 'board' },
+          { name: 'off', value: null },
+        ],
+      },
+    });
+  const wire = [
+    control('cv', { type: 'file' }),
+    control('name', {}),
+    control('site', {}),
+    control('eeo', { type: 'select-one', options }),
+    radio('Yes', 'y1'),
+    radio('No', 'n1'),
+  ];
+  const entries = [
+    entry('cv', null),
+    entry('name', 'Robin'),
+    entry('eeo', 'Decline'),
+    entry('move', 'No'),
+  ];
+  expect(of(wire, entries)).toEqual([
+    ['origin', 'board'],
+    ['cv', 'resume.pdf'],
+    ['name', 'Robin'],
+    ['site', ''],
+    ['eeo', 'x-9'],
+    ['move', 'n1'],
+  ]);
+  // An answer without a place, with a place that is switched off, or with two.
+  expect(of(wire.slice(0, 5), entries)).toBeNull();
+  expect(of([...wire.slice(0, 5), radio('No', 'n1', { on: false })], entries)).toBeNull();
+  expect(of([...wire, radio('No', 'n2')], entries)).toBeNull();
 });

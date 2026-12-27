@@ -15,6 +15,7 @@ const packet = (id: string, over: Partial<Packet['body']> = {}): Packet => ({
   lead_id: 'l1',
   revision: 2,
   sha256: 'a'.repeat(64),
+  outdated: false,
   body: {
     employer: 'Hazel Example',
     title: `Engineer ${id}`,
@@ -113,6 +114,98 @@ it('offers to file a receipt that was left out', async () => {
   await userEvent.click(await screen.findByRole('button', { name: 'File the receipt' }));
   await vi_wait(() => sent.length === 1);
   expect(sent).toEqual(['/api/sending/attempts/t1/receipt']);
+});
+it('takes an approval back while something else is still running, and shows what came last', async () => {
+  const word = { id: 'w1', expires_at: '2026-12-22T18:00:00Z' };
+  const b = { ...packet('b'), authorization: word as Packet['authorization'] };
+  const sent: string[] = [];
+  let looks = 0;
+  const gate = () => {
+    let open = () => {};
+    return { wait: new Promise<void>((go) => (open = go)), open: () => open() };
+  };
+  const [filing, stale] = [gate(), gate()];
+  server.use(
+    http.get('/api/sending', async () => {
+      // What it saw is settled when it is asked, however late it answers.
+      const packets = [packet('a'), { ...b }];
+      if (++looks === 2) await stale.wait;
+      return HttpResponse.json({ packets, attempts: [] });
+    }),
+    http.post('/api/sending/packets/a/authorize', async () => {
+      sent.push('approve a');
+      await filing.wait;
+      return HttpResponse.json({});
+    }),
+    http.post('/api/sending/authorizations/w1/revoke', () => {
+      sent.push('revoke b');
+      b.authorization = null;
+      return HttpResponse.json({});
+    }),
+  );
+  render(
+    <MemoryRouter>
+      <ApplicationsPage />
+    </MemoryRouter>,
+  );
+  const [a, card] = [
+    await screen.findByRole('article', { name: /Engineer a/ }),
+    screen.getByRole('article', { name: /Engineer b/ }),
+  ];
+  fireEvent.click(within(a).getByRole('button', { name: /Approve/ }));
+  await vi_wait(() => sent.length === 1);
+  // The first look after approving A is slow, and still from before B was taken back.
+  filing.open();
+  await vi_wait(() => looks === 2);
+  fireEvent.click(within(card).getByRole('button', { name: 'Take back' }));
+  await within(card).findByRole('button', { name: /Approve/ });
+  expect(sent).toEqual(['approve a', 'revoke b']);
+  stale.open();
+  await new Promise((go) => setTimeout(go, 100));
+  expect(within(card).queryByRole('button', { name: 'Take back' })).toBeNull();
+});
+it('does not wait for a request that hangs before it takes an approval back', async () => {
+  const b = {
+    ...packet('b'),
+    authorization: { id: 'w1', expires_at: '2026-12-22T18:00:00Z' },
+  };
+  const sent: string[] = [];
+  const attempts = [{ ...attempt, state: 'acknowledged', receipt_missing: true }];
+  server.use(
+    http.get('/api/sending', () => HttpResponse.json({ packets: [b], attempts })),
+    http.post('/api/sending/*', async ({ request }) => {
+      const { pathname } = new URL(request.url);
+      sent.push(pathname);
+      if (pathname.endsWith('/receipt')) await new Promise((go) => setTimeout(go, 1500));
+      return HttpResponse.json({});
+    }),
+  );
+  render(
+    <MemoryRouter>
+      <ApplicationsPage />
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'File the receipt' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Take back' }));
+  await vi_wait(() => sent.length === 2);
+  expect(sent[1]).toBe('/api/sending/authorizations/w1/revoke');
+});
+it('shows a packet of an earlier version as one to prepare again, beside everything else', async () => {
+  const old = packet('old');
+  delete (old.body.form as Partial<Packet['body']['form']>).hidden;
+  const packets = [{ ...old, outdated: true }, packet('new')];
+  server.use(http.get('/api/sending', () => HttpResponse.json({ packets, attempts: [attempt] })));
+  render(
+    <MemoryRouter>
+      <ApplicationsPage />
+    </MemoryRouter>,
+  );
+  const card = await screen.findByRole('article', { name: /Engineer old/ });
+  expect(card).toHaveTextContent('Prepare it again: pnpm personal:apply prepare l1');
+  expect(within(card).queryByRole('button')).toBeNull();
+  const now = screen.getByRole('article', { name: /Engineer new/ });
+  expect(within(now).getByRole('button', { name: /Approve/ })).toBeVisible();
+  expect(screen.getByRole('article', { name: /Sent before/ })).toBeVisible();
 });
 const vi_wait = async (ok: () => boolean) => {
   for (let i = 0; i < 50 && !ok(); i++) await new Promise((r) => setTimeout(r, 20));

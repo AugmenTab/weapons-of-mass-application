@@ -91,14 +91,11 @@ const PERSON = [
 ];
 /**
  * Whether a passage beside the questions makes sending an agreement or a statement by the owner.
- * `own` are the words of questions with choices: agreeing there is ticking, which is never done.
+ * `rest` is the passage without the text that belongs to a choice in the page itself: agreeing there
+ * is ticking, which is never done. Words that are merely the same are no reason to leave them out.
  */
-export function agreesBySending(passage: string, own: readonly string[] = []): boolean {
-  if (BY_ACT.test(passage) || TOGETHER.test(passage)) return true;
-  let rest = ` ${sameQuestion(passage)} `;
-  for (const o of own.map(sameQuestion).sort((a, b) => b.length - a.length))
-    if (o) rest = rest.replaceAll(o, ' ');
-  return PERSON.some((p) => p.test(rest));
+export function agreesBySending(passage: string, rest = passage): boolean {
+  return BY_ACT.test(passage) || TOGETHER.test(passage) || PERSON.some((p) => p.test(rest));
 }
 /** Whether the words on the button itself say more than that it sends. */
 export const buttonAgrees = (words: string): boolean =>
@@ -132,6 +129,12 @@ export function planPacket(
 
     if (f.agrees) {
       stop('consent');
+      continue;
+    }
+    // Switched off or without a name: whatever it shows, the form would not send it.
+    if (f.hint === 'not-sent') {
+      if (f.required) stop('control_not_read');
+      else plan.blank.push(f.label);
       continue;
     }
     if (isSelfIdentificationLabel(f.label)) {

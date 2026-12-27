@@ -14,6 +14,8 @@ export interface Packet {
   lead_id: string;
   revision: number;
   sha256: string;
+  /** Prepared by an earlier version. Its body may lack parts, so only its title is shown. */
+  outdated: boolean;
   body: {
     employer: string;
     title: string;
@@ -70,19 +72,24 @@ const when = (iso: string) => new Date(iso).toLocaleString();
 export function ApplicationsPage() {
   const [data, setData] = useState<{ packets: Packet[]; attempts: Attempt[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const load = useCallback(
-    () =>
-      request<{ packets: Packet[]; attempts: Attempt[] }>('GET', A).then(setData, (e) =>
-        setError(explain(e)),
-      ),
-    [],
-  );
+  const newest = useRef(0);
+  const load = useCallback(async () => {
+    // Only the newest look counts. An older one may be from before the last change.
+    const mine = ++newest.current;
+    try {
+      const seen = await request<{ packets: Packet[]; attempts: Attempt[] }>('GET', A);
+      if (mine === newest.current) setData(seen);
+    } catch (e) {
+      if (mine === newest.current) setError(explain(e));
+    }
+  }, []);
   useEffect(() => void load(), [load]);
-  const busy = useRef(false);
+  const running = useRef(new Set<string>());
   const act = async (path: string, body: object = {}) => {
-    // A second click does not say it twice.
-    if (busy.current) return;
-    busy.current = true;
+    // A second click does not say the same thing twice. Anything else goes through at once, above
+    // all taking an approval back.
+    if (running.current.has(path)) return;
+    running.current.add(path);
     setError(null);
     try {
       await post(path, body);
@@ -90,7 +97,7 @@ export function ApplicationsPage() {
       setError(explain(e));
     }
     await load();
-    busy.current = false;
+    running.current.delete(path);
   };
   return (
     <div className="stack">
@@ -104,9 +111,9 @@ export function ApplicationsPage() {
             form of a verified lead and fills in nothing.
           </p>
         )}
-        {data?.packets.map((p) => (
-          <PacketCard key={p.id} p={p} act={act} />
-        ))}
+        {data?.packets.map((p) =>
+          p.outdated ? <OldPacket key={p.id} p={p} /> : <PacketCard key={p.id} p={p} act={act} />,
+        )}
       </section>
       <section className="stack" aria-label="Attempts">
         <h2>Attempts</h2>
@@ -119,6 +126,20 @@ export function ApplicationsPage() {
   );
 }
 type Act = (path: string, body?: object) => Promise<void>;
+
+function OldPacket({ p }: { p: Packet }) {
+  return (
+    <article className="card stack" aria-label={`${p.body.title}, ${p.body.employer}`}>
+      <h3>
+        <Link to={`/leads/${p.lead_id}`}>{p.body.title}</Link>, {p.body.employer}
+      </h3>
+      <p>
+        An earlier version of WoMA prepared this, so it cannot be approved or sent. Prepare it
+        again: <code className="break">pnpm personal:apply prepare {p.lead_id}</code>
+      </p>
+    </article>
+  );
+}
 
 function PacketCard({ p, act }: { p: Packet; act: Act }) {
   const b = p.body;
