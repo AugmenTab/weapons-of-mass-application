@@ -346,6 +346,7 @@ async function look(page: Page, url: string): Promise<Look> {
     const label = value === null ? null : (q?.members.find((m) => m.ref === ref)?.label ?? '');
     return { field_id: q?.id ?? '', name, type, on, label, value, options, blank };
   });
+  if (sharesName({ wire, hidden })) throw new FormStop('two parts of the form send under one name');
   // What was filled in shows in `blank`, and is looked at on its own.
   const controls = wire.map((w, i) => [{ ...w, blank: null }, around.controls[i]!.required]);
   const asks = JSON.stringify({ fields, notices, action, method, button, hidden, controls });
@@ -359,8 +360,16 @@ async function readPage(
 ): Promise<{ form: applications.ReadForm; asks: string }> {
   const { scan, around, notices, wire, asks } = await look(page, url);
   const fields = (await enrichOptions(page, scan)).questions.map((q): FormField => {
-    const sent = wire.some((w) => w.field_id === q.id && w.on && w.name);
-    return sent ? fieldOf(q) : { ...fieldOf(q), hint: 'not-sent' };
+    const sent = wire.filter((w) => w.field_id === q.id && w.on && w.name);
+    if (!sent.length) return { ...fieldOf(q), hint: 'not-sent' };
+    // Every value of it, since a list can have several set and show only the first.
+    const preset = sent.flatMap((w) =>
+      w.blank.filter(Boolean).map((v) => {
+        if (w.value !== null) return flat(w.label ?? '') || 'ticked';
+        return flat(w.options?.find((o) => o.value === v)?.label || v);
+      }),
+    );
+    return preset.length ? { ...fieldOf(q), preset } : fieldOf(q);
   });
   const agreed = (id: string, label: string): FormField => ({
     id,
@@ -453,17 +462,31 @@ async function holds(page: Page, scan: PageScan, b: applications.PacketBody): Pr
 }
 
 type Pairs = [string, string][];
+/** The same pairs, and those of one name in the same order: a receiver may take the first or last. */
 const samePairs = (a: Pairs, b: Pairs) => {
-  const all = (x: Pairs) =>
-    x
-      .map((p) => JSON.stringify(p))
-      .sort()
-      .join('\n');
-  return all(a) === all(b);
+  const byName = (x: Pairs) =>
+    JSON.stringify([...x].sort(([p], [q]) => (p < q ? -1 : p > q ? 1 : 0)));
+  return byName(a) === byName(b);
+};
+/**
+ * Whether two questions, or a question and a hidden part, send under one name. Which of them the
+ * receiver takes is not known, so neither is what would be answered.
+ */
+const sharesName = (f: Pick<applications.ReadForm, 'wire' | 'hidden'>): boolean => {
+  // One that sends nothing now cannot start to unseen: that would be another form.
+  const owner = new Map(f.hidden.flatMap((x) => (x.value === null ? [] : [[x.name, 'hidden']])));
+  return f.wire.some((w, i) => {
+    if (!w.name) return false;
+    const mine = w.field_id ? `question ${w.field_id}` : `control ${i}`;
+    const other = owner.get(w.name);
+    owner.set(w.name, mine);
+    return other !== undefined && other !== mine;
+  });
 };
 /**
  * What the approved version puts into the request, from what was approved alone: its answers, and
- * what each control of the form stood for then. Null when an answer has no one place to go.
+ * what each control of the form stood for then. Null when an answer has no one place to go, or when
+ * something would be sent that nobody approved.
  */
 export function approvedPairs(
   b: Pick<applications.PacketBody, 'entries'> & {
@@ -471,6 +494,7 @@ export function approvedPairs(
     form: Pick<applications.ReadForm, 'wire' | 'hidden'>;
   },
 ): Pairs | null {
+  if (sharesName(b.form)) return null;
   const pairs: Pairs = b.form.hidden.flatMap((x): Pairs =>
     x.value === null ? [] : [[x.name, x.value]],
   );
@@ -480,6 +504,7 @@ export function approvedPairs(
     if (!w.on || !w.name) continue;
     const add = (v: string) => pairs.push([w.name, v]);
     if (!answers.has(w.field_id)) {
+      if (w.blank.some(Boolean)) return null;
       w.blank.forEach(add);
       continue;
     }
@@ -562,10 +587,10 @@ const SAYS = (() => {
     ),
   };
 })();
+/** Sentences that state something. A question, or one that trails off, is kept as not understood. */
 const sentences = (line: string) =>
-  line
-    .split(/(?<!\bno)[.!?]+(?=\s|$)/i)
-    .map((x) => x.trim())
+  [...line.matchAll(/(.*?)(?:(?<!\bno)([.!?]+)(?=\s|$)|$)/gi)]
+    .map(([, said, end]) => (/^(?:\.|!+)?$/.test(end ?? '') ? said!.trim() : `${said}${end}`))
     .filter(Boolean);
 /**
  * What the site answered to this one request. It counts when the page says that the application was
@@ -582,36 +607,38 @@ export function readAnswer(
   const lines = text.split(/\n+/).map(flat).filter(Boolean);
   const said = lines.join('\n');
   // Placeholders of its own, which no page may bring along.
-  if (['\u0001', '\u0002'].some((x) => text.includes(x)) || said.length > 2000) return null;
-  const whole = (s: string, name: string, by: string) =>
-    flat(name)
-      ? s.replace(
-          new RegExp(
-            `["“]?(?<![\\p{L}\\p{N}_])${literal(flat(name))}(?![\\p{L}\\p{N}_])["”]?`,
-            'giu',
-          ),
-          by,
-        )
-      : s;
-  const read = (line: string) =>
-    sentences(whole(whole(line, b.title, '\u0001'), b.employer, '\u0002')).map((x) =>
+  if (['\uE000', '\uE001'].some((x) => text.includes(x)) || said.length > 2000) return null;
+  const names = [b.title, b.employer].map(flat);
+  const known = names.map((n) => (n ? `(${literal(n)})` : '(?!)()')).join('|');
+  const whole = new RegExp(`["“]?(?<![\\p{L}\\p{N}_])(?:${known})(?![\\p{L}\\p{N}_])["”]?`, 'giu');
+  /** Each sentence as it stands, and with the two names replaced to compare it. */
+  const read = (line: string) => {
+    const taken: string[] = [];
+    const marked = line.replace(whole, (all: string, title?: string) => {
+      taken.push(all);
+      return title === undefined ? '\uE001' : '\uE000';
+    });
+    return sentences(marked).map((x) => ({
+      said: x.replace(/[\uE000\uE001]/g, () => taken.shift()!),
       // A capital letter alone would not be told apart from the placeholder.
-      x
+      seen: x
         .replace(/\b[TE]\b/gi, '?')
-        .replaceAll('\u0001', 'T')
-        .replaceAll('\u0002', 'E'),
-    );
+        .replaceAll('\uE000', 'T')
+        .replaceAll('\uE001', 'E'),
+    }));
+  };
   const old = new Set(
     before
       .split(/\n+/)
       .map(flat)
       .flatMap(read)
-      .map((x) => x.toLowerCase()),
+      .map((x) => x.seen.toLowerCase()),
   );
   const numbers = new Set<string>();
   let [received, named] = [false, false];
-  for (const x of lines.flatMap(read)) {
-    const number = SAYS.number.exec(x)?.[1];
+  for (const { said: own, seen: x } of lines.flatMap(read)) {
+    // From its own words: a name inside a number is part of the number.
+    const number = SAYS.number.exec(own)?.[1];
     if (number) numbers.add(number);
     else if (SAYS.received.test(x)) {
       if (old.has(x.toLowerCase())) return null;

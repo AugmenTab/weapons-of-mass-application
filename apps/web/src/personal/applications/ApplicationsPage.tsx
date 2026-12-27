@@ -57,6 +57,7 @@ const BLOCK: Record<string, string> = {
   self_identification: 'It requires personal details that are never given',
   upload_not_approved: 'It requires another file',
   control_not_read: 'This part of the form could not be read',
+  preset_value: 'The page has already chosen something here that you did not approve',
   no_resume_field: 'The form has no place for a resume',
 };
 const STATE: Record<string, string> = {

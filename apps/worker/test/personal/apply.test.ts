@@ -335,12 +335,18 @@ describe('stops with nothing sent', () => {
     ['adds something', "e.formData.append('consent', '1')"],
     ['takes something out', "e.formData.delete('name')"],
     ['changes an answer', "e.formData.set('move', 'Yes')"],
+    [
+      'turns the order around',
+      "const all = e.formData.getAll('tag').reverse(); e.formData.delete('tag'); for (const t of all) e.formData.append('tag', t)",
+    ],
     ['swaps the file', "e.formData.set('resume', new File(['other'], 'resume.pdf'))"],
   ])('at the last moment, when a script %s', async (_n, does) => {
+    page.fields +=
+      '<input type="hidden" name="tag" value="a"><input type="hidden" name="tag" value="b">';
     // Only from the press of the button on, so no look before it can show it.
     page.script = `const f = document.forms[0]; let go = false;
       f.addEventListener('submit', () => (go = true));
-      f.addEventListener('formdata', (e) => { if (go) ${does}; });`;
+      f.addEventListener('formdata', (e) => { if (go) { ${does}; } });`;
     const r = await ready();
     const auth = await r.approve();
     expect(await sendApplication(r.d, auth)).toMatchObject({
@@ -409,6 +415,47 @@ describe('stops with nothing sent', () => {
     const [said] = await prepare(r.d, r.lead).then((x) => x.slice(1));
     expect(said).toBe('  open: consent');
     expect(carries()).toEqual([]);
+  });
+  it.each([
+    [
+      'a list with a second one set behind an empty first',
+      '<label>Interests <select name="interests" multiple><option value="" selected>Choose</option><option value="newsletter" selected>Newsletter</option></select></label>',
+      'Interests: Newsletter',
+    ],
+    [
+      'a list with one set',
+      '<label>Level <select name="level"><option value="">-</option><option selected>Junior</option></select></label>',
+      'Level: Junior',
+    ],
+    [
+      'a box that is ticked',
+      '<label><input type="checkbox" name="news" value="1" checked> Send me news</label>',
+      'Send me news: ticked',
+    ],
+    ['a text', '<label>Source <input name="source" value="Referral"></label>', 'Source: Referral'],
+  ])('before approval: a page that has chosen already, %s', async (_n, fields, question) => {
+    page.fields = fields;
+    const r = await ready();
+    const p = await r.prepare();
+    expect(p.body.blocks).toMatchObject([{ code: 'preset_value', question }]);
+    expect(p.body.blank).toEqual(['LinkedIn URL']);
+    const said = { sha256: p.sha256, expires_at: '2026-12-22T18:00:00Z' };
+    await expect(apps.authorize(r.d.handle, r.d.userId, p.id, said, r.d)).rejects.toMatchObject({
+      code: 'packet_blocked',
+    });
+    expect(posts()).toEqual([]);
+  });
+  it('before and after approval: a question and a hidden part under one name', async () => {
+    const twice = `<input type="hidden" name="move" value="Yes">${MOVE}`;
+    const r = await ready();
+    const auth = await r.approve();
+    page.fields = twice;
+    const why = 'two parts of the form send under one name';
+    await expect(r.prepare()).rejects.toThrow(why);
+    expect(await sendApplication(r.d, auth)).toMatchObject({ state: 'not_sent', detail: why });
+    page.fields = `${MOVE}<label>Other mail <input name="email"></label>`;
+    await expect(r.prepare()).rejects.toThrow(why);
+    expect([posts(), carries()]).toEqual([[], []]);
   });
   it('shows no answer for a control that would not send it', async () => {
     page.fields = '<label>Phone <input name="phone" disabled></label><label>Notes <input></label>';
@@ -509,6 +556,11 @@ describe('when it is not certain', () => {
     [
       'an answer with the form in it again',
       { status: 200, body: `${RECEIVED}<form><input name="email"></form>` },
+      'unknown',
+    ],
+    [
+      'an answer that asks',
+      { status: 200, body: RECEIVED.replace('Application submitted', 'Application submitted?') },
       'unknown',
     ],
     ['an answer without a new page', { status: 204 }, 'unknown'],
@@ -640,6 +692,12 @@ describe('what counts as an answer', () => {
     'Application received for Tools Engineer. Confirmation number: LV-1234/56',
     'Application received for Tools Engineer. Confirmation number: LV-1234 56',
     'Application received for Tools Engineer. Confirmation number: LV-1234.56',
+    ok.replace('submitted.', 'submitted?'),
+    ok.replace('submitted.', 'submitted ?'),
+    ok.replace('submitted.', 'submitted!?'),
+    ok.replace('submitted.', 'submitted...'),
+    `${ok}?`,
+    ok.replace('Engineer.', 'Engineer?'),
     `${ok}\nPlease start over`,
     `${ok}\nTest environment`,
     'Application received for T. Confirmation number: LV-1',
@@ -655,6 +713,15 @@ describe('what counts as an answer', () => {
     const t = `Application received for ${other.title} at ${other.employer}\nConfirmation number: LV-1`;
     expect(readAnswer(t, other)?.receipt_id).toBe('LV-1');
     expect(readAnswer(t.replace('(Tools)', '(Data)'), other)).toBeNull();
+  });
+  it('gives the number as it was written, also with a name in it', () => {
+    const at = { title: 'Tools Engineer', employer: 'Hazel' };
+    for (const id of ['HAZEL-1234', 'T-1234', 'E-1234', '12-Hazel-9']) {
+      const t = `Application submitted. Tools Engineer. Confirmation number: ${id}`;
+      expect(readAnswer(t, at)).toEqual({ receipt_id: id, text: t });
+      expect(readAnswer(t, at, `Your last one was ${id}`)).toBeNull();
+      expect(readAnswer(t, at, 'Your last one was X-1234')).not.toBeNull();
+    }
   });
   it('not when the form said it before', () => expect(readAnswer(ok, b, ok)).toBeNull());
 });
@@ -721,4 +788,38 @@ it('works out what is sent from the approved version alone', () => {
   expect(of(wire.slice(0, 5), entries)).toBeNull();
   expect(of([...wire.slice(0, 5), radio('No', 'n1', { on: false })], entries)).toBeNull();
   expect(of([...wire, radio('No', 'n2')], entries)).toBeNull();
+  // Something set that nobody approved, and a name that two parts share.
+  expect(of([...wire, control('list', { blank: ['', 'news'] })], entries)).toBeNull();
+  expect(of([...wire, control('other', { name: 'origin' })], entries)).toBeNull();
+});
+
+it('keeps the number of the site in the receipt, the history and the file', async () => {
+  const r = await ready();
+  // An employer of one word, which the site uses in its numbers.
+  await env.owner.query("update organizations set name = 'Juniper' where tenant_id = $1", [
+    r.d.handle.tenantId,
+  ]);
+  const p = await r.prepare();
+  expect(p.body.employer).toBe('Juniper');
+  end.answer = { status: 200, body: RECEIVED.replace('LV-20417', 'JUNIPER-1234') };
+  expect(await sendApplication(r.d, await r.approve())).toMatchObject({ state: 'acknowledged' });
+  const [a] = await r.attempts();
+  expect(a!.receipt!.receipt_id).toBe('JUNIPER-1234');
+  const entry = await ledger.getActivityDetail(r.d.handle, r.d.userId, a!.activity_id!);
+  expect(entry.revisions[0]!.facts.description).toMatch(/receipt JUNIPER-1234\.$/);
+  const { rows } = await env.owner.query<{ id: string }>(
+    "select id from ledger_evidence where tenant_id = $1 and label = 'receipt'",
+    [r.d.handle.tenantId],
+  );
+  const file = await ledger.openEvidence(
+    r.d.handle,
+    r.d.userId,
+    r.d.evidenceRoot,
+    rows[0]!.id,
+    r.d,
+  );
+  let text = '';
+  for await (const part of file.stream) text += String(part);
+  expect(text).toContain('Receipt number: JUNIPER-1234\n');
+  expect(text).toContain('Confirmation number: JUNIPER-1234\n');
 });

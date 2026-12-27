@@ -21,6 +21,8 @@ export interface FormField {
   hint?: string;
   /** Not a question: sending the form agrees to this. No answer to it is ever looked up. */
   agrees?: true;
+  /** What the page has set here already, and sends unless something else is entered. */
+  preset?: string[];
 }
 export type Authority =
   | { by: 'fact' | 'answer'; item_id: string }
@@ -42,6 +44,7 @@ export type BlockCode =
   | 'self_identification'
   | 'upload_not_approved'
   | 'control_not_read'
+  | 'preset_value'
   | 'no_resume_field';
 export interface PacketBlock {
   code: BlockCode;
@@ -198,6 +201,15 @@ export function planPacket(
       else enter(f.type === 'checkbox' ? [option[0]!] : option[0]!, first.authority);
     } else if (f.maxLength !== null && first.value.length > f.maxLength) stop('answer_too_long');
     else enter(first.value, first.authority);
+  }
+  // A choice the page made is not an answer, and it is not empty either.
+  for (const f of fields) {
+    if (!f.preset?.length || plan.entries.some((e) => e.field_id === f.id)) continue;
+    if (plan.blocks.some((b) => b.field_id === f.id)) continue;
+    const at = plan.blank.indexOf(f.label);
+    if (at >= 0) plan.blank.splice(at, 1);
+    const question = `${f.label}: ${f.preset.join(', ')}`;
+    plan.blocks.push({ code: 'preset_value', field_id: f.id, question });
   }
   if (!resume) plan.blocks.push({ code: 'no_resume_field', field_id: null, question: null });
   return plan;

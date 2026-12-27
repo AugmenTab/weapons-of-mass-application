@@ -25,6 +25,8 @@ These stop it, and the page says which question it is:
 - a required question without an approved answer, or with two different ones
 - anything that asks you to agree, certify, sign or accept, even when an answer to it is approved. That includes agreeing by sending, wherever the page says so: in the form, beside it, on the button or in a hidden part. A cookie notice that says you agree by going on counts too
 - personal details such as gender or disability that cannot be declined
+- a question the page has already answered, such as a ticked box or a chosen option, when you approved no answer to it
+- two parts of the form that send under one name
 - a second required file, several pages, a part that could not be read
 - a check that a person is there. It is never solved or passed around
 
