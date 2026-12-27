@@ -400,6 +400,27 @@ describe('boards that nobody configured', () => {
 });
 
 describe('a board that is read only in part', () => {
+  it('takes a Lever footer for no description', async () => {
+    const LEVER = 'api.lever.co/v0/postings/cedar';
+    const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    const row = (n: number, descriptionPlain?: string) => ({
+      id: id(n),
+      text: `Engineer ${n}`,
+      descriptionPlain,
+      additionalPlain: 'Equal opportunity employer',
+    });
+    const s = {
+      ...settings(null),
+      boards: [{ ats: 'lever' as const, slug: 'cedar', region: '' as const }],
+    };
+    const at = (rows: unknown[]) =>
+      run(0, { w: world(0, { [LEVER]: rows }), settings: s, slot: null });
+    await at([row(1, 'We fix relays.'), row(2, 'We fix more.')]);
+    for (const blank of ['', undefined]) {
+      expect(summary(await at([row(1, blank)]))['lever:cedar']).toBe('partial, 1 held');
+      for (const n of [1, 2]) expect(await looks(`Engineer ${n} (cedar)`)).toEqual(['text']);
+    }
+  });
   it('gives a new posting without its description no text, until it has one', async () => {
     const at = (content?: string) =>
       world(0, { [JUNIPER]: { jobs: [{ id: 7, title: 'New Engineer', content }] } });
@@ -416,6 +437,10 @@ describe('a board that is read only in part', () => {
     ['a malformed row beside another text', [{ id: 9 }, job(1, 'Engineer', 'Other.')]],
     ['a number that is none', [job('abc', 'Platform Engineer', 'We make paper.')]],
     ['markup without words', [job(1, 'Engineer', '<p></p>')]],
+    [
+      'a number in a list',
+      [job([1], 'Engineer', 'Other.'), job(2, 'Tools Engineer', 'No on-call.')],
+    ],
     ['white space', [job(1, 'Engineer', ' \n&nbsp; ')]],
     [
       'an address of another board',

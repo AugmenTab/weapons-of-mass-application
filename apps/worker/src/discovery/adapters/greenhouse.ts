@@ -1,19 +1,22 @@
 import { Candidate, parseAtsJobUrl } from '@wma/shared';
 import { boardApiUrl } from '@wma/discovery';
+import { z } from 'zod';
 import { escapedHtmlToText, toIso } from '../text';
 import type { SourceAdapter } from '../types';
 import { readRows, sweepBoards } from './board';
 
-interface GreenhouseJob {
-  id: number | string;
-  title?: string;
-  absolute_url?: string;
-  location?: { name?: string } | null;
-  updated_at?: string;
-  first_published?: string;
-  content?: string;
-  departments?: Array<{ name?: string }>;
-}
+const Text = z.string().nullish();
+const Job = z.object({
+  // A number beyond the safe range was rounded when it was read, and may be another job's.
+  id: z.union([z.number().int().positive().max(Number.MAX_SAFE_INTEGER), z.string()]),
+  title: z.string(),
+  absolute_url: Text,
+  location: z.object({ name: Text }).nullish(),
+  updated_at: Text,
+  first_published: Text,
+  content: Text,
+  departments: z.array(z.object({ name: Text })).nullish(),
+});
 
 export const greenhouseAdapter: SourceAdapter = {
   id: 'greenhouse',
@@ -22,8 +25,8 @@ export const greenhouseAdapter: SourceAdapter = {
       const body = await ctx.http.json<{ jobs?: unknown } | null>(
         boardApiUrl('greenhouse', board.boardSlug, { full: true, region: board.region }),
       );
-      return readRows<GreenhouseJob>(board, body?.jobs, (j) => {
-        if (!j.title || j.id == null) throw new Error('unreadable listing');
+      return readRows(board, body?.jobs, (row) => {
+        const j = Job.parse(row);
         const id = String(j.id);
         // A company-hosted careers page is not the hosted form; use the board URL for those.
         const url =

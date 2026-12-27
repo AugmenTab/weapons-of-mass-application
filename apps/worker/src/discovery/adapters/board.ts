@@ -1,4 +1,5 @@
 import { fitsPosting, isAtsJobId, type AtsId, type Candidate } from '@wma/shared';
+import { counted, hasWords } from '../text';
 import type { BoardRef, SourceContext, SourceId, SourceResult } from '../types';
 
 /** What one board answered. `invalid` counts listings that could not be read. */
@@ -10,23 +11,23 @@ export interface BoardRead {
 /**
  * Reads every listing of a board by itself, so a malformed one costs only that one. `rows` is
  * whatever stood where the list belongs: anything but a list is a failed board, never an empty one.
- * `read` returns null for a listing the board does not publish, else the listing and the address the
+ * `read` checks the type of everything it uses before it converts any of it. It returns null for a listing the board does not publish, else the listing and the address the
  * board gives for it, which must not name another posting. A description without a letter or a
  * number is none.
  */
-export function readRows<T>(
+export function readRows(
   board: BoardRef,
   rows: unknown,
-  read: (row: T) => { candidate: Candidate; hosted: unknown } | null,
+  read: (row: unknown) => { candidate: Candidate; hosted: unknown } | null,
 ): BoardRead {
   if (!Array.isArray(rows)) throw new Error('unexpected board response');
   const listings = new Map<string, Candidate | null>();
   let invalid = 0;
-  for (const row of rows as T[]) {
+  for (const row of rows as unknown[]) {
     try {
       const r = read(row);
       if (!r) continue;
-      const blank = !/[\p{L}\p{N}]/u.test(r.candidate.description ?? '');
+      const blank = !hasWords(r.candidate.description ?? '');
       const c = blank ? { ...r.candidate, description: null } : r.candidate;
       const id = c.atsJobId;
       if (!c.ats || !id || !isAtsJobId(c.ats, id)) throw new Error('not a posting number');
@@ -81,8 +82,8 @@ export async function sweepBoards(
   const candidates = results.flat();
   if (failed.length === 0 && invalid === 0) return { status: 'ok', candidates };
   const detail = [
-    failed.length ? `${failed.length} of ${boards.length} boards failed` : '',
-    invalid ? `${invalid} listings could not be read` : '',
+    failed.length ? `${failed.length} of ${counted(boards.length, 'board')} failed` : '',
+    invalid ? `${counted(invalid, 'listing')} could not be read` : '',
   ];
   return {
     status: failed.length === boards.length ? 'unavailable' : 'partial',

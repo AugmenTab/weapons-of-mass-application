@@ -59,8 +59,16 @@ test('06-A: what two daily runs found, without a lead entered by hand', async ({
     '1 not compared, read only in part, 1 unchanged',
   );
   await expect(found.getByRole('row', { name: /hiring thread/ })).toContainText(
-    '1 links that name no job clearly',
+    '1 link that names no job clearly',
   );
+  await expect(found.getByRole('row', { name: /juniper \(Greenhouse\)/ })).toContainText(
+    'Read in part (1 listing could not be read)',
+  );
+  await expect(found.getByRole('row', { name: /willow \(Ashby\)/ })).toContainText(
+    '1 of 1 board failed',
+  );
+  await expect(found.getByRole('row', { name: /job stories/ })).toContainText('1 other title');
+  await expect(found).not.toContainText(/\b1 (listings|links|boards|other titles)/);
   await page.screenshot({ path: evidence('06-found-4-in-part.png'), fullPage: true });
   await found.screenshot({ path: evidence('06-found-5-in-part-panel.png') });
   done();

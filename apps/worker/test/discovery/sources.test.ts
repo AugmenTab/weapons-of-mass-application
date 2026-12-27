@@ -147,6 +147,62 @@ describe('an empty board and a broken one are different', () => {
     expect((await read(ats, one[ats]({}))).candidates[0]!.description).toBe('Text.');
     expect((await read(ats, one[ats]({ [field]: value }))).candidates[0]!.description).toBeNull();
   });
+  it.each<[AtsId, object, string | null]>([
+    // Whatever stands around it, the description itself has to be there.
+    ['lever', { descriptionPlain: undefined }, null],
+    ['lever', { descriptionPlain: '' }, null],
+    ['lever', { descriptionPlain: ' \u200b', description: '<p>&#8203;</p>' }, null],
+    // A blank plain text gives way to a usable HTML one.
+    [
+      'lever',
+      { descriptionPlain: ' ', description: '<p>Body</p>' },
+      'Body\n\nTerms\n- On-call\n\nFooter',
+    ],
+    ['ashby', { descriptionPlain: '', descriptionHtml: '<p>Body</p>' }, 'Body'],
+    ['ashby', { descriptionPlain: ' ', descriptionHtml: '<p></p>' }, null],
+  ])('%s with %j reads as %j', async (ats, over, text) => {
+    const around = {
+      lists: [{ text: 'Terms', content: '<li>On-call</li>' }],
+      additionalPlain: 'Footer',
+    };
+    const r = await read(ats, one[ats]({ ...(ats === 'lever' ? around : {}), ...over }));
+    expect(r.candidates[0]!.description).toBe(text);
+  });
+  it.each<[AtsId, object]>([
+    ['greenhouse', { id: [42] }],
+    ['greenhouse', { id: Number.MAX_SAFE_INTEGER + 2 }],
+    ['greenhouse', { id: 42.5 }],
+    ['greenhouse', { id: -42 }],
+    ['greenhouse', { id: '042' }],
+    ['greenhouse', { id: true }],
+    ['greenhouse', { content: ['Text.'] }],
+    ['greenhouse', { title: ['E'] }],
+    ['lever', { id: [ID] }],
+    ['lever', { descriptionPlain: ['Text.'] }],
+    ['lever', { additionalPlain: ['Footer'] }],
+    ['lever', { lists: [{ text: 'Terms', content: ['On-call'] }] }],
+    ['lever', { salaryRange: { min: ['1'] } }],
+    ['ashby', { id: [ID] }],
+    ['ashby', { descriptionPlain: ['Text.'] }],
+    ['ashby', { isListed: 'false' }],
+  ])('%s: a row with %j is not read, and its sibling is', async (ats, over) => {
+    const rows = (b: unknown) =>
+      (Array.isArray(b) ? b : (b as { jobs: object[] }).jobs) as object[];
+    const next = ats === 'greenhouse' ? 7 : ID.replace(/a$/, 'c');
+    const both = [...rows(one[ats](over)), ...rows(one[ats]({ id: next }))];
+    const r = await read(ats, ats === 'lever' ? both : { jobs: both });
+    expect([r.status, r.detail, r.candidates.map((c) => c.atsJobId)]).toEqual([
+      'partial',
+      '1 listing could not be read',
+      [String(next)],
+    ]);
+  });
+  it('takes a Greenhouse number as a number or as its digits', async () => {
+    for (const id of [42, '42', Number.MAX_SAFE_INTEGER])
+      expect((await read('greenhouse', one.greenhouse({ id }))).candidates[0]!.atsJobId).toBe(
+        String(id),
+      );
+  });
   const OTHER = ID.replace(/a$/, 'b');
   const GH = 'https://boards.greenhouse.io';
   it.each<[AtsId, string, unknown, boolean]>([

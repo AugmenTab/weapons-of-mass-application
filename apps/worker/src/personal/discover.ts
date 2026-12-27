@@ -13,6 +13,7 @@ import { readJobStories } from '../discovery/adapters/hn-jobs';
 import { hnAdapter } from '../discovery/adapters/hn';
 import { leverAdapter } from '../discovery/adapters/lever';
 import { postingUrl, readAlertFolder } from '../discovery/alerts';
+import { counted } from '../discovery/text';
 import type { SourceContext } from '../discovery/types';
 import { boardKeys, type Settings } from './settings';
 
@@ -188,8 +189,8 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
     const whole = r.status === 'ok' && !broken && !bare;
     const detail = [
       r.detail,
-      broken && `${broken} listings could not be read`,
-      bare && `${bare} listings came without their description`,
+      broken && `${counted(broken, 'listing')} could not be read`,
+      bare && `${counted(bare, 'listing')} came without a description`,
     ].filter(Boolean);
     boards.set(key, whole ? 'read' : 'failed');
     return save({
@@ -306,7 +307,7 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
                 ? `no message since ${inbox.newest.slice(0, 10)}`
                 : 'no message has arrived yet',
               partial: [
-                inbox.unreadable && `${inbox.unreadable} messages could not be read`,
+                inbox.unreadable && `${counted(inbox.unreadable, 'message')} could not be read`,
                 inbox.closed && 'part of the folder could not be opened',
               ]
                 .filter(Boolean)
@@ -359,7 +360,7 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
       await readBoard(key, follow, watched);
     });
     if (every.length > limit) {
-      const detail = `${every.length - limit} boards over the limit of ${limit}, first in line next time`;
+      const detail = `${counted(every.length - limit, 'board')} over the limit of ${limit}, first in line next time`;
       await save({ source: 'boards', status: 'partial', detail, sightings: [] });
     }
     for (const step of later) await step();

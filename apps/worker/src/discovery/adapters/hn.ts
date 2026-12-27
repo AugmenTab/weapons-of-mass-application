@@ -1,7 +1,7 @@
 import { atsJobKey, Candidate, parseAtsJobUrl, readAtsLink, type AtsId } from '@wma/shared';
 import { HttpError, mapLimit } from '@wma/discovery';
 import { z } from 'zod';
-import { hrefs, htmlToText } from '../text';
+import { counted, hrefs, htmlToText } from '../text';
 import type { SourceAdapter, SourceContext, SourceResult } from '../types';
 
 const HN = 'https://hacker-news.firebaseio.com/v0';
@@ -135,7 +135,7 @@ export const hnAdapter: SourceAdapter = {
           status: 'partial',
           candidates,
           unclearLinks,
-          detail: `${failed} of ${kids.length} comments failed`,
+          detail: `${failed} of ${counted(kids.length, 'comment')} failed`,
         }
       : { status: 'ok', candidates, unclearLinks };
   },

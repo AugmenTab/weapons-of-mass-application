@@ -790,6 +790,36 @@ describe('what was found automatically', () => {
     );
     return within(await screen.findByRole('region', { name: 'Found automatically' }));
   };
+  it('counts one of a thing as one', async () => {
+    const counts = (n: number) => ({
+      unresolved: n,
+      held: n,
+      passed_over: n,
+      links_without_a_job: n,
+    });
+    const source = (name: string, n: number) => ({
+      source: name,
+      status: 'ok',
+      detail: null,
+      counts: counts(n),
+      items: [],
+    });
+    const p = await open([
+      {
+        id: 'r1',
+        status: 'finished',
+        started_at: '2026-12-22T14:30:00Z',
+        sources: [source('lever:one', 1), source('lever:two', 2)],
+      },
+    ]);
+    const says = (name: RegExp) => p.getByRole('row', { name }).lastElementChild!.textContent;
+    expect(says(/one/)).toBe(
+      '1 without its text, 1 not compared, read only in part, 1 other title, 1 link that names no job clearly',
+    );
+    expect(says(/two/)).toBe(
+      '2 without their text, 2 not compared, read only in part, 2 other titles, 2 links that name no job clearly',
+    );
+  });
   it('says so when there was no run', async () => {
     expect((await open([])).getByText(/No run yet/)).toBeTruthy();
   });

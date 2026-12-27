@@ -1,6 +1,6 @@
 import { HttpError, mapLimit, type Http } from '@wma/discovery';
 import { z } from 'zod';
-import { htmlToText } from '../text';
+import { counted, htmlToText } from '../text';
 
 const HN = 'https://hacker-news.firebaseio.com/v0';
 const MAX_STORIES = 30;
@@ -82,6 +82,6 @@ export async function readJobStories(http: Http): Promise<FeedResult> {
   return {
     status: failed === wanted.length ? 'unavailable' : 'partial',
     leads,
-    detail: `${failed} of ${wanted.length} stories failed`,
+    detail: `${failed} of ${counted(wanted.length, 'story', 'stories')} failed`,
   };
 }

@@ -1,21 +1,25 @@
 import { Candidate } from '@wma/shared';
 import { boardApiUrl, boardPublicUrl } from '@wma/discovery';
-import { htmlToText, toIso } from '../text';
+import { z } from 'zod';
+import { eitherText, toIso } from '../text';
 import type { SourceAdapter } from '../types';
 import { readRows, sweepBoards } from './board';
 
-interface AshbyJob {
-  id: string;
-  title?: string;
-  location?: string;
-  isRemote?: boolean;
-  isListed?: boolean;
-  jobUrl?: string;
-  publishedAt?: string;
-  descriptionPlain?: string;
-  descriptionHtml?: string;
-  compensation?: { compensationTierSummary?: string; scrapeableCompensationSalarySummary?: string };
-}
+const Text = z.string().nullish();
+const Job = z.object({
+  id: z.string(),
+  title: z.string(),
+  location: Text,
+  isRemote: z.boolean().nullish(),
+  isListed: z.boolean().nullish(),
+  jobUrl: Text,
+  publishedAt: Text,
+  descriptionPlain: Text,
+  descriptionHtml: Text,
+  compensation: z
+    .object({ compensationTierSummary: Text, scrapeableCompensationSalarySummary: Text })
+    .nullish(),
+});
 
 export const ashbyAdapter: SourceAdapter = {
   id: 'ashby',
@@ -24,10 +28,10 @@ export const ashbyAdapter: SourceAdapter = {
       const body = await ctx.http.json<{ jobs?: unknown } | null>(
         boardApiUrl('ashby', board.boardSlug, { full: true, region: board.region }),
       );
-      return readRows<AshbyJob>(board, body?.jobs, (j) => {
+      return readRows(board, body?.jobs, (row) => {
         // The employer took it off the board. A direct link may still work; it is not offered.
-        if (j.isListed === false) return null;
-        if (!j.id || !j.title) throw new Error('unreadable listing');
+        if ((row as { isListed?: unknown } | null)?.isListed === false) return null;
+        const j = Job.parse(row);
         const candidate = Candidate.parse({
           source: 'ashby',
           title: j.title,
@@ -36,8 +40,7 @@ export const ashbyAdapter: SourceAdapter = {
           url: j.jobUrl ?? `${boardPublicUrl('ashby', board.boardSlug)}/${j.id}`,
           ats: 'ashby',
           atsJobId: j.id.toLowerCase(),
-          description:
-            j.descriptionPlain ?? (j.descriptionHtml ? htmlToText(j.descriptionHtml) : null),
+          description: eitherText(j.descriptionPlain, j.descriptionHtml),
           location: j.location ?? null,
           postedAt: toIso(j.publishedAt),
           raw: {

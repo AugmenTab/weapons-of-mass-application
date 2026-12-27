@@ -42,6 +42,20 @@ export function escapedHtmlToText(s: string): string {
   return htmlToText(decodeEntities(s));
 }
 
+/** Whether there is anything to read in it: a letter or a number. */
+export const hasWords = (s: string): boolean => /[\p{L}\p{N}]/u.test(s);
+
+/** What a source gives as plain text, or as HTML where the plain one is blank. Empty if both are. */
+export function eitherText(plain?: string | null, html?: string | null): string {
+  if (plain && hasWords(plain)) return plain;
+  const text = html ? htmlToText(html) : '';
+  return hasWords(text) ? text : '';
+}
+
+/** `1 listing`, `2 listings`. */
+export const counted = (n: number, one: string, many = `${one}s`): string =>
+  `${n} ${n === 1 ? one : many}`;
+
 export function hrefs(html: string): string[] {
   const out: string[] = [];
   for (const m of html.matchAll(/href\s*=\s*"([^"]+)"/gi)) out.push(decodeEntities(m[1]!));

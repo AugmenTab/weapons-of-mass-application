@@ -19,15 +19,16 @@ const STATUS: Record<string, string> = {
   stale: 'Nothing arrives',
   missing: 'Not there',
 };
-const COUNT: [string, string][] = [
+/** What a count is of, and for one if that reads differently. */
+const COUNT: [string, string, string?][] = [
   ['new', 'new'],
   ['changed', 'changed'],
   ['missing', 'no longer listed'],
-  ['unresolved', 'without their text'],
+  ['unresolved', 'without their text', 'without its text'],
   ['held', 'not compared, read only in part'],
   ['unchanged', 'unchanged'],
-  ['passed_over', 'other titles'],
-  ['links_without_a_job', 'links that name no job clearly'],
+  ['passed_over', 'other titles', 'other title'],
+  ['links_without_a_job', 'links that name no job clearly', 'link that names no job clearly'],
 ];
 const GROUPS: [string, string][] = [
   ['new', 'New'],
@@ -107,7 +108,10 @@ export function FoundPanel() {
                   </td>
                   <td>
                     {COUNT.filter(([k]) => s.counts[k])
-                      .map(([k, words]) => `${s.counts[k]} ${words}`)
+                      .map(
+                        ([k, many, one = many]) =>
+                          `${s.counts[k]} ${s.counts[k] === 1 ? one : many}`,
+                      )
                       .join(', ') || 'None'}
                   </td>
                 </tr>
