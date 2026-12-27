@@ -14,7 +14,6 @@ type Owner = Awaited<ReturnType<TestEnv['makeTenant']>>;
 const KEY = 'greenhouse:juniper/42';
 const seen = (over: Partial<discovery.Sighting> = {}): discovery.Sighting => ({
   key: KEY,
-  ledger_key: 'x',
   board: 'greenhouse:juniper',
   url: BOARD,
   label: 'Tools Engineer (juniper)',
@@ -83,6 +82,113 @@ describe('a decision that rests on a posting', () => {
     expect(await standing()).toBe('recheck');
     const l = await leads.getLead(o.handle, o.userId, lead.id, T1);
     expect(l.sources[0]!.observations).toHaveLength(2);
+  });
+});
+
+describe('what was read only in part', () => {
+  const lead = async () => {
+    const o = await env.makeTenant();
+    await approveAll(o, T0.now);
+    const l = await addLead(o, T0);
+    await once(o, { sightings: [seen()], listed: all });
+    await verifyAll(o, T0, l);
+    await verification.verify(o.handle, o.userId, l.id, T0);
+    const now = async () => ({
+      standing: (await verification.currentDecision(o.handle, o.userId, l.id, T1))!.standing,
+      texts: (await leads.getLead(o.handle, o.userId, l.id, T1)).sources[0]!.observations.length,
+    });
+    expect(await now()).toEqual({ standing: 'verified', texts: 1 });
+    return { o, now };
+  };
+  it.each<[string, Partial<discovery.SourceReport>]>([
+    ['another text from a partial board', { sightings: [seen({ text: 'Engineer' })] }],
+    ['a title alone', { sightings: [seen({ text: null, gap: 'error', incomplete: true })] }],
+  ])('%s replaces nothing, until the board is read in full', async (_n, over) => {
+    const { o, now } = await lead();
+    expect(await once(o, { status: 'partial', ...over }, T1)).toMatchObject({
+      held: 1,
+      changed: 0,
+      unchanged: 0,
+    });
+    expect(await now()).toEqual({ standing: 'verified', texts: 1 });
+    expect(await once(o, { sightings: [seen()], listed: all }, T1)).toMatchObject({ unchanged: 1 });
+    expect(await once(o, { sightings: [seen({ text: 'New.' })] }, T1)).toMatchObject({
+      changed: 1,
+    });
+    expect(await now()).toEqual({ standing: 'recheck', texts: 2 });
+  });
+  it('is not what the owner’s text is compared with later', async () => {
+    const o = await env.makeTenant();
+    await addLead(o, T0);
+    expect(await once(o, { status: 'partial', sightings: [seen({ text: 'Half' })] })).toMatchObject(
+      {
+        unchanged: 1,
+      },
+    );
+    expect(await once(o, { sightings: [seen()], listed: all }, T1)).toMatchObject({ unchanged: 1 });
+  });
+});
+
+describe('a posting the owner and a source both have', () => {
+  const HEX = 'a204bb4aacc24d63';
+  const cases = [
+    ['linkedin:1234', 'https://www.linkedin.com/comm/jobs/view/1234/?trackingId=x'],
+    [`indeed:${HEX}`, `https://www.indeed.com/viewjob?jk=${HEX}&tk=x`],
+    ['hn:20', 'https://news.ycombinator.com/item?id=20'],
+    [KEY, 'https://job-boards.greenhouse.io/juniper/jobs/42?gh_src=x'],
+  ] as const;
+  const named = (key: string, url: string) =>
+    seen({ key, url, board: null, text: null, method: 'email' });
+  const all = (o: Owner) => leads.listLeads(o.handle, o.userId, T1);
+  it.each(cases)('%s, added by hand first', async (key, url) => {
+    const o = await env.makeTenant();
+    const { id } = await addLead(o, T0, url);
+    for (const at of [T0, T1]) {
+      const counts = await once(o, { sightings: [named(key, url)] }, at);
+      expect(counts).toMatchObject({ new: 0, unresolved: 0, unchanged: 1 });
+    }
+    expect((await all(o)).map((l) => l.id)).toEqual([id]);
+    // Without a text it is still one without a text, whoever added it.
+    const p = await env.makeTenant();
+    const bare = { type: 'employment', variant: 'primary', engagement: 'employee' } as const;
+    await leads.createLead(
+      p.handle,
+      p.userId,
+      {
+        request_key: 'k1-manual',
+        label: 'x',
+        context: { ...bare, channel: 'board' },
+        source: { role: 'unknown', url },
+      },
+      T0,
+    );
+    for (const at of [T0, T1])
+      expect(await once(p, { sightings: [named(key, url)] }, at)).toMatchObject({ unresolved: 1 });
+    expect(await all(p)).toHaveLength(1);
+  });
+  it.each(cases)('%s, named first and filled in by hand', async (key, url) => {
+    const o = await env.makeTenant();
+    expect(await once(o, { sightings: [named(key, url)] })).toMatchObject({ unresolved: 1 });
+    expect(await once(o, { sightings: [named(key, url)] })).toMatchObject({ unresolved: 1 });
+    const [l] = await all(o);
+    const read = async () => (await leads.getLead(o.handle, o.userId, l!.id, T1)).sources[0]!;
+    await leads.observe(
+      o.handle,
+      o.userId,
+      (await read()).id,
+      { request_key: 'k1-pasted', method: 'manual', text: 'What I pasted.' },
+      T0,
+    );
+    expect(await once(o, { sightings: [named(key, url)] }, T1)).toMatchObject({
+      unresolved: 0,
+      unchanged: 1,
+    });
+    // The first text from the source does not push the owner's away. A later change does.
+    const text = (t: string) => seen({ key, url, text: t });
+    expect(await once(o, { sightings: [text('A')] }, T1)).toMatchObject({ unchanged: 1 });
+    expect((await read()).observations.map((x) => x.text)).toEqual(['What I pasted.']);
+    expect(await once(o, { sightings: [text('B')] }, T1)).toMatchObject({ changed: 1 });
+    expect(await all(o)).toHaveLength(1);
   });
 });
 

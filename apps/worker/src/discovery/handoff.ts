@@ -8,7 +8,7 @@ import {
   withUserLock,
   type TenantHandle,
 } from '@wma/db';
-import { dedupeKey, normalizeJobUrl } from '@wma/shared';
+import { dedupeKey, hasJobKey, normalizeJobUrl } from '@wma/shared';
 import {
   SUBMIT_APPLICATION_JOB,
   SUBMIT_QUEUE_OPTIONS,
@@ -82,7 +82,7 @@ export async function handOff(
     for (const s of selected) {
       const c = s.candidate;
       const key = dedupeKey(c);
-      if (taken.has(key)) {
+      if (hasJobKey(taken, key)) {
         lost.push(key);
         continue;
       }

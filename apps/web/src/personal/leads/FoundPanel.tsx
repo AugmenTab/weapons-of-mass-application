@@ -24,8 +24,10 @@ const COUNT: [string, string][] = [
   ['changed', 'changed'],
   ['missing', 'no longer listed'],
   ['unresolved', 'without their text'],
+  ['held', 'not compared, read only in part'],
   ['unchanged', 'unchanged'],
   ['passed_over', 'other titles'],
+  ['links_without_a_job', 'links that name no job clearly'],
 ];
 const GROUPS: [string, string][] = [
   ['new', 'New'],

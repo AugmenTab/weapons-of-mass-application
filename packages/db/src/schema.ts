@@ -2119,8 +2119,6 @@ export const discoveryAliases = pgTable(
       .references(() => tenants.id, { onDelete: 'cascade' }),
     userId: uuid('user_id').notNull(),
     key: text('key').notNull(),
-    /** The key the application history uses for the same posting. */
-    ledgerKey: text('ledger_key').notNull(),
     /** The board it is on, when one can be read. */
     board: text('board'),
     sourceId: uuid('source_id').notNull(),

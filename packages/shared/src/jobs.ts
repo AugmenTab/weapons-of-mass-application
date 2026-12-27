@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { boardAddress, JOB_FIELD } from './verification/address';
 
 export const AtsId = z.enum(['ashby', 'greenhouse', 'lever']);
 export type AtsId = z.infer<typeof AtsId>;
@@ -86,7 +87,7 @@ export interface AtsJobRef {
 }
 
 /** Query parameters that identify the posting on a company-hosted page; everything else is tracking. */
-const KEPT_PARAMS = new Set(['gh_jid']);
+const keptParam = (k: string) => JOB_FIELD.test(k) || k.toLowerCase() === 'ashby_jid';
 
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const GREENHOUSE_HOST = /^(?:job-)?boards(?:\.eu)?\.greenhouse\.io$/;
@@ -110,7 +111,12 @@ function isGreenhouseEmbed(u: URL): boolean {
   );
 }
 
+/** The posting a hosted address names, if the whole of it names that one and no other. */
 function refFromParsed(u: URL): AtsJobRef | null {
+  const ref = refOfPath(u);
+  return ref && boardAddress(u.href)?.posting === ref.atsJobId ? ref : null;
+}
+function refOfPath(u: URL): AtsJobRef | null {
   const host = u.hostname.toLowerCase();
   const path = u.pathname;
   const region = regionOf(host);
@@ -135,10 +141,71 @@ function refFromParsed(u: URL): AtsJobRef | null {
   return null;
 }
 
-/** Recognizes the three hosted ATS URL shapes; null for anything else. */
+/** Whether a number is one this provider gives to postings. */
+export const isAtsJobId = (ats: AtsId, id: string): boolean =>
+  (ats === 'greenhouse' ? /^[1-9]\d{0,19}$/ : new RegExp(`^${UUID}$`, 'i')).test(id);
+
+/** Recognizes the three hosted ATS URL shapes; null for anything else, or if it names two jobs. */
 export function parseAtsJobUrl(url: string): AtsJobRef | null {
   const u = parse(url);
   return u ? refFromParsed(u) : null;
+}
+/** A link to a hosted board: its posting, `unresolved` when it is not clear which, else null. */
+export function readAtsLink(url: string): AtsJobRef | 'unresolved' | null {
+  const u = parse(url);
+  if (!u || ![GREENHOUSE_HOST, LEVER_HOST, ASHBY_HOST].some((h) => h.test(u.hostname))) return null;
+  const board = boardAddress(u.href);
+  if (u.pathname === '/' || (board && board.posting === null)) return null;
+  return refFromParsed(u) ?? 'unresolved';
+}
+
+/** Provider, region, board and number. Two postings are never one because of their number alone. */
+export const atsJobKey = (r: AtsJobRef): string =>
+  `${r.ats}${r.region ? `-${r.region}` : ''}:${r.boardSlug.toLowerCase()}/${r.atsJobId.toLowerCase()}`;
+
+/**
+ * A posting on a site that numbers its own: LinkedIn, Indeed or Hacker News. The address is rebuilt
+ * from the number. `unresolved` when it looks like a job there and names none, or more than one.
+ */
+export function siteJob(url: string): { key: string; url: string } | 'unresolved' | null {
+  const u = parse(url);
+  if (!u || !/^https?:$/.test(u.protocol) || u.username || u.password || u.port) return null;
+  const host = u.hostname.toLowerCase();
+  const all = (...names: string[]) =>
+    new Set(names.flatMap((n) => u.searchParams.getAll(n)).map((v) => v.toLowerCase()));
+  const one = (ids: Set<string>, shape: RegExp) => {
+    const [id] = ids;
+    return ids.size === 1 && shape.test(id!) ? id! : null;
+  };
+  if (host === 'news.ycombinator.com') {
+    if (u.pathname !== '/item') return null;
+    const id = one(all('id'), /^[1-9]\d{0,19}$/);
+    return id
+      ? { key: `hn:${id}`, url: `https://news.ycombinator.com/item?id=${id}` }
+      : 'unresolved';
+  }
+  const site = /^(?:[a-z0-9-]+\.)*(linkedin|indeed)\.com$/.exec(host)?.[1];
+  if (site === 'linkedin') {
+    const ids = all('currentJobId');
+    if (/^\/(?:comm\/)?jobs\/view\//.test(u.pathname)) {
+      const named = /^\/(?:comm\/)?jobs\/view\/(?:[^/]*-)?(\d{1,20})\/?$/.exec(u.pathname)?.[1];
+      if (!named) return 'unresolved';
+      ids.add(named);
+    } else if (!/^\/(?:comm\/)?jobs\/(?:search|collections)/.test(u.pathname) || !ids.size) {
+      return null;
+    }
+    const id = one(ids, /^\d{1,20}$/);
+    return id
+      ? { key: `linkedin:${id}`, url: `https://www.linkedin.com/jobs/view/${id}` }
+      : 'unresolved';
+  }
+  if (site === 'indeed') {
+    const ids = all('jk', 'vjk');
+    const id = one(ids, /^[a-f0-9]{16}$/);
+    if (id) return { key: `indeed:${id}`, url: `https://www.indeed.com/viewjob?jk=${id}` };
+    return ids.size || /^\/(?:viewjob|rc\/clk|pagead\/clk)/.test(u.pathname) ? 'unresolved' : null;
+  }
+  return null;
 }
 
 /**
@@ -160,7 +227,7 @@ export function normalizeJobUrl(url: string): string {
     return `${origin}/${keep.join('/')}`.replace(/\/+$/, '');
   }
   const kept = [...u.searchParams.entries()]
-    .filter(([k]) => KEPT_PARAMS.has(k.toLowerCase()))
+    .filter(([k]) => keptParam(k))
     .sort(([a], [b]) => a.localeCompare(b));
   const query = kept.length
     ? `?${kept.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')}`
@@ -176,14 +243,34 @@ export interface DedupeInput {
 }
 
 /**
- * `ats:ats_job_id` when both are known (from the fields, else read from a hosted ATS URL), else the
- * normalized URL. The same function serves in-run dedupe and the already-applied lookup.
+ * The identity of a posting, one for discovery, leads and the application history: `atsJobKey` for a
+ * hosted board, the site's own number for LinkedIn, Indeed and Hacker News, else the normalized URL.
+ * When only provider and number are known, the board is not: `greenhouse:42`. Compare with
+ * `sameJobKey`.
  */
 export function dedupeKey(candidate: DedupeInput): string {
-  if (candidate.ats && candidate.atsJobId) {
-    return `${candidate.ats}:${candidate.atsJobId.toLowerCase()}`;
-  }
   const ref = parseAtsJobUrl(candidate.url);
-  if (ref) return `${ref.ats}:${ref.atsJobId}`;
-  return normalizeJobUrl(candidate.url);
+  if (candidate.ats && candidate.atsJobId) {
+    const id = candidate.atsJobId.toLowerCase();
+    return ref && ref.ats === candidate.ats && ref.atsJobId === id
+      ? atsJobKey(ref)
+      : `${candidate.ats}:${id}`;
+  }
+  if (ref) return atsJobKey(ref);
+  const site = siteJob(candidate.url);
+  // An address that names no job, or two, is only the same as itself.
+  if (site === 'unresolved') return parse(candidate.url)!.href.replace(/#.*$/, '');
+  return site?.key ?? normalizeJobUrl(candidate.url);
 }
+
+const withoutBoard = (key: string): string | null => {
+  const m = /^(ashby|greenhouse|lever)(?:-eu)?:[^/]+\/([^/]+)$/.exec(key);
+  return m && `${m[1]}:${m[2]}`;
+};
+/** Whether two keys are one posting. A key without a board fits its number on any board. */
+export const sameJobKey = (a: string, b: string): boolean =>
+  a === b || withoutBoard(a) === b || withoutBoard(b) === a;
+export const hasJobKey = (keys: Iterable<string>, key: string): boolean => {
+  for (const k of keys) if (sameJobKey(k, key)) return true;
+  return false;
+};

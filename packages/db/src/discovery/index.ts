@@ -4,8 +4,8 @@
  * network, decides on a job or writes the ledger.
  */
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNotNull } from 'drizzle-orm';
-import { parseAtsJobUrl, type AtsId, type AtsJobRef, type BoardRegion } from '@wma/shared';
+import { and, asc, desc, eq, inArray, isNotNull, max, min } from 'drizzle-orm';
+import { dedupeKey, type AtsId, type BoardRegion } from '@wma/shared';
 import type { LeadContext } from '@wma/shared/evaluation';
 import type { SourceRole } from '@wma/shared/screening';
 import { redact } from '@wma/shared/verification';
@@ -47,9 +47,6 @@ export interface BoardId {
 }
 export const boardKey = (b: BoardId) =>
   `${b.ats}${b.region ? `-${b.region}` : ''}:${b.slug.toLowerCase()}`;
-/** Board, region, tenant and requisition. Two of them are never one job because of a title. */
-export const jobKey = (r: AtsJobRef) =>
-  `${boardKey({ ats: r.ats, slug: r.boardSlug, region: r.region })}/${r.atsJobId.toLowerCase()}`;
 export function readBoardKey(key: string): BoardId | null {
   const m = /^(ashby|greenhouse|lever)(?:-(eu))?:(.+)$/.exec(key);
   return m && { ats: m[1] as AtsId, region: (m[2] ?? '') as BoardRegion, slug: m[3]! };
@@ -150,8 +147,8 @@ export async function finishRun(
 
 /** One posting as a source gave it. */
 export interface Sighting {
+  /** `dedupeKey` of its address, which leads and the application history use as well. */
   key: string;
-  ledger_key: string;
   board: string | null;
   url: string;
   label: string;
@@ -162,6 +159,8 @@ export interface Sighting {
   text: string | null;
   /** Why the text of a reference is not known. */
   gap?: 'not_found' | 'error';
+  /** The board lists it, but without its text. */
+  incomplete?: boolean;
 }
 export type Change = 'new' | 'changed' | 'missing' | 'unresolved';
 export interface Item {
@@ -190,7 +189,8 @@ const MISSING_IS_NO_PROOF = 'not_found' as const;
 /**
  * Saves what one source answered, in one transaction: leads, texts, aliases and the outcome. The
  * same text again adds nothing. A changed or missing one is a new look at its source, so every
- * decision that rested on the old text has to be made again.
+ * decision that rested on the old text has to be made again. What was read only in part replaces no
+ * text that is already here: it is counted as `held` until the source can be read in full.
  */
 export async function saveReport(
   h: TenantHandle,
@@ -209,6 +209,7 @@ export async function saveReport(
         changed: 0,
         missing: 0,
         unresolved: 0,
+        held: 0,
         passed_over: report.passed_over ?? 0,
         ...report.extra,
       };
@@ -246,6 +247,21 @@ export async function saveReport(
           { request_key: `found.${run.id}.${sha256Hex(key).slice(0, 24)}`, method, ...o },
           deps,
         );
+      const hasText = async (sourceId: string) =>
+        (
+          await tx
+            .select({ id: leadObservations.id })
+            .from(leadObservations)
+            .where(
+              and(
+                eq(leadObservations.tenantId, h.tenantId),
+                eq(leadObservations.sourceId, sourceId),
+                eq(leadObservations.kind, 'capture'),
+              ),
+            )
+            .limit(1)
+        ).length > 0;
+      const whole = report.status === 'ok';
       const known = report.sightings.some((s) => !aliases.has(s.key))
         ? await byHand(tx, h, userId)
         : new Map<string, { sourceId: string; leadId: string }>();
@@ -256,11 +272,19 @@ export async function saveReport(
         if (alias) {
           const { a, leadId } = alias;
           const update = { lastSeenAt: now } as Partial<typeof discoveryAliases.$inferInsert>;
-          if (s.text !== null && (a.state !== 'listed' || a.contentSha256 !== sha)) {
-            await look(a.sourceId, s.key, { text: s.text }, s.method);
+          // Without a text from here, one that is there was pasted by the owner.
+          const text = a.state !== 'unresolved' || (await hasText(a.sourceId));
+          const fresh = s.text !== null && (a.state !== 'listed' || a.contentSha256 !== sha);
+          if (text && (s.incomplete || (fresh && !whole))) counts.held! += 1;
+          else if (fresh) {
+            // The owner's text stays until the board says something else than it does now.
+            if (text && a.state === 'unresolved') counts.unchanged! += 1;
+            else {
+              await look(a.sourceId, s.key, { text: s.text! }, s.method);
+              count('changed', leadId);
+            }
             Object.assign(update, { state: 'listed', contentSha256: sha, board: s.board });
-            count('changed', leadId);
-          } else if (s.text === null && a.state === 'unresolved') count('unresolved', leadId);
+          } else if (!text) count('unresolved', leadId);
           else counts.unchanged! += 1;
           await tx
             .update(discoveryAliases)
@@ -271,37 +295,26 @@ export async function saveReport(
         const own = known.get(s.key);
         const at = own ?? (await addFound(lh, tx, userId, s, deps));
         // A lead the owner added keeps the text they chose until the board says something else.
-        const texts = own
-          ? await tx
-              .select({ kind: leadObservations.kind })
-              .from(leadObservations)
-              .where(
-                and(
-                  eq(leadObservations.tenantId, h.tenantId),
-                  eq(leadObservations.sourceId, own.sourceId),
-                  eq(leadObservations.kind, 'capture'),
-                ),
-              )
-              .limit(1)
-          : [];
-        if (!texts.length) {
+        const text = own ? await hasText(own.sourceId) : false;
+        if (!text) {
           if (s.text !== null) await look(at.sourceId, s.key, { text: s.text }, s.method);
           else if (s.gap) await look(at.sourceId, s.key, { outcome: s.gap }, s.method);
         }
+        // What the owner's text is compared with later has to come from a full read.
+        const base = s.text !== null && (!text || whole);
         await tx.insert(discoveryAliases).values({
           tenantId: h.tenantId,
           userId,
           key: s.key,
-          ledgerKey: s.ledger_key,
           board: s.board,
           sourceId: at.sourceId,
-          state: s.text === null ? 'unresolved' : 'listed',
-          contentSha256: sha,
+          state: base ? 'listed' : 'unresolved',
+          contentSha256: base ? sha : null,
           firstSeenAt: now,
           lastSeenAt: now,
         });
-        if (own) counts.unchanged! += 1;
-        else count(s.text === null ? 'unresolved' : 'new', at.leadId);
+        if (text) counts.unchanged! += 1;
+        else count(s.text === null ? 'unresolved' : own ? 'changed' : 'new', at.leadId);
       }
 
       if (report.listed) {
@@ -351,10 +364,7 @@ async function byHand(tx: Tx, h: TenantHandle, userId: string) {
     )
     .orderBy(desc(leadSources.createdAt), desc(leadSources.id));
   return new Map(
-    rows.flatMap((s) => {
-      const ref = parseAtsJobUrl(s.locator);
-      return ref ? [[jobKey(ref), { sourceId: s.id, leadId: s.leadId }] as const] : [];
-    }),
+    rows.map((s) => [dedupeKey({ url: s.locator }), { sourceId: s.id, leadId: s.leadId }] as const),
   );
 }
 
@@ -393,6 +403,45 @@ export async function followed(h: TenantHandle, userId: string) {
       .where(and(mine(discoveryAliases, h, userId), isNotNull(discoveryAliases.board))),
   );
   return rows as { key: string; board: string }[];
+}
+
+/**
+ * Since when each board has been waiting: its last look, or the run that first named it. The longest
+ * wait is served first, so with more boards than one run reads, every one still gets its turn.
+ */
+export async function boardsWaiting(h: TenantHandle, userId: string): Promise<Map<string, number>> {
+  return h.run(async (tx) => {
+    const runs = (
+      await tx
+        .select({ at: discoveryRuns.startedAt })
+        .from(discoveryRuns)
+        .where(mine(discoveryRuns, h, userId))
+        .orderBy(desc(discoveryRuns.startedAt))
+    ).map((r) => r.at.getTime());
+    const named = await tx
+      .select({ board: discoveryAliases.board, at: min(discoveryAliases.firstSeenAt) })
+      .from(discoveryAliases)
+      .where(and(mine(discoveryAliases, h, userId), isNotNull(discoveryAliases.board)))
+      .groupBy(discoveryAliases.board);
+    const looked = await tx
+      .select({ board: discoveryOutcomes.source, at: max(discoveryRuns.startedAt) })
+      .from(discoveryOutcomes)
+      .innerJoin(
+        discoveryRuns,
+        and(
+          eq(discoveryRuns.tenantId, discoveryOutcomes.tenantId),
+          eq(discoveryRuns.id, discoveryOutcomes.runId),
+        ),
+      )
+      .where(mine(discoveryOutcomes, h, userId))
+      .groupBy(discoveryOutcomes.source);
+    // Named in a run and not read in it comes before those the same run did read.
+    const first = named.map(({ board, at }) => {
+      const t = at!.getTime();
+      return [board!, (runs.find((x) => x <= t) ?? t) - 0.5] as const;
+    });
+    return new Map([...first, ...looked.map((l) => [l.board, l.at!.getTime()] as const)]);
+  });
 }
 
 /** Which of these messages were read before. */

@@ -39,7 +39,15 @@ const answers = (day: 0 | 1): Record<string, unknown> => ({
   ],
   'api.ashbyhq.com/posting-api/job-board/willow': day
     ? undefined
-    : { jobs: [{ id: 'w1', title: 'Compiler Engineer', descriptionPlain: 'Compilers.' }] },
+    : {
+        jobs: [
+          {
+            id: '00000000-0000-4000-8000-0000000000a1',
+            title: 'Compiler Engineer',
+            descriptionPlain: 'Compilers.',
+          },
+        ],
+      },
   [`${HN}/user/whoishiring.json`]: { submitted: [10] },
   [`${HN}/item/10.json`]: {
     id: 10,

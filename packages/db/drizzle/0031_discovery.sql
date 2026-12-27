@@ -3,7 +3,6 @@ CREATE TABLE "discovery_aliases" (
 	"tenant_id" uuid NOT NULL,
 	"user_id" uuid NOT NULL,
 	"key" text NOT NULL,
-	"ledger_key" text NOT NULL,
 	"board" text,
 	"source_id" uuid NOT NULL,
 	"state" text NOT NULL,

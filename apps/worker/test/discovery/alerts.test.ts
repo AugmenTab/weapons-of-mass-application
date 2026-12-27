@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -66,6 +67,14 @@ describe('one alert', () => {
   ])('ignores %s', (url) => {
     expect(readJobLink(url)).toBeNull();
   });
+  it.each([
+    'https://boards.greenhouse.io/juniper/jobs/42/jobs/43',
+    'https://boards.greenhouse.io/juniper/jobs/42?gh_jid=43',
+    'https://www.linkedin.com/jobs/view/12?currentJobId=13',
+    'https://www.indeed.com/viewjob?jk=a204bb4aacc24d63&vjk=b204bb4aacc24d63',
+  ])('takes neither job from %s', (url) => {
+    expect(readJobLink(url)).toBe('unresolved');
+  });
 });
 
 describe('the configured folder', () => {
@@ -100,6 +109,37 @@ describe('the configured folder', () => {
       rmSync(outside, { recursive: true, force: true });
     }
   });
+  it('waits for no pipe, and says that it was passed over', async () => {
+    writeFileSync(join(dir, 'good'), mail(LI));
+    expect(spawnSync('mkfifo', [join(dir, 'a-pipe')]).status).toBe(0);
+    const r = await readAlertFolder(dir);
+    expect([r.status, r.unreadable, r.messages.length]).toEqual(['partial', 1, 1]);
+  }, 5000);
+  it('asks before every message whether to go on', async () => {
+    for (const f of ['1', '2', '3']) writeFileSync(join(dir, f), mail(LI));
+    let asked = 0;
+    const stop = () => {
+      if (++asked === 2) throw new Error('stopped');
+    };
+    await expect(readAlertFolder(dir, stop)).rejects.toThrow('stopped');
+    expect(asked).toBe(2);
+  });
+  it.skipIf(process.getuid?.() === 0)(
+    'a folder that cannot be opened is not an empty one',
+    async () => {
+      mkdirSync(join(dir, 'cur'));
+      writeFileSync(join(dir, 'good'), mail(LI));
+      chmodSync(join(dir, 'cur'), 0);
+      try {
+        expect(await readAlertFolder(dir)).toMatchObject({ status: 'partial', closed: 1 });
+        chmodSync(dir, 0);
+        expect(await readAlertFolder(dir)).toMatchObject({ status: 'failed', messages: [] });
+      } finally {
+        chmodSync(dir, 0o700);
+        chmodSync(join(dir, 'cur'), 0o700);
+      }
+    },
+  );
   it('a folder that is not there is not a quiet day', async () => {
     expect(await readAlertFolder(join(dir, 'none'))).toMatchObject({ status: 'missing' });
     expect(await readAlertFolder(dir)).toMatchObject({ status: 'ok', messages: [], newest: null });

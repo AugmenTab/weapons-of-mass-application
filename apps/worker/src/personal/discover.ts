@@ -1,6 +1,12 @@
 import { discovery, type TenantHandle } from '@wma/db';
 import { createHttp, mapLimit, type Http } from '@wma/discovery';
-import { dedupeKey, parseAtsJobUrl, type AtsJobRef, type Candidate } from '@wma/shared';
+import {
+  atsJobKey,
+  parseAtsJobUrl,
+  readAtsLink,
+  type AtsJobRef,
+  type Candidate,
+} from '@wma/shared';
 import { ashbyAdapter } from '../discovery/adapters/ashby';
 import { greenhouseAdapter } from '../discovery/adapters/greenhouse';
 import { readJobStories } from '../discovery/adapters/hn-jobs';
@@ -42,6 +48,8 @@ export interface DiscoverDeps {
   http: Http;
   settings: Settings;
   now: () => Date;
+  /** Boards read in one run. The others are first in line for the next one. */
+  maxBoards?: number;
   /** Asked before every source and before everything that is saved. */
   stopped: () => boolean;
 }
@@ -50,7 +58,7 @@ export interface DiscoverResult {
   status: 'finished' | 'partial' | 'stopped' | 'running' | 'done' | 'given_up';
   sources: { source: string; status: string; counts: discovery.Counts }[];
 }
-type Reference = { ref: AtsJobRef; title: string | null; from: string };
+type Reference = { ref: AtsJobRef; title: string | null };
 
 const readable = (s: string) => !s.includes('\0') && !/\p{Surrogate}/u.test(s);
 /** What the board publishes about one posting. Nothing is added that it does not say. */
@@ -109,22 +117,34 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
   const wanted = (title: string) =>
     settings.titles.some((t) => title.toLowerCase().includes(t.toLowerCase()));
 
+  const later: (() => Promise<void>)[] = [];
+  /** What a source says that cannot be read is said of that source, and the others go on. */
+  const attempt = async (source: string, read: () => Promise<void>) => {
+    go();
+    try {
+      await read();
+    } catch (e) {
+      if (e instanceof Stopped || e instanceof discovery.RunLostError) throw e;
+      go();
+      later.push(() =>
+        save({ source, status: 'failed', detail: 'could not be read', sightings: [] }),
+      );
+    }
+  };
+
   const references = new Map<string, Reference>();
   const refer = (r: Reference) => {
-    const key = discovery.jobKey(r.ref);
+    const key = atsJobKey(r.ref);
     if (!references.has(key)) references.set(key, r);
-    return key;
   };
   /** How each board answered, for the postings that were only named somewhere. */
   const boards = new Map<string, 'read' | 'failed'>();
   const named = ({ ref, title }: Reference, from: Pick<discovery.Sighting, 'method'>) => {
     const board = discovery.boardKey({ ats: ref.ats, slug: ref.boardSlug, region: ref.region });
-    const url = postingUrl(ref);
     return {
-      key: discovery.jobKey(ref),
-      ledger_key: dedupeKey({ url }),
+      key: atsJobKey(ref),
       board,
-      url,
+      url: postingUrl(ref),
       label: title ?? `Posting ${ref.atsJobId} at ${ref.boardSlug}`,
       role: 'unknown',
       channel: 'direct',
@@ -143,29 +163,43 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
         { companyId: '', companyName: b.slug, ats: b.ats, boardSlug: b.slug, region: b.region },
       ],
     } as Omit<SourceContext, 'profile'> as SourceContext;
-    const r = await BOARDS[b.ats].fetch(ctx);
-    go();
-    if (r.status === 'unavailable') {
+    const failed = (detail: string | null) => {
       boards.set(key, 'failed');
-      return save({ source: key, status: 'failed', detail: r.detail ?? null, sightings: [] });
+      return save({ source: key, status: 'failed', detail, sightings: [] });
+    };
+    let r;
+    let all;
+    try {
+      r = await BOARDS[b.ats].fetch(ctx);
+      all = r.candidates.map((c) => {
+        const ref = { ats: b.ats, boardSlug: b.slug, atsJobId: c.atsJobId!, region: b.region };
+        return { c, ref, key: atsJobKey(ref), text: textOf(c) };
+      });
+    } catch {
+      go();
+      return failed('could not be read');
     }
-    const all = r.candidates.map((c) => {
-      const ref = { ats: b.ats, boardSlug: b.slug, atsJobId: c.atsJobId!, region: b.region };
-      return { c, ref, key: discovery.jobKey(ref), text: textOf(c) };
-    });
+    go();
+    if (r.status === 'unavailable') return failed(r.detail ?? null);
     const broken = all.filter((x) => !readable(x.text)).length;
     const keep = all.filter((x) => readable(x.text) && (wanted(x.c.title) || follow.has(x.key)));
-    const whole = r.status === 'ok' && broken === 0;
+    // A title without its description is no text of the posting, and replaces none.
+    const bare = all.filter((x) => x.c.description === null).length;
+    const whole = r.status === 'ok' && !broken && !bare;
+    const detail = [
+      r.detail,
+      broken && `${broken} listings could not be read`,
+      bare && `${bare} listings came without their description`,
+    ].filter(Boolean);
     boards.set(key, whole ? 'read' : 'failed');
     return save({
       source: key,
       status: whole ? 'ok' : 'partial',
-      detail: r.detail ?? (broken ? `${broken} listings could not be read` : null),
+      detail: detail.join('; ') || null,
       passed_over: all.length - keep.length - broken,
       listed: whole ? { board: key, keys: all.map((x) => x.key) } : null,
       sightings: keep.map(({ c, ref, key: k, text }) => ({
         key: k,
-        ledger_key: dedupeKey({ url: postingUrl(ref) }),
         board: key,
         url: postingUrl(ref),
         label: `${c.title} (${b.slug})`,
@@ -173,7 +207,9 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
         role: watched.has(key) ? 'self_hiring_employer' : 'unknown',
         channel: 'direct',
         method: 'api',
-        text,
+        ...(c.description === null
+          ? { text: null, gap: 'error' as const, incomplete: true }
+          : { text }),
       })),
     });
   };
@@ -181,114 +217,124 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
   const end = async (status: 'finished' | 'partial' | 'stopped' | 'failed') =>
     discovery.finishRun(h, userId, run, status, deps);
   try {
-    // First what only names postings, so that the boards they are on are read in the same run.
-    const later: (() => Promise<void>)[] = [];
+    // First what only names postings, so that the boards they are on are read in the same run. What
+    // a source names is kept: words around a link are no title, and only its board knows that.
     if (settings.hacker_news) {
-      go();
-      const thread = await hnAdapter.fetch({ http, now: d.now(), boards: [] } as Omit<
-        SourceContext,
-        'profile'
-      > as SourceContext);
-      go();
-      const mine = thread.candidates.flatMap((c): Reference[] => {
-        const ref = parseAtsJobUrl(c.url);
-        return ref && wanted(c.title) ? [{ ref, title: c.title, from: 'hn-thread' }] : [];
+      await attempt('hn-thread', async () => {
+        const thread = await hnAdapter.fetch({ http, now: d.now(), boards: [] } as Omit<
+          SourceContext,
+          'profile'
+        > as SourceContext);
+        go();
+        const mine = thread.candidates.flatMap((c): Reference[] => {
+          const ref = parseAtsJobUrl(c.url);
+          return ref ? [{ ref, title: c.title }] : [];
+        });
+        mine.forEach(refer);
+        later.push(() =>
+          save({
+            source: 'hn-thread',
+            status: thread.status === 'unavailable' ? 'failed' : thread.status,
+            detail: thread.detail ?? null,
+            extra: { links_without_a_job: thread.unclearLinks ?? 0 },
+            sightings: mine.map((m) => named(m, { method: 'api' })),
+          }),
+        );
       });
-      mine.forEach(refer);
-      later.push(() =>
-        save({
-          source: 'hn-thread',
-          status: thread.status === 'unavailable' ? 'failed' : thread.status,
-          detail: thread.detail ?? null,
-          passed_over: thread.candidates.length - mine.length,
-          sightings: mine.map((m) => named(m, { method: 'api' })),
-        }),
-      );
-      const stories = await readJobStories(http);
-      go();
-      const kept = stories.leads.filter((s) => wanted(s.title));
-      const onBoard = kept.map((s) => {
-        const ref = s.claimedUrl ? parseAtsJobUrl(s.claimedUrl) : null;
-        if (ref) refer({ ref, title: s.title, from: 'hn-jobs' });
-        return { s, ref };
+      await attempt('hn-jobs', async () => {
+        const stories = await readJobStories(http);
+        go();
+        const all = stories.leads.map((s) => {
+          const link = s.claimedUrl ? readAtsLink(s.claimedUrl) : null;
+          return { s, link, ref: link === 'unresolved' ? null : link };
+        });
+        const kept = all.filter(({ s, ref }) => ref || wanted(s.title));
+        for (const { s, ref } of kept) if (ref) refer({ ref, title: s.title });
+        later.push(() =>
+          save({
+            source: 'hn-jobs',
+            status: stories.status === 'unavailable' ? 'failed' : stories.status,
+            detail: stories.detail ?? null,
+            passed_over: all.length - kept.length,
+            extra: { links_without_a_job: all.filter((x) => x.link === 'unresolved').length },
+            sightings: kept.map(({ s, ref }) =>
+              ref
+                ? named({ ref, title: s.title }, { method: 'api' })
+                : {
+                    key: s.key,
+                    board: null,
+                    url: s.source,
+                    label: s.title,
+                    role: 'aggregator',
+                    channel: 'board',
+                    method: 'api',
+                    text: [s.title, s.text, s.claimedUrl && `Links to: ${s.claimedUrl}`]
+                      .filter(Boolean)
+                      .join('\n\n'),
+                  },
+            ),
+          }),
+        );
       });
-      later.push(() =>
-        save({
-          source: 'hn-jobs',
-          status: stories.status === 'unavailable' ? 'failed' : stories.status,
-          detail: stories.detail ?? null,
-          passed_over: stories.leads.length - kept.length,
-          sightings: onBoard.map(({ s, ref }) =>
-            ref
-              ? named({ ref, title: s.title, from: 'hn-jobs' }, { method: 'api' })
-              : {
-                  key: s.key,
-                  ledger_key: s.key,
-                  board: null,
-                  url: s.source,
-                  label: s.title,
-                  role: 'aggregator',
-                  channel: 'board',
-                  method: 'api',
-                  text: [s.title, s.text, s.claimedUrl && `Links to: ${s.claimedUrl}`]
-                    .filter(Boolean)
-                    .join('\n\n'),
-                },
-          ),
-        }),
-      );
     }
-    if (settings.alerts_folder) {
-      go();
-      const inbox = await readAlertFolder(settings.alerts_folder);
-      const before = await discovery.readBefore(
-        h,
-        userId,
-        inbox.messages.map((m) => m.digest),
-      );
-      const fresh = inbox.messages.filter((m) => !before.has(m.digest));
-      const jobs = fresh.flatMap((m) => m.jobs);
-      for (const j of jobs) if (j.ref) refer({ ref: j.ref, title: j.title, from: 'alerts' });
-      const days = settings.alerts_expected_days;
-      const quiet =
-        !inbox.newest ||
-        d.now().getTime() - new Date(inbox.newest).getTime() > days * 24 * 3600_000;
-      const status = inbox.status === 'ok' && quiet ? 'stale' : inbox.status;
-      later.push(() =>
-        save({
-          source: 'alerts',
-          status,
-          detail: {
-            ok: null,
-            missing: 'the folder is not there',
-            stale: inbox.newest
-              ? `no message since ${inbox.newest.slice(0, 10)}`
-              : 'no message has arrived yet',
-            partial: `${inbox.unreadable} messages could not be read`,
-          }[status],
-          receipts: fresh.map((m) => m.digest),
-          extra: {
-            messages: fresh.length,
-            read_before: inbox.messages.length - fresh.length,
-            links_without_a_job: fresh.reduce((n, m) => n + m.unresolved, 0),
-          },
-          sightings: jobs.map((j) =>
-            j.ref
-              ? named({ ref: j.ref, title: j.title, from: 'alerts' }, { method: 'email' })
-              : {
-                  key: j.key,
-                  ledger_key: j.key,
-                  board: null,
-                  url: j.url,
-                  label: j.title ?? j.key.replace(':', ' job '),
-                  role: 'job_board',
-                  channel: 'board',
-                  method: 'email',
-                  text: null,
-                },
-          ),
-        }),
-      );
+    const folder = settings.alerts_folder;
+    if (folder) {
+      await attempt('alerts', async () => {
+        const inbox = await readAlertFolder(folder, go);
+        const before = await discovery.readBefore(
+          h,
+          userId,
+          inbox.messages.map((m) => m.digest),
+        );
+        const fresh = inbox.messages.filter((m) => !before.has(m.digest));
+        const jobs = fresh.flatMap((m) => m.jobs);
+        for (const j of jobs) if (j.ref) refer({ ref: j.ref, title: j.title });
+        const days = settings.alerts_expected_days;
+        const quiet =
+          !inbox.newest ||
+          d.now().getTime() - new Date(inbox.newest).getTime() > days * 24 * 3600_000;
+        const status = inbox.status === 'ok' && quiet ? 'stale' : inbox.status;
+        later.push(() =>
+          save({
+            source: 'alerts',
+            status,
+            detail: {
+              ok: null,
+              missing: 'the folder is not there',
+              failed: 'the folder could not be opened',
+              stale: inbox.newest
+                ? `no message since ${inbox.newest.slice(0, 10)}`
+                : 'no message has arrived yet',
+              partial: [
+                inbox.unreadable && `${inbox.unreadable} messages could not be read`,
+                inbox.closed && 'part of the folder could not be opened',
+              ]
+                .filter(Boolean)
+                .join('; '),
+            }[status],
+            receipts: fresh.map((m) => m.digest),
+            extra: {
+              messages: fresh.length,
+              read_before: inbox.messages.length - fresh.length,
+              links_without_a_job: fresh.reduce((n, m) => n + m.unresolved, 0),
+            },
+            sightings: jobs.map((j) =>
+              j.ref
+                ? named({ ref: j.ref, title: j.title }, { method: 'email' })
+                : {
+                    key: j.key,
+                    board: null,
+                    url: j.url,
+                    label: j.title ?? j.key.replace(':', ' job '),
+                    role: 'job_board',
+                    channel: 'board',
+                    method: 'email',
+                    text: null,
+                  },
+            ),
+          }),
+        );
+      });
     }
 
     const following = await discovery.followed(h, userId);
@@ -303,12 +349,17 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
         ...following.map((f) => f.board),
       ]),
     ];
-    await mapLimit(every.slice(0, MAX_BOARDS), 4, async (key) => {
+    // Your own boards every time, then those that have waited longest.
+    const waiting = await discovery.boardsWaiting(h, userId);
+    const since = (key: string) => (watched.has(key) ? 0 : (waiting.get(key) ?? Infinity));
+    every.sort((a, b) => Number(since(a) > since(b)) - Number(since(a) < since(b)));
+    const limit = d.maxBoards ?? MAX_BOARDS;
+    await mapLimit(every.slice(0, limit), 4, async (key) => {
       go();
       await readBoard(key, follow, watched);
     });
-    if (every.length > MAX_BOARDS) {
-      const detail = `${every.length - MAX_BOARDS} boards over the limit of ${MAX_BOARDS}`;
+    if (every.length > limit) {
+      const detail = `${every.length - limit} boards over the limit of ${limit}, first in line next time`;
       await save({ source: 'boards', status: 'partial', detail, sightings: [] });
     }
     for (const step of later) await step();

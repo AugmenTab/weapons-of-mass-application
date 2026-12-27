@@ -24,7 +24,9 @@ The instance has to be up (`pnpm personal:up`). Results are on the **Leads** pag
 
 A board that a feed or an alert points to is read through its public interface. No other address from a feed or a message is ever opened. A LinkedIn or Indeed job is therefore kept with its address and without its text. A board that was found this way has the role `unknown`: that somebody links to it does not show who runs it.
 
-A posting is kept when its title contains one of your words, or when a source named it. The others are only counted.
+A posting is kept when its title contains one of your words, or when a source named it. The others are only counted. So every Ashby, Greenhouse or Lever posting that the hiring thread links to becomes a lead, whatever its title: the words around a link are often no title at all.
+
+One run reads up to 200 boards: yours every time, then those that have waited longest. The rest are first in line the next time.
 
 ## Settings
 
@@ -57,7 +59,7 @@ On a day when the clocks skip `at`, it runs an hour later. When the clocks repea
 3. Synchronize only that folder to this machine as a Maildir, with a tool such as `mbsync` or `offlineimap` that you set up and schedule yourself. WoMA never sees the account or its password.
 4. Put the full path into `alerts_folder`.
 
-Saving messages into the folder by hand works too. Each message is read once, by its content. Links are not followed, trackers are dropped, and nothing a message says is taken as an instruction.
+Saving messages into the folder by hand works too. Each message is read once, by its content. Links are not followed, trackers are dropped, anything but a regular file is passed over, and nothing a message says is taken as an instruction.
 
 The source says **Nothing arrives** when no message came for `alerts_expected_days`, and **Not there** when the folder is gone. Then check the synchronizer, not WoMA.
 
@@ -69,9 +71,13 @@ The source says **Nothing arrives** when no message came for `alerts_expected_da
 | changed | Its text is different. Earlier decisions on it have to be made again |
 | no longer listed | The whole board was read and it was not there. Not proof that it is closed, but decisions have to be made again |
 | without their text | Only an address is known, or the posting could not be read. Open it and paste the text, or leave it |
-| could not be read | The source did not answer. Nothing is concluded and no decision changes |
+| not compared, read only in part | The board answered with listings that could not be read or came without their description. Your text and your decisions stay as they are until the whole board can be read |
+| links that name no job clearly | An address without a job number, or with two different ones. Nothing is guessed from it |
+| could not be read | The source did not answer, or not in a form that can be read. Nothing is concluded, no decision changes and the other sources are read all the same |
 
-A posting is the same one when its board, region, employer name on the board and number are the same, never because of its title. One you added by hand is joined, and keeps your text.
+A posting is the same one when its board, region, employer name on the board and number are the same, never because of its title. For LinkedIn, Indeed and Hacker News it is the job number. Leads and the application history use the same rule, so an application marks that one posting and no other with the same number elsewhere. If you recorded only the provider and the number, without an address, every board counts.
+
+One you added by hand is joined, whichever came first, and keeps your text until the source says something new.
 
 ## Privacy
 

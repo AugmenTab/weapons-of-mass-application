@@ -23,7 +23,8 @@ const decoded = (s: string): string | null => {
 const VENDOR = /(?:^|\.)(?:greenhouse\.io|lever\.co|ashbyhq\.com)$/;
 const BOARDS =
   /^(?:(?:job-)?boards(\.eu)?\.(greenhouse)\.io|jobs(\.eu)?\.(lever)\.co|jobs\.(ashby)hq\.com)$/;
-const JOB_FIELD =
+/** Query fields that number a posting. */
+export const JOB_FIELD =
   /^(?:gh_jid|(?:(?:job|req|requisition|posting|opening|vacancy)[_-]?)?id|job|req)$/i;
 const SLUG = /^[\p{L}\p{N}][\p{L}\p{N} ._&+'-]*$/u;
 

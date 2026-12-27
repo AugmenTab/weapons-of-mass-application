@@ -40,13 +40,14 @@ const read = (ats: AtsId, body: unknown, slugs = ['example']) => {
     now: NOW,
   } as SourceContext);
 };
+const ID = '00000000-0000-4000-8000-00000000000a';
 const down = () => Object.assign(Object.create(HttpError.prototype) as Error, { status: 503 });
 
 describe('board text', () => {
   it('keeps Lever sections and pay wording, where on-call and requirements are stated', async () => {
     const r = await read('lever', [
       {
-        id: 'abc',
+        id: ID,
         text: 'Senior Platform Engineer',
         descriptionPlain: 'Remote',
         lists: [
@@ -64,7 +65,7 @@ describe('board text', () => {
   });
   it('never offers a listing Ashby does not list', async () => {
     const r = await read('ashby', {
-      jobs: [{ id: 'a', title: 'Engineer', isListed: false, descriptionPlain: 'Hidden' }],
+      jobs: [{ id: ID, title: 'Engineer', isListed: false, descriptionPlain: 'Hidden' }],
     });
     expect(r).toEqual({ status: 'ok', candidates: [] });
   });
@@ -95,8 +96,8 @@ describe('an empty board and a broken one are different', () => {
   });
   it.each<[AtsId, (rows: unknown[]) => unknown, object]>([
     ['greenhouse', (jobs) => ({ jobs }), { id: 1, title: 'Engineer' }],
-    ['ashby', (jobs) => ({ jobs }), { id: 'a', title: 'Engineer' }],
-    ['lever', (rows) => rows, { id: 'a', text: 'Engineer' }],
+    ['ashby', (jobs) => ({ jobs }), { id: ID, title: 'Engineer' }],
+    ['lever', (rows) => rows, { id: ID, text: 'Engineer' }],
   ])('%s keeps the good listing beside a malformed one, and says so', async (ats, wrap, good) => {
     const r = await read(ats, wrap([null, good, { id: 'x' }]));
     expect(r).toMatchObject({
@@ -108,8 +109,36 @@ describe('an empty board and a broken one are different', () => {
     expect(r.candidates).toHaveLength(1);
     expect(await read(ats, wrap([null]))).toMatchObject({ status: 'unavailable' });
   });
+  it.each<[AtsId, (rows: unknown[]) => unknown, object]>([
+    ['greenhouse', (jobs) => ({ jobs }), { id: 'abc', title: 'Engineer' }],
+    ['greenhouse', (jobs) => ({ jobs }), { id: 0, title: 'Engineer' }],
+    [
+      'greenhouse',
+      (jobs) => ({ jobs }),
+      { id: 7, title: 'Engineer', absolute_url: 'https://boards.greenhouse.io/example/jobs/8' },
+    ],
+    ['ashby', (jobs) => ({ jobs }), { id: 'a', title: 'Engineer' }],
+    ['lever', (rows) => rows, { id: 'a', text: 'Engineer' }],
+  ])('%s: a number the provider does not give is no listing', async (ats, wrap, row) => {
+    expect(await read(ats, wrap([row]))).toMatchObject({ status: 'unavailable', candidates: [] });
+  });
+  it('one number for two different listings names neither, and the same row twice is one', async () => {
+    const job = (title: string) => ({ id: 1, title });
+    const twice = await read('greenhouse', { jobs: [job('A'), job('A'), { id: 2, title: 'C' }] });
+    expect([twice.status, twice.candidates.length]).toEqual(['ok', 2]);
+    const r = await read('greenhouse', { jobs: [job('A'), job('B'), { id: 2, title: 'C' }] });
+    expect([r.status, r.candidates.map((c) => c.atsJobId)]).toEqual(['partial', ['2']]);
+  });
+  it.each<[AtsId, (row: object) => unknown, object]>([
+    ['greenhouse', (r) => ({ jobs: [{ id: 1, title: 'E', ...r }] }), { content: '' }],
+    ['ashby', (r) => ({ jobs: [{ id: ID, title: 'E', ...r }] }), { descriptionPlain: '' }],
+    ['lever', (r) => [{ id: ID, text: 'E', ...r }], { descriptionPlain: '' }],
+  ])('%s: no description is not an empty one', async (ats, body, empty) => {
+    expect((await read(ats, body({}))).candidates[0]!.description).toBeNull();
+    expect((await read(ats, body(empty))).candidates[0]!.description).toBe('');
+  });
   it('one board down does not stop another', async () => {
-    const r = await read('lever', { one: down(), two: [{ id: 'a', text: 'Engineer' }] }, [
+    const r = await read('lever', { one: down(), two: [{ id: ID, text: 'Engineer' }] }, [
       'one',
       'two',
     ]);

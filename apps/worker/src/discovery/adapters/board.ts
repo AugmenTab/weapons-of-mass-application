@@ -1,4 +1,4 @@
-import type { AtsId, Candidate } from '@wma/shared';
+import { isAtsJobId, type AtsId, type Candidate } from '@wma/shared';
 import type { BoardRef, SourceContext, SourceId, SourceResult } from '../types';
 
 /** What one board answered. `invalid` counts listings that could not be read. */
@@ -10,22 +10,32 @@ export interface BoardRead {
 /**
  * Reads every listing of a board by itself, so a malformed one costs only that one. `rows` is
  * whatever stood where the list belongs: anything but a list is a failed board, never an empty one.
- * `read` returns null for a listing the board does not publish.
+ * `read` returns null for a listing the board does not publish. A `description` of null means the
+ * board gave none, which is not the same as an empty one.
  */
 export function readRows<T>(rows: unknown, read: (row: T) => Candidate | null): BoardRead {
   if (!Array.isArray(rows)) throw new Error('unexpected board response');
-  const candidates: Candidate[] = [];
+  const listings = new Map<string, Candidate | null>();
   let invalid = 0;
   for (const row of rows as T[]) {
     try {
       const c = read(row);
-      if (c) candidates.push(c);
+      if (!c) continue;
+      const id = c.atsJobId;
+      if (!c.ats || !id || !isAtsJobId(c.ats, id)) throw new Error('not a posting number');
+      const same = listings.get(id);
+      if (same === undefined) listings.set(id, c);
+      else if (same === null || JSON.stringify(same) !== JSON.stringify(c)) {
+        // One number for two different listings says nothing about either.
+        listings.set(id, null);
+        throw new Error('two listings with one number');
+      }
     } catch {
       invalid++;
     }
   }
   if (rows.length > 0 && invalid === rows.length) throw new Error('no readable listing');
-  return { candidates, invalid };
+  return { candidates: [...listings.values()].filter((c) => c !== null), invalid };
 }
 
 /**

@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
-import { constants, lstatSync, readdirSync } from 'node:fs';
+import { constants, lstatSync, readdirSync, type Dirent } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import PostalMime from 'postal-mime';
-import { discovery } from '@wma/db';
 import { boardPublicUrl } from '@wma/discovery';
-import { parseAtsJobUrl, type AtsJobRef } from '@wma/shared';
+import { atsJobKey, readAtsLink, siteJob, type AtsJobRef } from '@wma/shared';
 import { decodeEntities, htmlToText } from './text';
 
 /**
@@ -46,26 +45,12 @@ export function readJobLink(raw: string): Read {
     return null;
   }
   if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.port) return null;
-  const ref = parseAtsJobUrl(raw);
-  if (ref) return { key: discovery.jobKey(ref), url: postingUrl(ref), ref };
-  const site = /^(?:[a-z0-9-]+\.)*(linkedin|indeed)\.com$/.exec(u.hostname.toLowerCase())?.[1];
-  if (site === 'linkedin') {
-    const id =
-      /^\/(?:comm\/)?jobs\/view\/(?:[^/]*-)?(\d{1,20})\/?$/.exec(u.pathname)?.[1] ??
-      (/^\/(?:comm\/)?jobs\/(?:search|collections)/.test(u.pathname)
-        ? u.searchParams.get('currentJobId')
-        : null);
-    if (id && /^\d{1,20}$/.test(id))
-      return { key: `linkedin:${id}`, url: `https://www.linkedin.com/jobs/view/${id}`, ref: null };
-    return /^\/(?:comm\/)?jobs\/view\//.test(u.pathname) ? 'unresolved' : null;
-  }
-  if (site === 'indeed') {
-    const id = (u.searchParams.get('jk') ?? u.searchParams.get('vjk'))?.toLowerCase();
-    if (id && /^[a-f0-9]{16}$/.test(id))
-      return { key: `indeed:${id}`, url: `https://www.indeed.com/viewjob?jk=${id}`, ref: null };
-    return /^\/(?:viewjob|rc\/clk|pagead\/clk)/.test(u.pathname) ? 'unresolved' : null;
-  }
-  return null;
+  const ref = readAtsLink(raw);
+  if (ref === 'unresolved') return ref;
+  if (ref) return { key: atsJobKey(ref), url: postingUrl(ref), ref };
+  if (u.hostname.toLowerCase() === 'news.ycombinator.com') return null;
+  const job = siteJob(raw);
+  return job && job !== 'unresolved' ? { ...job, ref: null } : job;
 }
 
 /** One message. Transfer encodings are decoded only where the message declares them. */
@@ -94,18 +79,24 @@ export interface AlertMessage extends Alert {
 }
 export interface AlertFolder {
   /** `missing` is a delivery that is not set up or stopped. It is never an empty result. */
-  status: 'ok' | 'partial' | 'missing';
+  status: 'ok' | 'partial' | 'failed' | 'missing';
   messages: AlertMessage[];
   unreadable: number;
+  /** Folders of it that are there and could not be listed. */
+  closed: number;
   /** When the newest message arrived, to tell a quiet day from a stalled sync. */
   newest: string | null;
 }
 
 /**
  * Reads one configured folder: plain files, or a synchronized Maildir's `new` and `cur`. Follows no
- * link and goes no deeper.
+ * link, goes no deeper, and opens nothing but regular files. `check` is asked before each one and may
+ * end the reading by throwing.
  */
-export async function readAlertFolder(folder: string): Promise<AlertFolder> {
+export async function readAlertFolder(
+  folder: string,
+  check: () => void = () => undefined,
+): Promise<AlertFolder> {
   const realDir = (p: string) => {
     try {
       return lstatSync(p).isDirectory();
@@ -113,18 +104,30 @@ export async function readAlertFolder(folder: string): Promise<AlertFolder> {
       return false;
     }
   };
-  if (!realDir(folder)) return { status: 'missing', messages: [], unreadable: 0, newest: null };
+  if (!realDir(folder))
+    return { status: 'missing', messages: [], unreadable: 0, closed: 0, newest: null };
   const dirs = [folder, join(folder, 'new'), join(folder, 'cur')].filter(realDir);
   const seen = new Map<string, AlertMessage>();
   let unreadable = 0;
   let newest = 0;
+  let closed = 0;
   for (const dir of dirs) {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      closed++;
+      continue;
+    }
+    for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.isDirectory()) continue;
+      check();
       let file;
       try {
-        // Refuses a link even when it replaced the file after the listing.
-        file = await open(join(dir, entry.name), constants.O_RDONLY | constants.O_NOFOLLOW);
+        const path = join(dir, entry.name);
+        if (!lstatSync(path).isFile()) throw new Error('refused');
+        // Refuses a link, and waits for no pipe, even when it replaced the file after that look.
+        file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         const info = await file.stat();
         if (!info.isFile() || info.size > MAX_MESSAGE_BYTES) throw new Error('refused');
         const raw = await file.readFile();
@@ -140,9 +143,10 @@ export async function readAlertFolder(folder: string): Promise<AlertFolder> {
     }
   }
   return {
-    status: unreadable ? 'partial' : 'ok',
+    status: closed === dirs.length ? 'failed' : unreadable || closed ? 'partial' : 'ok',
     messages: [...seen.values()],
     unreadable,
+    closed,
     newest: newest ? new Date(newest).toISOString() : null,
   };
 }

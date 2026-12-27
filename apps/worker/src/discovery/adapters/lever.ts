@@ -34,17 +34,17 @@ export const leverAdapter: SourceAdapter = {
         // A section that cannot be read could hide a requirement, so the listing is not kept whole.
         if (p.lists != null && !Array.isArray(p.lists)) throw new Error('unreadable listing');
         const either = (plain?: string, html?: string) => plain || (html ? htmlToText(html) : '');
-        const description =
-          [
-            either(p.descriptionPlain, p.description),
-            ...(p.lists ?? []).map((l) =>
-              [l.text?.trim(), l.content ? htmlToText(l.content) : ''].filter(Boolean).join('\n'),
-            ),
-            either(p.additionalPlain, p.additional),
-            either(p.salaryDescriptionPlain, p.salaryDescription),
-          ]
-            .filter(Boolean)
-            .join('\n\n') || null;
+        const given = [p.descriptionPlain, p.description].some((t) => typeof t === 'string');
+        const description = [
+          either(p.descriptionPlain, p.description),
+          ...(p.lists ?? []).map((l) =>
+            [l.text?.trim(), l.content ? htmlToText(l.content) : ''].filter(Boolean).join('\n'),
+          ),
+          either(p.additionalPlain, p.additional),
+          either(p.salaryDescriptionPlain, p.salaryDescription),
+        ]
+          .filter(Boolean)
+          .join('\n\n');
         return Candidate.parse({
           source: 'lever',
           title: p.text,
@@ -53,7 +53,7 @@ export const leverAdapter: SourceAdapter = {
           url: p.hostedUrl ?? `${boardPublicUrl('lever', board.boardSlug, board.region)}/${p.id}`,
           ats: 'lever',
           atsJobId: p.id.toLowerCase(),
-          description,
+          description: given ? description : null,
           location: p.categories?.location ?? null,
           postedAt: toIso(p.createdAt),
           raw: { pay: p.salaryRange ?? null, workplaceType: p.workplaceType ?? null },

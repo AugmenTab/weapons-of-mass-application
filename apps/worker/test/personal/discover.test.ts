@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -214,7 +214,15 @@ describe('sources that misbehave', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
   it('keeps the rest when one board answers nonsense or text that cannot be stored', async () => {
-    const bad = { jobs: [{ id: 'z', title: 'Bad Engineer', descriptionPlain: 'nul \0 byte' }] };
+    const bad = {
+      jobs: [
+        {
+          id: '00000000-0000-4000-8000-0000000000b1',
+          title: 'Bad Engineer',
+          descriptionPlain: 'nul \0 byte',
+        },
+      ],
+    };
     const r = await run(0, {
       w: world(0, {
         'api.ashbyhq.com/posting-api/job-board/willow': bad,
@@ -255,5 +263,142 @@ describe('sources that misbehave', () => {
     writeFileSync(join(box, 'new', 'note'), 'no mail at all');
     expect(await say(box)).toMatch(/^(partial|ok), /);
     unlinkSync(join(box, 'new', 'link'));
+  });
+});
+
+const HN = 'hacker-news.firebaseio.com/v0';
+const JUNIPER = 'boards-api.greenhouse.io/v1/boards/juniper/jobs';
+const WILLOW = '00000000-0000-4000-8000-0000000000a1';
+
+describe('one source that answers nonsense costs only itself', () => {
+  it.each<[string, Record<string, unknown>]>([
+    ['the thread user is null', { [`${HN}/user/whoishiring.json`]: null }],
+    ['its list is no list', { [`${HN}/user/whoishiring.json`]: { submitted: 'x' } }],
+    ['a thread is a word', { [`${HN}/item/10.json`]: 'x' }],
+    ['a title is a number', { [`${HN}/item/10.json`]: { id: 10, title: 5 } }],
+  ])('%s', async (_n, over) => {
+    const r = await run(0, { w: world(0, over) });
+    expect(summary(r)).toMatchObject({
+      'hn-thread': 'failed',
+      'greenhouse:juniper': 'ok, 3 new, 1 passed_over',
+      'hn-jobs': 'ok, 1 new, 1 passed_over',
+    });
+    expect(r.status).toBe('partial');
+  });
+  it('an error that nobody foresaw', async () => {
+    const http = publicHttp({ fetch: world(0).fetch, sleep: async () => {} });
+    const json = (async (url: string) => {
+      if (url.includes('whoishiring')) throw new TypeError('unforeseen');
+      return http.json(url);
+    }) as typeof http.json;
+    expect(summary(await run(0, { http: { ...http, json } }))).toMatchObject({
+      'hn-thread': 'failed',
+      'greenhouse:juniper': 'ok, 3 new, 1 passed_over',
+    });
+  });
+  it.skipIf(process.getuid?.() === 0)('the alert folder cannot be opened', async () => {
+    chmodSync(box, 0);
+    try {
+      const r = await run(0);
+      expect(summary(r)).toMatchObject({
+        alerts: 'failed',
+        'greenhouse:juniper': 'ok, 3 new, 1 passed_over',
+      });
+    } finally {
+      chmodSync(box, 0o700);
+    }
+  });
+});
+
+describe('boards that nobody configured', () => {
+  const link = `https://jobs.ashbyhq.com/willow/${WILLOW}`;
+  const none = () => ({ ...settings(null), boards: [] });
+  it('are found through a link, whatever the words around it say', async () => {
+    const w = world(0, {
+      [`${HN}/item/11.json`]: {
+        id: 11,
+        text: 'Juniper | Remote | USA<p><a href="https://boards.greenhouse.io/juniper/jobs/1">Backend</a>',
+      },
+      [`${HN}/item/20.json`]: { id: 20, type: 'job', title: 'Willow is hiring', url: link },
+    });
+    const r = await run(0, { w, settings: none() });
+    expect(summary(r)).toMatchObject({
+      'greenhouse:juniper': 'ok, 3 new, 1 passed_over',
+      'ashby:willow': 'ok, 1 new',
+      'hn-thread': 'ok, 1 unchanged',
+    });
+    expect([...(await list()).keys()]).toContain('Compiler Engineer (willow)');
+  });
+  it('are not guessed from a link that names two postings', async () => {
+    const two = 'https://boards.greenhouse.io/juniper/jobs/1/jobs/2';
+    const w = world(0, {
+      [`${HN}/item/11.json`]: { id: 11, text: `Juniper | Engineer<p><a href="${two}">x</a>` },
+      [`${HN}/item/20.json`]: { id: 20, type: 'job', title: 'Birch engineer', url: two },
+    });
+    const r = await run(0, { w, settings: none() });
+    expect(summary(r)).toEqual({
+      'hn-thread': 'ok, 1 links_without_a_job',
+      'hn-jobs': 'ok, 1 new, 1 passed_over, 1 links_without_a_job',
+    });
+    expect(w.asked.filter((u) => u.includes('greenhouse'))).toEqual([]);
+  });
+  it('get their turn when there are more than one run reads', async () => {
+    const slugs = ['a1', 'b2', 'c3', 'd4', 'e5'];
+    const board = (s: string) => `boards-api.greenhouse.io/v1/boards/${s}/jobs`;
+    const links = slugs.map((s) => `<a href="https://boards.greenhouse.io/${s}/jobs/1">x</a>`);
+    const over = {
+      [`${HN}/item/11.json`]: { id: 11, text: `Many | Engineer<p>${links.join(' ')}` },
+      ...Object.fromEntries(
+        // One of them never answers. It still waits no longer than the others.
+        slugs.slice(1).map((s) => [board(s), { jobs: [{ id: 1, title: 'Engineer', content: s }] }]),
+      ),
+    };
+    const own = { ...none(), boards: settings(null).boards.slice(0, 1) };
+    const turns: string[][] = [];
+    for (let i = 0; i < 5; i++) {
+      const w = world(0, over);
+      const now = () => new Date(Date.parse(DAYS[0]) + i * 3600_000);
+      const r = await run(0, { w, settings: own, slot: null, maxBoards: 3, now });
+      expect(summary(r).boards).toBe('partial');
+      const read = w.asked.filter((u) => u.startsWith('boards-api')).map((u) => u.split('/')[3]!);
+      // The configured one is read every time.
+      expect(read).toContain('juniper');
+      turns.push([...new Set(read)].filter((s) => s !== 'juniper').sort());
+    }
+    expect(turns).toEqual([
+      ['a1', 'b2'],
+      ['c3', 'd4'],
+      ['a1', 'e5'],
+      ['b2', 'c3'],
+      ['a1', 'd4'],
+    ]);
+  });
+});
+
+describe('a board that is read only in part', () => {
+  it('gives a new posting without its description no text, until it has one', async () => {
+    const at = (content?: string) =>
+      world(0, { [JUNIPER]: { jobs: [{ id: 7, title: 'New Engineer', content }] } });
+    const first = summary(await run(0, { w: at(), slot: null }))['greenhouse:juniper'];
+    expect(first).toBe('partial, 1 unresolved');
+    expect(await looks('New Engineer (juniper)')).toEqual(['error']);
+    await run(0, { w: at('We make paper.'), slot: null });
+    expect(await looks('New Engineer (juniper)')).toEqual(['error', 'text']);
+  });
+  const job = (id: unknown, title: string, content?: string) => ({ id, title, content });
+  it.each<[string, unknown[]]>([
+    ['a malformed row beside a title alone', [{ id: 9 }, job(1, 'Engineer')]],
+    ['a title alone', [job(1, 'Engineer')]],
+    ['a malformed row beside another text', [{ id: 9 }, job(1, 'Engineer', 'Other.')]],
+    ['a number that is none', [job('abc', 'Platform Engineer', 'We make paper.')]],
+  ])('%s replaces no text and proves nothing gone', async (_n, jobs) => {
+    await run(0);
+    const before = await looks('Platform Engineer (juniper)');
+    const r = await run(1, { w: world(1, { [JUNIPER]: { jobs } }) });
+    const said = summary(r)['greenhouse:juniper']!;
+    expect(said).toMatch(/^(partial|failed)/);
+    expect(said).not.toMatch(/missing|changed/);
+    for (const label of ['Platform', 'Tools', 'Data'])
+      expect(await looks(`${label} Engineer (juniper)`)).toEqual(before);
   });
 });
