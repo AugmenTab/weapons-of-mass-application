@@ -56,8 +56,8 @@ export const PERSONAL_SUITES: PersonalSuite[] = [
   profileSuite,
   evaluationSuite,
   verificationSuite,
-  discoverySuite,
   applicationSuite,
+  discoverySuite,
 ];
 
 async function apiSignIn(url: string, secretFile: string): Promise<string | null> {
@@ -122,7 +122,7 @@ async function main(): Promise<number> {
 
     // Browser coverage: every spec in apps/web/e2e-personal, each with an egress monitor.
     check(
-      '00-A/B/D 01-A/B/D 02-A/C/E/H 03-A 06-A 07-A',
+      '00-A/B/D 01-A/B/D 02-A/C/E/H 03-A 06-A 07-A 08-A',
       'browser: shell, ledger entry and import, reports and exports, profile, leads, verification, discovery, applications, no egress',
       playwright(homeA, a.url, a.secretFile, evidence),
     );

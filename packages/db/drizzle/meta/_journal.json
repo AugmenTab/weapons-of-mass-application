@@ -239,6 +239,41 @@
       "when": 1798390243294,
       "tag": "0033_applications",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798397787178,
+      "tag": "0034_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798397787620,
+      "tag": "0035_evidence_not_listing",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798399322259,
+      "tag": "0036_pass_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798401282231,
+      "tag": "0037_pass_ownership",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1798402380231,
+      "tag": "0038_spent_passes",
+      "breakpoints": true
     }
   ]
 }

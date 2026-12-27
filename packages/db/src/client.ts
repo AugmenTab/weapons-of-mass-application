@@ -85,7 +85,10 @@ export interface Db {
 
 async function setTenant(tx: Tx, tenantId: string): Promise<void> {
   // `SET LOCAL` cannot take bind parameters; the id is validated as a uuid above.
-  await tx.execute(sql.raw(`set local app.tenant_id = '${tenantId}'`));
+  // The second one says that this code tells a supporting page from a listing (0035).
+  await tx.execute(
+    sql.raw(`set local app.tenant_id = '${tenantId}'; set local app.knows_purpose = 'on'`),
+  );
 }
 
 function makeHandle(db: Database, tenantId: string): TenantHandle {

@@ -2413,12 +2413,92 @@ export const applicationPackets = pgTable(
   ],
 );
 
+/** The owner's standing permission. None exists until the owner gives it. */
+export const applicationGrants = pgTable(
+  'application_grants',
+  {
+    ...ownedBy(),
+    /** Employers, forms, items, resume, profile versions and rules it covers. */
+    body: jsonb('body').notNull(),
+    perDay: integer('per_day').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [userRef(t), unique('application_grants_tenant_id_key').on(t.tenantId, t.id)],
+);
+
+/** One pass without the owner, after one discovery run, and what it came to. */
+export const applicationRuns = pgTable(
+  'application_runs',
+  {
+    ...ownedBy(),
+    discoveryRunId: uuid('discovery_run_id').notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    counts: jsonb('counts').notNull().default({}),
+    /** Forms opened so far, whoever opened them. A takeover goes on counting. */
+    formsOpened: integer('forms_opened').notNull().default(0),
+    /** Whoever has it does the pass. A takeover gives it another one. */
+    leaseToken: uuid('lease_token'),
+    leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  },
+  (t) => [
+    userRef(t),
+    unique('application_runs_tenant_id_key').on(t.tenantId, t.id),
+    unique('application_runs_once').on(t.tenantId, t.userId, t.discoveryRunId),
+    foreignKey({
+      columns: [t.tenantId, t.discoveryRunId],
+      foreignColumns: [discoveryRuns.tenantId, discoveryRuns.id],
+    }),
+  ],
+);
+
+/** What became of one opening in one pass. Only added to, never changed. */
+export const applicationVisits = pgTable(
+  'application_visits',
+  {
+    ...ownedBy(),
+    runId: uuid('run_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    openingId: uuid('opening_id'),
+    packetId: uuid('packet_id'),
+    result: text('result').notNull(),
+    why: text('why'),
+    /** The questions it is about, never what would be answered. */
+    asks: jsonb('asks').notNull().default([]),
+    at: timestamp('at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    userRef(t),
+    index('application_visits_by_time').on(t.tenantId, t.userId, t.at),
+    foreignKey({
+      columns: [t.tenantId, t.runId],
+      foreignColumns: [applicationRuns.tenantId, applicationRuns.id],
+    }),
+    foreignKey({ columns: [t.tenantId, t.leadId], foreignColumns: [leads.tenantId, leads.id] }),
+    foreignKey({
+      columns: [t.tenantId, t.openingId],
+      foreignColumns: [openings.tenantId, openings.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.packetId],
+      foreignColumns: [applicationPackets.tenantId, applicationPackets.id],
+    }),
+  ],
+);
+
 /** The owner's word that one packet may be sent once. It ends by itself, and can be taken back. */
 export const applicationAuthorizations = pgTable(
   'application_authorizations',
   {
     ...ownedBy(),
     packetId: uuid('packet_id').notNull(),
+    /** The standing permission it was given under. Null: the owner approved this very packet. */
+    grantId: uuid('grant_id'),
+    /** With a grant: the pass that asked, and its token then. It ends when another worker takes over. */
+    runId: uuid('run_id'),
+    runToken: uuid('run_token'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     createdAt: createdAt(),
@@ -2426,6 +2506,14 @@ export const applicationAuthorizations = pgTable(
   (t) => [
     userRef(t),
     unique('application_authorizations_tenant_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      columns: [t.tenantId, t.grantId],
+      foreignColumns: [applicationGrants.tenantId, applicationGrants.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.runId],
+      foreignColumns: [applicationRuns.tenantId, applicationRuns.id],
+    }),
     foreignKey({
       columns: [t.tenantId, t.packetId],
       foreignColumns: [applicationPackets.tenantId, applicationPackets.id],

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom';
 import { request } from '../../api';
 import { explain, Problem } from '../leads/shared';
+import { StandingPermission, type Grant, type Pass, type Waiting } from './StandingPermission';
 
 interface Entry {
   field_id: string;
@@ -29,6 +30,11 @@ export interface Packet {
   authorization: { id: string; expires_at: string } | null;
 }
 export interface Attempt {
+  /** The standing permission it is under. Null: the owner approved this one. */
+  grant_id: string | null;
+  authorization_id: string;
+  /** The owner took the approval back while this was under way. */
+  taken_back: boolean;
   id: string;
   lead_id: string;
   employer: string;
@@ -38,6 +44,13 @@ export interface Attempt {
   activity_id: string | null;
   receipt_missing: boolean;
   events: { state: string; detail: string | null; at: string }[];
+}
+interface Data {
+  packets: Packet[];
+  attempts: Attempt[];
+  grant: Grant | null;
+  last_pass: Pass | null;
+  waiting: Waiting[];
 }
 const A = '/api/sending';
 const post = (path: string, json: object) => request<unknown>('POST', `${A}${path}`, { json });
@@ -68,17 +81,22 @@ const STATE: Record<string, string> = {
   unknown: 'Unclear whether it arrived. It is not sent again',
   not_sent: 'Not sent',
 };
+/** Reasons that are kept as a code. The others are words already. */
+const DETAIL: Record<string, string> = {
+  not_authorized: 'the approval ended before it left',
+  pass_lost: 'another run had taken over',
+};
 const when = (iso: string) => new Date(iso).toLocaleString();
 
 export function ApplicationsPage() {
-  const [data, setData] = useState<{ packets: Packet[]; attempts: Attempt[] } | null>(null);
+  const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
   const newest = useRef(0);
   const load = useCallback(async () => {
     // Only the newest look counts. An older one may be from before the last change.
     const mine = ++newest.current;
     try {
-      const seen = await request<{ packets: Packet[]; attempts: Attempt[] }>('GET', A);
+      const seen = await request<Data>('GET', A);
       if (mine === newest.current) setData(seen);
     } catch (e) {
       if (mine === newest.current) setError(explain(e));
@@ -116,17 +134,25 @@ export function ApplicationsPage() {
           p.outdated ? <OldPacket key={p.id} p={p} /> : <PacketCard key={p.id} p={p} act={act} />,
         )}
       </section>
+      {data && (
+        <StandingPermission
+          grant={data.grant}
+          pass={data.last_pass}
+          waiting={data.waiting ?? []}
+          act={act}
+        />
+      )}
       <section className="stack" aria-label="Attempts">
         <h2>Attempts</h2>
         {data?.attempts.length === 0 && <p className="muted">None yet.</p>}
         {data?.attempts.map((a) => (
-          <AttemptCard key={a.id} a={a} act={act} />
+          <AttemptCard key={a.id} a={a} grant={data.grant} act={act} />
         ))}
       </section>
     </div>
   );
 }
-type Act = (path: string, body?: object) => Promise<void>;
+export type Act = (path: string, body?: object) => Promise<void>;
 
 function OldPacket({ p }: { p: Packet }) {
   return (
@@ -229,7 +255,7 @@ function PacketCard({ p, act }: { p: Packet; act: Act }) {
   );
 }
 
-function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
+function AttemptCard({ a, grant, act }: { a: Attempt; grant: Grant | null; act: Act }) {
   return (
     <article className="card stack" aria-label={`${a.title}, ${a.employer}`}>
       <h3>
@@ -237,6 +263,7 @@ function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
       </h3>
       <p>
         <strong>{STATE[a.state] ?? a.state}.</strong>
+        {a.grant_id && ' Under your standing permission.'}
         {a.receipt && (
           <>
             {' '}
@@ -245,13 +272,14 @@ function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
         )}{' '}
         {a.activity_id && <Link to={`/ledger/activities/${a.activity_id}`}>Entry in history</Link>}
       </p>
+      {['reserved', 'sending'].includes(a.state) && <UnderWay a={a} grant={grant} act={act} />}
       <details>
         <summary>What happened</summary>
         <ul>
           {a.events.map((e, i) => (
             <li key={i}>
               {when(e.at)}: {STATE[e.state] ?? e.state}
-              {e.detail && ` (${e.detail})`}
+              {e.detail && ` (${DETAIL[e.detail] ?? e.detail.replaceAll('_', ' ')})`}
             </li>
           ))}
         </ul>
@@ -266,6 +294,30 @@ function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
       )}
       {a.state === 'unknown' && <Settle a={a} act={act} />}
     </article>
+  );
+}
+
+/** What can still be done while it is filled in. Once the form has left, nothing calls it back. */
+function UnderWay({ a, grant, act }: { a: Attempt; grant: Grant | null; act: Act }) {
+  if (a.grant_id)
+    // The one above may be another one by now, given while this was under way.
+    return a.grant_id === grant?.id && grant.covers ? (
+      <p>To stop it before it leaves, turn off the permission above.</p>
+    ) : (
+      <p>
+        The permission it was under does not hold any more. Unless the form had already left, it is
+        not sent.
+      </p>
+    );
+  if (a.taken_back)
+    return <p>You took your approval back. Unless the form had already left, it is not sent.</p>;
+  return (
+    <p>
+      You can still stop it until the form leaves.{' '}
+      <button type="button" onClick={() => act(`/authorizations/${a.authorization_id}/revoke`)}>
+        Take back
+      </button>
+    </p>
   );
 }
 

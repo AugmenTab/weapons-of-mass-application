@@ -6,6 +6,7 @@ import { resolveRuntime, RuntimeConfigError, setStopProbe } from '@wma/shared';
  *
  *   prepare <lead>    open the form of a verified lead, and put together what would be sent
  *   send              send what you approved in the app, each once
+ *   auto              after a discovery run, send what your standing permission covers
  *   status            every attempt and what became of it
  *
  * Its own entrypoint with its own mode. It never loads the old worker, a mail or model client, or

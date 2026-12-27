@@ -55,7 +55,33 @@ export function applicationRoutes(filesDir: string | null | undefined): Hono<Per
     return c.json({
       packets: await applications.listPackets(handle, userId, deps(c)),
       attempts: await applications.listAttempts(handle, userId),
+      grant: await applications.currentGrant(handle, userId, deps(c)),
+      last_pass: await applications.latestPass(handle, userId),
+      waiting: await applications.waitingOpenings(handle, userId, deps(c)),
     });
+  });
+  r.get('/grant/options', async (c) => {
+    const { handle, userId } = c.get('session');
+    const can = await applications.grantOptions(handle, userId, deps(c));
+    return c.json({ version: can.version, resume: can.resume, items: can.items });
+  });
+  r.post('/grant', async (c) => {
+    const { handle, userId } = c.get('session');
+    try {
+      return c.json(await applications.grant(handle, userId, await jsonBody(c), deps(c)), 201);
+    } catch (e) {
+      if (!(e instanceof applications.GrantError)) throw e;
+      const message =
+        e.code === 'no_resume'
+          ? 'File your resume as evidence first, as a PDF with the label Resume.'
+          : 'Your profile, your resume or the rules changed while this page was open. Nothing was allowed. Look at the choices again.';
+      return c.json({ code: e.code, message }, 409);
+    }
+  });
+  r.post('/grant/revoke', async (c) => {
+    const { handle, userId } = c.get('session');
+    await applications.revokeGrant(handle, userId, deps(c));
+    return c.json({ ok: true });
   });
   r.post('/packets/:id/authorize', async (c) => {
     const { handle, userId } = c.get('session');

@@ -1,14 +1,15 @@
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
-import { createDb } from '@wma/db';
+import { applications, createDb } from '@wma/db';
 import { appUrl, personalPaths, readPersonalConfig } from '@wma/db/ops';
-import { prepare, sendApproved } from '../../src/personal/apply-cli';
+import { prepare, sayPrepared, sendApproved, sendCovered } from '../../src/personal/apply-cli';
 import { MOVE, openEndpoint, parts } from './endpoint';
 
 /**
- * The two commands of `personal:apply` against a throwaway instance and an endpoint on this machine:
- * WMA_MODE=apply WMA_HOME=<instance> tsx test/personal/apply-cycle.ts <folder> <prepare <lead> [chosen]|send [unfiled]>
+ * The commands of `personal:apply` against a throwaway instance and an endpoint on this machine:
+ * WMA_MODE=apply WMA_HOME=<instance> tsx test/personal/apply-cycle.ts <folder> <prepare <lead> [chosen]|send [unfiled|held]|auto [held]>
  * `chosen`: the page has set two answers already.
+ * `held`: with the form filled in, waits for a file `go` in the folder before the form may leave.
  * `unfiled`: from the moment the application arrived, there is no place for its receipt.
  */
 const [folder, command, lead, how] = process.argv.slice(2);
@@ -23,7 +24,12 @@ if (!/^woma-(pt|demo)-/.test(cfg.WMA_COMPOSE_PROJECT)) throw new Error('not a th
 const end = await openEndpoint(mkdtempSync(join(folder!, 'endpoint-')));
 end.page = () => ({
   fields: `${MOVE}<input type="hidden" name="origin" value="job-board">${how === 'chosen' ? CHOSEN : ''}`,
-  script: '',
+  // Leaves a moment later, so that it is on record by then that it is being sent.
+  script:
+    lead === 'held'
+      ? `document.forms[0].addEventListener('submit', (e) => {
+          e.preventDefault(); setTimeout(() => e.target.submit(), 1500); });`
+      : '',
   after: '',
 });
 const db = createDb(appUrl(cfg));
@@ -36,10 +42,31 @@ const d = {
     return gone ? join(import.meta.filename, 'not-a-folder') : paths.filesDir;
   },
   now: () => new Date(),
-  stopped: () => false,
+  stopped: () => {
+    // Holds this whole process, browser requests included, until the test says so.
+    const end = Date.now() + 60_000;
+    while (sending && !existsSync(join(folder!, 'go'))) {
+      if (Date.now() > end) throw new Error('nobody said go');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+    return false;
+  },
   endpoint: end.way,
 };
-const said = command === 'prepare' ? await prepare(d, lead!) : await sendApproved(d);
+let sending = false;
+const watch = setInterval(() => {
+  if (lead !== 'held') return;
+  void applications.listAttempts(d.handle, d.userId).then((all) => {
+    sending ||= all.some((a) => a.state === 'sending');
+  });
+}, 50);
+const said =
+  command === 'prepare'
+    ? sayPrepared(await prepare(d, lead!))
+    : command === 'auto'
+      ? await sendCovered(d)
+      : await sendApproved(d);
+clearInterval(watch);
 const got = await Promise.all(
   end.posts().map(async (g) => ({
     to: g.host + g.path,

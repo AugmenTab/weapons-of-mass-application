@@ -1,6 +1,6 @@
 # Applying: `pnpm personal:apply`
 
-Sends an application you approved, once, and keeps its receipt. It is a separate command that you start. The app itself opens no form and sends nothing.
+Sends an application you approved, once, and keeps its receipt. It is a separate command. The app itself opens no form and sends nothing. If you allow it, the same command also applies by itself after a discovery run: see *Without asking each time*.
 
 **No real application was ever sent with it.** Everything here was tested in a real browser against an endpoint on the same machine that stands in for the job board.
 
@@ -32,6 +32,22 @@ These stop it, and the page says which question it is:
 
 Optional questions without an answer stay empty. What the page sends by itself, without showing it, is listed with its value. The version also holds the name and the value every control sends, since a choice can send something else than it says. If any of it is another one the next time, the version you approved no longer fits and nothing is sent.
 
+## Without asking each time
+
+Off until you turn it on under **Applications**, and off again by itself. You say:
+
+- which employers, by their web domain, or every one that is verified
+- which of your facts and answers may be given away. Nothing is ticked for you
+- how many a day, at most five, and for how many days, at most thirty
+
+It covers only that, only Lever forms, and only with the resume, the profile and the rules of that moment. When you approve any change to your profile, or file another resume (also the same file under another name), it covers nothing until you give it again. If something changes while you look at the choices, nothing is allowed and you decide again. **Turn off** also stops one that is already filled in, up to the moment it leaves. The same is true when you take back your approval for a single one, or when its time runs out. While a single one is being filled in, **Take back** is with it under *Attempts*.
+
+The daily timer of [discovery.md](discovery.md) then runs `pnpm personal:apply auto` after reading the sources. For every opening that is verified today and was not tried before, it opens the form, puts the version together and asks the permission. What is not covered, or has a question for you, waits under **Applications** like any other. One that fails costs only itself. There is one pass for each discovery run, and the page shows what the last one came to. *Waiting for you* names every job a pass could not send, with the reason and the question it is about, until it is sent or was not verified for two weeks.
+
+A pass opens at most 25 forms, also when it breaks off and another run goes on with it. Jobs that had no turn yet come first, then those whose turn was longest ago, so jobs that wait for you do not hold up the others.
+
+Every limit and check of an application you approve yourself applies here as well. The daily limit counts both kinds.
+
 ## Before, during and after
 
 Everything is checked twice: when the posting is reserved, and again right before the first character is typed. Your approval, its end, the stop flag, the version, the decision on the lead, the address, your profile, and whether you applied already, in your history or in the earlier app.
@@ -53,8 +69,9 @@ An application enters the history as *autonomous*, with your approval, the attem
 
 - `touch ~/.local/share/woma/STOP` or `WMA_STOP=1` stops it before the next step and blocks every request that has not left.
 - After a crash, `send` first settles what was left open: free again when nothing was typed, *Unclear* otherwise. That takes up to ten minutes after the crash.
-- When the confirmation came but its file could not be saved, the entry stands. The next `send` files the receipt, or the button at the attempt does. Neither sends anything again.
-- A restored backup holds no approval, because it cannot know what was sent since. **Before you approve something in a restored copy, check that it was not sent after the backup.**
+- When the confirmation came but its file could not be saved, the entry stands. The next `send` or `auto` files the receipt, or the button at the attempt does. Neither sends anything again.
+- `pnpm personal:discover timer --remove` ends the schedule. Turning the permission off is enough to keep it from applying.
+- A restored backup holds no approval and no standing permission, because it cannot know what was sent since. **Before you approve something in a restored copy, check that it was not sent after the backup.**
 
 ## An instance that ran an earlier version of pull request 12
 

@@ -1,6 +1,6 @@
 # Personal instance (Record mode)
 
-A private, local workspace for recording your own employment and commercial history. It runs on your machine, binds only to 127.0.0.1, and needs no Google account, model, mailbox, browser worker or profile. The app itself never applies, sends mail or contacts anyone, fetches nothing and runs no background work. Two separate commands do more, and only when you start them: one reads public job sources ([discovery.md](discovery.md)), the other sends an application you approved ([applying.md](applying.md)). See [record-mode.md](record-mode.md) for the guarantees, [capability-inventory.md](capability-inventory.md) for what is turned off, and [ledger.md](ledger.md) for recording, evidence and importing history, and [reports.md](reports.md) for reports, weekly logs and exports. [screening.md](screening.md) describes the offline vacancy screen, [evaluation.md](evaluation.md) how leads you supply are judged with it, and [verification.md](verification.md) how you verify who is behind them. [profile.md](profile.md) covers your private profile, and [inference.md](inference.md) why no model runs.
+A private, local workspace for recording your own employment and commercial history. It runs on your machine, binds only to 127.0.0.1, and needs no Google account, model, mailbox, browser worker or profile. The app itself never applies, sends mail or contacts anyone, fetches nothing and runs no background work. Two separate commands do more, when you start or schedule them: one reads public job sources ([discovery.md](discovery.md)), the other sends an application you approved, or allowed in advance ([applying.md](applying.md)). See [record-mode.md](record-mode.md) for the guarantees, [capability-inventory.md](capability-inventory.md) for what is turned off, and [ledger.md](ledger.md) for recording, evidence and importing history, and [reports.md](reports.md) for reports, weekly logs and exports. [screening.md](screening.md) describes the offline vacancy screen, [evaluation.md](evaluation.md) how leads you supply are judged with it, and [verification.md](verification.md) how you verify who is behind them. [profile.md](profile.md) covers your private profile, and [inference.md](inference.md) why no model runs.
 
 ## Prerequisites
 
@@ -40,7 +40,7 @@ Repeated `personal:up` runs reuse the settings, data and secret. Nothing is rese
 | `pnpm personal:backup --recover` | Undoes what an interrupted backup left: resumes writes and removes its unencrypted staging folder. See *An interrupted backup*. |
 | `pnpm personal:restore ARCHIVE --target NEW_DIR` | Verifies the archive, then restores it into a new, separate instance: new storage root, compose project, volume, ports, credentials and owner secret. Refuses the current instance or any non-empty directory. Live sessions are not carried over. |
 | `pnpm personal:discover <run\|due\|status\|timer>` | Reads public job sources and saves what it finds as leads. See [discovery.md](discovery.md). |
-| `pnpm personal:apply <prepare LEAD\|send\|status>` | Prepares an application from your approved profile, and sends it once after you approved it in the app. See [applying.md](applying.md). |
+| `pnpm personal:apply <prepare LEAD\|send\|auto\|status>` | Prepares an application from your approved profile, and sends it once after you approved it in the app. See [applying.md](applying.md). |
 | `pnpm personal:rotate-secret` | Issues a new owner secret and ends every session. Use it after losing the secret file, or as routine rotation. |
 | `pnpm personal:reconcile-files` | Compares stored evidence files with their recorded hashes. Marks missing or damaged ones, and deletes nothing. |
 | `pnpm test:personal` | Fresh synthetic end-to-end run in throwaway directories, projects and ports. |
@@ -142,7 +142,7 @@ Creating `<WMA_HOME>/STOP` (or setting `WMA_STOP=1`) blocks every external actio
 
 ## Rollback
 
-Stop the instance with `personal:down`, keep its encrypted backup, then check out the earlier code in a separate worktree. Never point a legacy worker at the personal database, never remove the personal volume, and there is no automatic fallback to the legacy mode.
+Turn off the standing permission and remove the timer first. Stop the instance with `personal:down`, keep its encrypted backup, then check out the earlier code in a separate worktree. Do not go back to a backup from before the last application: it does not know that it was sent. Prefer a corrected version over an earlier one. Code from before verification cannot see supporting pages in a newer database, so it cannot take them for listings. That was tried for reading leads from a newer database, and for nothing else. Never point a legacy worker at the personal database, never remove the personal volume, and there is no automatic fallback to the legacy mode.
 
 ## Tests
 

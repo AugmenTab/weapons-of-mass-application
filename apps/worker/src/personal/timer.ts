@@ -3,7 +3,8 @@ import { join } from 'node:path';
 
 /**
  * The systemd user timer. It only asks, every quarter of an hour and after waking up, whether the
- * daily run is due. The database decides that, so asking twice at once starts one run.
+ * daily run is due. The database decides that, so asking twice at once starts one run. The second
+ * command sends nothing unless the owner gave a standing permission in the app.
  */
 const NAMES = ['woma-discover.service', 'woma-discover.timer'] as const;
 const SAFE = /^\/[A-Za-z0-9_./-]+$/;
@@ -13,13 +14,14 @@ export function units(o: { worker: string; node: string; home: string }): Record
     if (!SAFE.test(p)) throw new Error('a path contains characters a unit file cannot hold');
   return {
     'woma-discover.service': `[Unit]
-Description=WoMA: read public job sources when the daily run is due
+Description=WoMA: read public job sources when the daily run is due, then apply where you allowed it
 [Service]
 Type=oneshot
 WorkingDirectory=${o.worker}
 Environment=WMA_MODE=discover
 Environment=WMA_HOME=${o.home}
 ExecStart=${o.node} --import tsx src/personal/main.ts due
+ExecStart=/usr/bin/env WMA_MODE=apply ${o.node} --import tsx src/personal/apply-main.ts auto
 UMask=0077
 NoNewPrivileges=yes
 `,

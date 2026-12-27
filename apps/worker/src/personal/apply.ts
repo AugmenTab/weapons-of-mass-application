@@ -80,13 +80,18 @@ type Phase = 'reading' | 'closed' | 'sending';
 class Gate {
   private phase: Phase = 'reading';
   private tried = false;
+  /** Settled once the first request was let go or held back. */
+  private decided: Promise<unknown> = Promise.resolve();
   /** Set before the one request goes out, so a second one never does. */
   sent = false;
   /** What the page tried to send was not what was approved, so it was held back. */
   altered = false;
+  /** Why the last question before it leaves was answered with no. */
+  withheld: Error | null = null;
   private readonly host: string;
   private action = '';
   private isIt: (body: Buffer | null, type: string) => Promise<boolean> = async () => false;
+  private mayLeave: () => Promise<void> = async () => undefined;
   constructor(
     form: string,
     private readonly stopped: () => boolean,
@@ -99,8 +104,16 @@ class Gate {
     this.phase = 'closed';
     this.exit.shut();
   }
-  /** `isIt` sees the request as it would leave, byte for byte. */
-  allow(action: string, isIt: (body: Buffer | null, type: string) => Promise<boolean>) {
+  /**
+   * `isIt` sees the request as it would leave, byte for byte. `mayLeave` is asked after that, as the
+   * last thing, and throws when the owner took it back or its time is over.
+   */
+  allow(
+    action: string,
+    isIt: (body: Buffer | null, type: string) => Promise<boolean>,
+    mayLeave: () => Promise<void>,
+  ) {
+    this.mayLeave = mayLeave;
     this.action = action;
     this.isIt = isIt;
     this.phase = 'sending';
@@ -114,15 +127,26 @@ class Gate {
     if (!main || u.origin !== this.host) return false;
     if (this.phase === 'reading') return method === 'GET';
     if (this.phase === 'closed') return false;
-    if (this.tried || method !== 'POST' || url !== this.action) return false;
+    if (this.tried) {
+      // Refusing a second one can end the page, and with it the first while that is looked at.
+      await this.decided;
+      return false;
+    }
+    if (method !== 'POST' || url !== this.action) return false;
     // The first one is the only one, whether it passes or not.
     this.tried = true;
+    const first = this.first(r);
+    this.decided = first;
+    return first;
+  }
+  private async first(r: Request): Promise<boolean> {
     const ok = await this.isIt(r.postDataBuffer(), r.headers()['content-type'] ?? '').catch(
       () => false,
     );
     if (!ok) this.altered = true;
+    else await this.mayLeave().catch((e: Error) => (this.withheld = e));
     // It may have been stopped, or given up on, while the body was read.
-    if (!ok || this.stopped() || (this.phase as Phase) !== 'sending') return false;
+    if (!ok || this.withheld || this.stopped() || this.phase !== 'sending') return false;
     this.sent = true;
     return true;
   }
@@ -744,17 +768,22 @@ export async function sendApplication(
         page
           .evaluate((o) => o !== (globalThis as unknown as { document: unknown }).document, old)
           .catch(() => true);
-      g.allow(b.form.action, (body, type) => carries(body, type, pairs, b.resume.sha256));
+      g.allow(
+        b.form.action,
+        (body, type) => carries(body, type, pairs, b.resume.sha256),
+        () => applications.mayLeave(h, userId, a.id, a.token, d),
+      );
       // Once. Whatever happens next, it is not pressed again.
       await page
         .locator('[data-wma-nav="submit"]')
         .click({ timeout: 5_000, noWaitAfter: true })
         .catch(() => undefined);
-      for (let i = 0; i < 50 && !g.sent && !g.altered; i++)
+      for (let i = 0; i < 50 && !g.sent && !g.altered && !g.withheld; i++)
         await new Promise((r) => setTimeout(r, 100));
       if (!g.sent) {
         // No request can pass any more, and none did.
         g.close();
+        if (g.withheld) throw g.withheld;
         throw new FormStop(
           g.altered
             ? 'the page tried to send something else than was approved'
@@ -800,7 +829,7 @@ export async function sendApplication(
       e instanceof FormStop
         ? e.why
         : e instanceof applications.ApplicationRefusedError
-          ? e.code
+          ? (e.detail ?? e.code)
           : `failed (${(e as Error).name})`;
     if (sent) return settle({ state: 'unknown', because: `sent, then ${why}` });
     return nothingLeft(why);
