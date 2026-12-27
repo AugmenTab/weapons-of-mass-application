@@ -268,19 +268,43 @@ const EQUALS = String.raw`(?:=|&(?:amp;)*(?:equals|#0*61|#x0*3d);)`;
 const FIELD = String.raw`(?:[\w-]*[_-])?(?:password|passphrase|passcode|passwd|pwd|api[ _-]?key|(?:secret|private)[ _-]?(?:access[ _-]?)?key|access[ _-]?key(?:[ _-]?id)?|client[ _-]?secret|(?:access|refresh|auth|session|id)[ _-]?token)`;
 const IS = String.raw`(?:["']|${QUOTE})?\s*(?::|${EQUALS})\s*`;
 const NOT_GONE = String.raw`(?!(?:["'\u0060“‘]|${QUOTE})?\[removed\])`;
-/**
- * A curly quote closes when the word ends there too, unless one that closes comes after it with
- * none opened between: `the dogs’ secret’` is one value.
- */
-const CURLED = String.raw`(?:[^’\r\n]|’(?![.,;:!?)\]}"'”…]*(?:\s|$))|’(?=(?:[^‘’\r\n]|’(?=\w))*’(?!\w)))+`;
-/**
- * A quoted value ends at its quote and not at a space, whatever sign stands before it. A quote with
- * more of a word behind it is an apostrophe.
- */
+/** A field and the quote its value begins with. */
 const QUOTED = new RegExp(
-  String.raw`\b((?:${FIELD}|token)${IS})${NOT_GONE}(?:(["'\u0060])(?:\\.?|(?!\2(?!\w))[^\r\n\\])+|(“)(?:[^\r\n”]|”(?=\w))+|(‘)${CURLED}|(${QUOTE})(?:(?!\5(?!\w))[^\r\n])+)`,
+  String.raw`\b(?:${FIELD}|token)${IS}${NOT_GONE}(["'\u0060“‘]|${QUOTE})`,
   'gi',
 );
+/** What follows a quote that can close: the end of the word, or the signs of markup and lists. */
+const WORD_ENDS = new RegExp(`(?:[.,;:!?…)\\]}"'”’\`*]|${QUOTE})*(?:\\s|$)`, 'iy');
+const CLOSED = new RegExp(`${WORD_ENDS.source}|[,;:}\\])<&"'”’\`|\\\\]|/?>`, 'iy');
+/**
+ * Where a quoted value ends: at its quote and not at a space. A quote with more of a word behind it
+ * is an apostrophe, and when another one closes before a new one opens, the last of them counts:
+ * `the dogs' secret'` is one value. Without any that closes, it is the rest of the line.
+ */
+function quotedEnd(text: string, start: number, quote: string): number {
+  const curly = { '“': '”', '‘': '’' }[quote];
+  const close = curly ?? quote;
+  let last: number | null = null;
+  let i = start;
+  for (; i < text.length && !/[\r\n]/.test(text[i]!); i++) {
+    if (text[i] === '\\' && !curly && close.length === 1 && !/[\r\n]/.test(text[i + 1] ?? '\n')) {
+      i += 1;
+      continue;
+    }
+    if (curly && text[i] === quote && last !== null) return last;
+    if (!text.startsWith(close, i)) continue;
+    const next = i + close.length;
+    const opens =
+      !curly &&
+      i > start &&
+      /[\s([{=:,;>]/.test(text[i - 1]!) &&
+      /[\w$%([{<"'“‘/+.-]/.test(text[next] ?? '');
+    if (opens && last !== null) return last;
+    if (!opens && at(curly ? WORD_ENDS : CLOSED, text, next)) last = i;
+    i = next - 1;
+  }
+  return last ?? i;
+}
 /** Without quotes it ends at a space, or at a sign that no more of it follows. */
 const BARE = String.raw`(?:&(?:amp;)*(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);|[^\s"',;]|(?!,["'])["',;]+(?=[^\s"',;)\]}>]))+`;
 const UNQUOTED = new RegExp(String.raw`\b(${FIELD}${IS}["']?)${NOT_GONE}${BARE}`, 'gi');
@@ -336,8 +360,18 @@ const NAMED: Record<string, string> = {
   thinsp: ' ',
   tab: ' ',
   newline: ' ',
+  shy: '\u00AD',
+  zwj: '\u200D',
+  zwnj: '\u200C',
+  zerowidthspace: '\u200B',
 };
 const ENTITY = /&(?:amp;)*(?:#(\d+)|#x([\da-f]+)|([a-z][a-z\d]*));/iy;
+/** The sign a character reference stands for. One nobody here knows is still a sign. */
+const signOf = (dec?: string, hex?: string, name?: string): string => {
+  if (name) return NAMED[name.toLowerCase()] ?? '\uFFFD';
+  const code = dec ? Number(dec) : parseInt(hex!, 16);
+  return code <= 0x10ffff ? String.fromCodePoint(code) : '\uFFFD';
+};
 /** An `&`, escaped or not, is a separator only where another parameter does begin. */
 const SEPARATOR = new RegExp(`&(?:amp;|#0*38;|#x0*26;)*(?=[\\w%$])${NAME}${EQUALS}`, 'iy');
 const at = (pattern: RegExp, text: string, i: number): RegExpExecArray | null => {
@@ -354,9 +388,7 @@ function signAt(text: string, i: number): { sign: string; next: number } | null 
   const m = at(ENTITY, text, i);
   if (!m) return { sign: '&', next: i + 1 };
   const next = i + m[0].length;
-  if (m[3]) return { sign: NAMED[m[3].toLowerCase()] ?? '\uFFFD', next };
-  const code = m[1] ? Number(m[1]) : parseInt(m[2]!, 16);
-  return { sign: code <= 0x10ffff ? String.fromCodePoint(code) : '\uFFFD', next };
+  return { sign: signOf(m[1], m[2], m[3]), next };
 }
 const ELEMENT =
   '(?:a|abbr|article|aside|b|big|blockquote|body|br|button|center|cite|code|dd|div|dl|dt|em|font|footer|h[1-6]|head|header|hr|html|i|img|input|label|li|main|mark|nav|ol|p|pre|q|s|script|section|small|span|strong|style|sub|sup|svg|table|tbody|td|template|tfoot|th|thead|time|title|tr|u|ul|wbr)';
@@ -385,16 +417,18 @@ const PROSE = new Set(`)]}'"’”.,;:!?\`*>`);
  * Where the value of a parameter ends inside pasted text, and what it reads as. Any sign can be
  * part of it, written out or escaped, so it ends only at a space, the next parameter, a tag, or the
  * quote that closes what was opened before the address. Signs at the very end belong to the
- * sentence.
+ * sentence, unless the address visibly goes on or was quoted by itself.
  */
-function valueAt(text: string, start: number): { end: number; plain: string } {
+function valueAt(text: string, from: number, start: number): { end: number; plain: string } {
   const before = text.slice(Math.max(0, start - 2000), start);
   const opened = new Map<string, ReturnType<typeof openedBy>>();
-  let end = start;
+  let end = from;
   let plain = '';
-  for (let i = start; i < text.length;) {
+  for (let i = from; i < text.length;) {
     const s = signAt(text, i);
-    if (!s || /\s/.test(s.sign)) break;
+    // The address goes on, so whatever stood before is part of it and not of the sentence.
+    if (!s) return { end: i, plain };
+    if (/\s/.test(s.sign)) break;
     const slash = text[i] === '\\' && /["']/.test(text[i + 1] ?? '') ? 1 : 0;
     const next = s.next + slash;
     if (s.sign === '<' && at(next > i + 1 ? ESCAPED_TAG : TAG, text, next)) break;
@@ -404,7 +438,8 @@ function valueAt(text: string, start: number): { end: number; plain: string } {
         const quote = text.slice(i, next);
         if (!opened.has(quote)) opened.set(quote, openedBy(quote, before));
         const by = opened.get(quote);
-        if (by === 'address' || (by && item)) break;
+        if (by === 'address') return { end: i, plain };
+        if (by && item) break;
       }
     }
     plain += s.sign;
@@ -414,33 +449,105 @@ function valueAt(text: string, start: number): { end: number; plain: string } {
   return { end, plain };
 }
 
-/** Cuts credentials and tracking from the parameters of every address in a text. */
-function cutParameters(text: string, onCut: () => void): string {
-  let out = '';
-  let done = 0;
+type Span = readonly [from: number, to: number];
+/** A reference may stand for any sign of a name or an address, and HTML reads a number without `;`. */
+const REFERENCE = /&(?:amp;)*(?:#(\d+);?|#x([\da-f]+);?|([a-z][a-z\d]*);)/gi;
+
+/**
+ * Cuts what `find` names, looking at the text as HTML would show its letters, digits and address
+ * signs. Quotes, spaces, tags and separators stay as written, for how they are written says what
+ * they end. Offsets lead back to the text itself, so whatever is not cut stays exactly as it was.
+ */
+function cutFrom(text: string, find: (plain: string) => Iterable<Span>): [string, number] {
+  let plain = '';
+  /** Where `plain` and the text run apart: offsets in both, after each reference. */
+  const steps: Span[] = [[0, 0]];
+  let copied = 0;
+  for (const m of text.matchAll(REFERENCE)) {
+    const sign = signOf(m[1], m[2], m[3]);
+    const hidden = /^[\u00AD\u200B-\u200D\u2060\uFEFF]$/.test(sign);
+    if (!hidden && !/^[\w.%+~$@:/[\]-]$/.test(sign)) continue;
+    plain += text.slice(copied, m.index);
+    steps.push([plain.length, m.index]);
+    if (!hidden) plain += sign;
+    copied = m.index + m[0].length;
+    steps.push([plain.length, copied]);
+  }
+  plain += text.slice(copied);
+  let step = 0;
+  const original = (i: number): number => {
+    while (step + 1 < steps.length && steps[step + 1]![0] <= i) step += 1;
+    return steps[step]![1] + i - steps[step]![0];
+  };
+  let [out, done, count] = ['', 0, 0];
+  for (const [from, to] of find(plain)) {
+    out += text.slice(done, original(from)) + GONE;
+    done = original(to);
+    count += 1;
+  }
+  return [out + text.slice(done), count];
+}
+
+/** What a pattern matches behind its first group, and before its second if it has one. */
+const behind = (pattern: RegExp) =>
+  function* (plain: string): Iterable<Span> {
+    for (const m of plain.matchAll(pattern))
+      yield [m.index + m[1]!.length, m.index + m[0].length - (m[2]?.length ?? 0)];
+  };
+
+/** Credentials and tracking in the parameters of every address in a text. */
+function* parameters(text: string): Iterable<Span> {
   PARAMETER.lastIndex = 0;
   for (let m = PARAMETER.exec(text); m; m = PARAMETER.exec(text)) {
     const start = PARAMETER.lastIndex;
-    if (text.startsWith(GONE, start)) continue;
-    const { end, plain } = valueAt(text, start);
+    // Something may still stand behind what was cut before.
+    const from = text.startsWith(GONE, start) ? start + GONE.length : start;
+    const { end, plain } = valueAt(text, from, start);
+    if (end === from) continue;
     const value = text.slice(start, end);
-    if (!value) continue;
-    if (!dropped(m[1]!) && !carriesSecret(value) && !carriesSecret(plain)) {
-      // Whatever parameters stand inside it were looked at with it. Never read twice.
-      PARAMETER.lastIndex = end;
-      continue;
-    }
+    // Whatever parameters stand inside it were looked at with it. Never read twice.
+    PARAMETER.lastIndex = end;
+    if (!dropped(m[1]!) && !carriesSecret(value) && !carriesSecret(plain)) continue;
     const before = /https?:\/\/[^\s"'<>]*$/i.exec(
       text.slice(Math.max(0, start - 2000), start),
     )?.[0];
     if (before && postingToken(before, m[1]!, value)) continue;
-    out += text.slice(done, start) + GONE;
-    done = end;
-    PARAMETER.lastIndex = end;
-    onCut();
+    yield [start, end];
   }
-  return out + text.slice(done);
 }
+
+function* quoted(text: string): Iterable<Span> {
+  QUOTED.lastIndex = 0;
+  for (let m = QUOTED.exec(text); m; m = QUOTED.exec(text)) {
+    const start = QUOTED.lastIndex;
+    const end = quotedEnd(text, start, m[1]!);
+    if (end === start) continue;
+    QUOTED.lastIndex = end;
+    yield [start, end];
+  }
+}
+
+/** Every kind of credential, in the order they are cut. */
+const CREDENTIALS: ((plain: string) => Iterable<Span>)[] = [
+  behind(/(https?:\/\/)(?!\[removed\]@)(?:&(?:amp;)*#x?[\da-f]+;|[^\s/?#])+(?=@)/gi),
+  parameters,
+  behind(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi),
+  behind(/^([ \t]*(?:set-)?cookie:[ \t]*)(?!\[removed\])\S.*$/gim),
+  behind(
+    /\b(authorization["']?\s*[:=]\s*["']?(?:basic|digest|token|apikey)\s+)(?!\[removed\])[^\s"']+(?=["',;]|\s*$)/gim,
+  ),
+  behind(NESTED_LOGIN),
+  quoted,
+  // Without quotes a password can still have spaces: the rest of the line.
+  behind(
+    new RegExp(
+      String.raw`\b((?:[\w-]*[_-])?(?:password|passphrase|passcode|passwd|pwd)(?:["']|${QUOTE})?\s*:[ \t]*)${NOT_GONE}[^\s"'][^\r\n]*`,
+      'gi',
+    ),
+  ),
+  behind(UNQUOTED),
+  behind(TOKEN),
+];
 
 /**
  * Text without credentials. Runs before anything is stored, so digests and quotes refer to the
@@ -448,34 +555,10 @@ function cutParameters(text: string, onCut: () => void): string {
  */
 export function redact(text: string): { text: string; removed: number } {
   let removed = 0;
-  const cut = (keep: string) => {
-    removed += 1;
-    return `${keep}${GONE}`;
-  };
-  const logins = text.replace(
-    /(https?:\/\/)(?!\[removed\]@)(?:&(?:amp;)*#x?[\da-f]+;|[^\s/?#])+(?=@)/gi,
-    (_m, a: string) => cut(a),
-  );
-  const out = cutParameters(logins, () => (removed += 1))
-    .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, (_m, a: string) => cut(a))
-    .replace(/^([ \t]*(?:set-)?cookie:[ \t]*)(?!\[removed\])\S.*$/gim, (_m, a: string) => cut(a))
-    .replace(
-      /\b(authorization["']?\s*[:=]\s*["']?(?:basic|digest|token|apikey)\s+)(?!\[removed\])[^\s"']+(?=["',;]|\s*$)/gim,
-      (_m, a: string) => cut(a),
-    )
-    .replace(NESTED_LOGIN, (_m, a: string, at: string) => cut(a) + at)
-    .replace(QUOTED, (_m, a: string, q?: string, r?: string, s?: string, e?: string) =>
-      cut(a + (q ?? r ?? s ?? e ?? '')),
-    )
-    // Without quotes a password can still have spaces: the rest of the line.
-    .replace(
-      new RegExp(
-        String.raw`\b((?:[\w-]*[_-])?(?:password|passphrase|passcode|passwd|pwd)(?:["']|${QUOTE})?\s*:[ \t]*)${NOT_GONE}[^\s"'][^\r\n]*`,
-        'gi',
-      ),
-      (_m, a: string) => cut(a),
-    )
-    .replace(UNQUOTED, (_m, a: string) => cut(a))
-    .replace(TOKEN, (_m, a: string) => cut(a));
-  return { text: out, removed };
+  for (const find of CREDENTIALS) {
+    const [kept, count] = cutFrom(text, find);
+    text = kept;
+    removed += count;
+  }
+  return { text, removed };
 }

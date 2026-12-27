@@ -835,6 +835,9 @@ describe('addresses and text lose the same things', () => {
     ['tags', `https://x.example/?q=${'<a'.repeat(50_000)}`],
     ['entities', `https://x.example/?q=${'&#39;'.repeat(50_000)}`],
     ['quotes', `https://x.example/?token=${'">'.repeat(50_000)}x`],
+    ['references', `https://x.example/?q=${'&#107;'.repeat(50_000)}`],
+    ['quoted fields', `password='a' password="b" `.repeat(10_000)],
+    ['open quotes', `password='${"a' 'b ".repeat(30_000)}`],
     ['closed quotes', `"https://x.example/${'?a=b",['.repeat(30_000)}`],
     ['curly quotes', `password=‘${'a’ '.repeat(20_000)}${'a’a'.repeat(20_000)}`],
     ['separators', `https://x.example/?token=${'&a'.repeat(50_000)}`],
@@ -844,6 +847,45 @@ describe('addresses and text lose the same things', () => {
     const start = performance.now();
     redact(text);
     expect(performance.now() - start).toBeLessThan(2000);
+  });
+  it.each([
+    ['?token=!!!&id=2', '?token=[removed]&id=2'],
+    ['?access_token=abc!!&id=2', '?access_token=[removed]&id=2'],
+    ['?access_token=abc!!&amp;id=2', '?access_token=[removed]&amp;id=2'],
+    ['?access_token=).&#38;id=2', '?access_token=[removed]&#38;id=2'],
+    ['?access_token=!!&token=??&id=2', '?access_token=[removed]&token=[removed]&id=2'],
+    ['?token=&id=2', '?token=&id=2'],
+    ['?access_token=[removed]!!&id=2', '?access_token=[removed]&id=2'],
+    ['?access_token=[removed]-SAMPLE&id=2', '?access_token=[removed]&id=2'],
+    ['?access_to&#107;en=SAMPLE', '?access_to&#107;en=[removed]'],
+    ['?access_to&#x6B;en=SAMPLE&id=2', '?access_to&#x6B;en=[removed]&id=2'],
+    ['?id=2&access_to&#107;en=SAMPLE', '?id=2&access_to&#107;en=[removed]'],
+    ['?id=2&amp;access_to&#x06b;en=!!&amp;n=1', '?id=2&amp;access_to&#x06b;en=[removed]&amp;n=1'],
+    ['?id=2&amp;&#97;ccess&lowbar;token=SAMPLE', '?id=2&amp;&#97;ccess&lowbar;token=[removed]'],
+    ['?acc&shy;ess_co&#100;e=1&co&shy;de=SAMPLE', '?acc&shy;ess_co&#100;e=1&co&shy;de=[removed]'],
+    ['?to&amp;#107;en=SAMPLE', '?to&amp;#107;en=[removed]'],
+    ['?access_to&#107en=SAMPLE', '?access_to&#107en=[removed]'],
+    ['?i&#100;=2&#38;n=&#49;', '?i&#100;=2&#38;n=&#49;'],
+  ])('an address that goes on, or a name written with references: %s', (query, kept) => {
+    const [text, want] = [query, kept].map((q) => `(See https://x.example/${q}), then &#107;.`);
+    expect(redact(text!).text).toBe(want);
+    expect(redact(want!)).toEqual({ text: want, removed: 0 });
+  });
+  it('a quote right around the address also ends the punctuation in it', () => {
+    expect(redact('<a href="https://x.example/?token=a!!">Apply</a>').text).toBe(
+      '<a href="https://x.example/?token=[removed]">Apply</a>',
+    );
+  });
+  it('reads the name of a field and a sign-in as they are shown', () => {
+    expect(redact('client_secr&#101;t=SAMPLE and pass&#x77;ord&colon; SAMPLE one').text).toBe(
+      'client_secr&#101;t=[removed] and pass&#x77;ord&colon; [removed]',
+    );
+    expect(redact('client_sec&shy;ret=SAMPLE and more').text).toBe(
+      'client_sec&shy;ret=[removed] and more',
+    );
+    expect(redact('https:&#x2F;&#x2F;me:SAMPLE@x.example&#x2F;a').text).toBe(
+      'https:&#x2F;&#x2F;[removed]@x.example&#x2F;a',
+    );
   });
   it('nor does one that was closed before the address', () => {
     expect(redact('They say "yes": https://x.example/?token=one",[SECRET now').text).toBe(
@@ -869,6 +911,22 @@ describe('addresses and text lose the same things', () => {
     ['password=‘two words and travel', 'password=‘[removed]'],
     ['password=“two words” and travel', 'password=“[removed]” and travel'],
     ["password='it's two words' and travel", "password='[removed]' and travel"],
+    ["password='the dogs' words' and travel", "password='[removed]' and travel"],
+    [
+      'password=&#39;the dogs&#39; words&#39; and travel',
+      'password=&#39;[removed]&#39; and travel',
+    ],
+    ['password="the 5" words" and travel', 'password="[removed]" and travel'],
+    ["password='one'-two' and travel", "password='[removed]' and travel"],
+    ["password='two words' and 'some' travel", "password='[removed]' and 'some' travel"],
+    ["password='two words' and the job's travel", "password='[removed]' and the job's travel"],
+    ["{'password':'two words','n':'it is'}", "{'password':'[removed]','n':'it is'}"],
+    ['{"password": "two words ", "n": ""}', '{"password": "[removed]", "n": ""}'],
+    ['<x password="two words" n="1"/>', '<x password="[removed]" n="1"/>'],
+    [
+      '{&quot;password&quot;:&quot;two words&quot;,&quot;n&quot;:&quot;1&quot;}',
+      '{&quot;password&quot;:&quot;[removed]&quot;,&quot;n&quot;:&quot;1&quot;}',
+    ],
     ['password=&#39;it&#39;s two words&#39; and travel', 'password=&#39;[removed]&#39; and travel'],
   ])('a quoted value ends at its own quote: %s', (text, kept) => {
     expect(redact(`${text}\nRemote`)).toEqual({ text: `${kept}\nRemote`, removed: 1 });
