@@ -39,6 +39,8 @@ const start = async (...args: string[]) => {
 test('07-A: one application, from the approved packet to its receipt in the history', async ({
   page,
 }) => {
+  // It starts the real commands many times, which takes 28 seconds with nothing else running.
+  test.setTimeout(90_000);
   const done = guardEgress(page);
   await signIn(page);
   const origin = new URL(page.url()).origin;
