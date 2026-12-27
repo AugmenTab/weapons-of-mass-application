@@ -210,6 +210,7 @@ describe('upgrade of an instance already in use', () => {
       '0035_evidence_not_listing',
       ['application_visits'],
     ],
+    ['before a pass counted its forms', '0036_pass_progress', []],
   ])(
     '%s: adds tables only, and every earlier row keeps every byte',
     async (_n, tag, expected) => {

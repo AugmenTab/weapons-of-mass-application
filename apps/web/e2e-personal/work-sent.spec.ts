@@ -1,5 +1,6 @@
-import { spawnSync } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { evidence, guardEgress, signIn } from './support';
 
@@ -7,17 +8,32 @@ import { evidence, guardEgress, signIn } from './support';
 // endpoint on this machine (apps/worker/test/personal/endpoint.ts).
 const HOME = process.env.WMA_E2E_HOME!;
 const WORKER = resolve(import.meta.dirname, '../../worker');
-const run = (...args: string[]) => {
-  const r = spawnSync(
+const command = (args: string[]) =>
+  [
     process.execPath,
     ['--import', 'tsx', 'test/personal/apply-cycle.ts', dirname(HOME), ...args],
-    { cwd: WORKER, encoding: 'utf8', env: { ...process.env, WMA_MODE: 'apply', WMA_HOME: HOME } },
-  );
-  expect(r.status, r.stderr).toBe(0);
-  return JSON.parse(r.stdout) as {
+    { cwd: WORKER, env: { ...process.env, WMA_MODE: 'apply', WMA_HOME: HOME } },
+  ] as const;
+const read = (status: number | null, out: string, err: string) => {
+  expect(status, err).toBe(0);
+  return JSON.parse(out) as {
     said: string[];
     got: { to: string; fields: Record<string, string> }[];
   };
+};
+const run = (...args: string[]) => {
+  const [bin, argv, options] = command(args);
+  const r = spawnSync(bin, argv, { ...options, encoding: 'utf8' });
+  return read(r.status, r.stdout, r.stderr);
+};
+/** The same, while the test goes on. */
+const start = async (...args: string[]) => {
+  const p = spawn(...command(args));
+  let [out, err] = ['', ''];
+  p.stdout.on('data', (x: Buffer) => (out += x.toString()));
+  p.stderr.on('data', (x: Buffer) => (err += x.toString()));
+  const status = await new Promise<number | null>((done) => p.on('close', done));
+  return read(status, out, err);
 };
 
 test('07-A: one application, from the approved packet to its receipt in the history', async ({
@@ -178,11 +194,44 @@ test('07-A: one application, from the approved packet to its receipt in the hist
   await page.goto('/applications');
   await card.getByRole('button', { name: 'Approve sending this version once' }).click();
   await expect(card).toContainText('You approved this version once');
+
+  // The owner thinks better of it while the form is filled in, on a page opened only then.
+  type Entries = { items: { id: string }[] };
+  const entries = async () => (await call<Entries>('GET', '/ledger/activities')).items.length;
+  const before = await entries();
+  const held = start('send', 'held');
+  await expect
+    .poll(async () => {
+      const { attempts } = await call<{ attempts: { state: string }[] }>('GET', '/sending');
+      return attempts[0]!.state;
+    })
+    .toBe('sending');
+  await page.reload();
+  await expect(card).toHaveCount(0);
+  const under = attempt.filter({ hasText: 'Platform Engineer' });
+  await expect(under).toContainText('You can still stop it until the form leaves.');
+  await page.screenshot({ path: evidence('07-5a-take-back.png'), fullPage: true });
+  await under.getByRole('button', { name: 'Take back' }).click();
+  await expect(under).toContainText('You took your approval back.');
+  await page.screenshot({ path: evidence('07-5b-taken-back.png'), fullPage: true });
+  writeFileSync(join(dirname(HOME), 'go'), '');
+  expect(await held).toEqual({ said: ['not sent: not authorized'], got: [] });
+  expect(await entries()).toBe(before);
+  await page.reload();
+  await expect(under).toContainText('Not sent.');
+  await expect(under.getByRole('button')).toHaveCount(0);
+  await under.getByText('What happened').click();
+  await expect(under).toContainText('the approval ended before it left');
+  await page.screenshot({ path: evidence('07-5c-not-sent.png'), fullPage: true });
+  // It can be approved again, which is a new decision.
+  await card.getByRole('button', { name: 'Approve sending this version once' }).click();
+  await expect(card).toContainText('You approved this version once');
   const unclear = run('send');
   expect(unclear.said).toEqual(['unknown: sent, but the answer does not prove receipt']);
   expect(unclear.got).toHaveLength(1);
   await page.reload();
-  const open = page.getByRole('article', { name: 'Platform Engineer, Hazel Example' });
+  // The newest one. The one that was taken back is below it.
+  const open = attempt.filter({ hasText: 'Platform Engineer' }).first();
   const form = open.getByRole('form', { name: 'What you found out' });
   await form.getByLabel('They say it').selectOption('refused');
   await expect(form.getByLabel('When they said so')).toHaveCount(0);

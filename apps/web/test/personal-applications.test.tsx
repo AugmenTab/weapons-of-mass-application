@@ -40,6 +40,8 @@ const packet = (id: string, over: Partial<Packet['body']> = {}): Packet => ({
 });
 const attempt: Attempt = {
   by_grant: false,
+  authorization_id: 'w0',
+  taken_back: false,
   id: 't1',
   lead_id: 'l1',
   employer: 'Hazel Example',
@@ -105,6 +107,47 @@ it('approves the version on screen, never one with open points, and settles an u
     ['/api/sending/packets/good/authorize', { sha256: 'a'.repeat(64) }],
     ['/api/sending/attempts/t1/settle', { outcome: 'refused', text: 'It never arrived.' }],
   ]);
+});
+it('takes an approval back while it is filled in, and leaves the standing permission apart', async () => {
+  const sent: string[] = [];
+  let taken_back = false;
+  const one = (id: string, over: Partial<Attempt>) => ({ ...attempt, id, title: id, ...over });
+  server.use(
+    http.get('/api/sending', () =>
+      HttpResponse.json({
+        packets: [],
+        attempts: [
+          one('mine', { state: 'sending', authorization_id: 'w1', taken_back }),
+          one('covered', { state: 'reserved', authorization_id: 'w2', by_grant: true }),
+          one('done', {
+            state: 'not_sent',
+            events: [{ state: 'not_sent', detail: 'not_authorized', at: '2026-12-21T18:00:00Z' }],
+          }),
+        ],
+      }),
+    ),
+    http.post('/api/sending/*', ({ request }) => {
+      sent.push(new URL(request.url).pathname);
+      taken_back = true;
+      return HttpResponse.json({});
+    }),
+  );
+  render(
+    <MemoryRouter>
+      <ApplicationsPage />
+    </MemoryRouter>,
+  );
+  const mine = await screen.findByRole('article', { name: /^mine/ });
+  const covered = screen.getByRole('article', { name: /^covered/ });
+  expect(within(covered).queryByRole('button')).toBeNull();
+  expect(covered).toHaveTextContent('turn off the permission above');
+  const done = screen.getByRole('article', { name: /^done/ });
+  expect(within(done).queryByRole('button')).toBeNull();
+  expect(done).toHaveTextContent('Not sent (the approval ended before it left)');
+  await userEvent.click(within(mine).getByRole('button', { name: 'Take back' }));
+  await vi_wait(() => !within(mine).queryByRole('button'));
+  expect(sent).toEqual(['/api/sending/authorizations/w1/revoke']);
+  expect(mine).toHaveTextContent('Unless the form had already left, it is not sent.');
 });
 it('offers to file a receipt that was left out', async () => {
   const sent: string[] = [];

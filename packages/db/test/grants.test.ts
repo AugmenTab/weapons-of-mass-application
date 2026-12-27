@@ -63,10 +63,18 @@ async function ready(allow: object | null = ALLOW, fields = FIELDS) {
     );
   const packet = await prepare();
   if (allow) await give(h, u, allow);
-  const ask = (d = T0, id = packet.id) => apps.authorizeByGrant(h, u, id, d);
+  /** A pass of its own, made when it is first asked for. */
+  let held: Promise<apps.PassHold> | null = null;
+  const pass = () =>
+    (held ??= (async () => {
+      const { run } = await discovery.claimRun(h, u, 'ready', T0);
+      await discovery.finishRun(h, u, run!, 'finished', T0);
+      return (await apps.claimPass(h, u, T0))!;
+    })());
+  const ask = async (d = T0, id = packet.id) => apps.authorizeByGrant(h, u, id, await pass(), d);
   const reserve = async (d = T0, id = packet.id) =>
     apps.reserve(h, u, { authorization_id: (await ask(d, id)).id, per_day: 5 }, d);
-  return { o, h, u, lead, world, resume, decision, packet, prepare, ask, reserve };
+  return { o, h, u, lead, world, resume, decision, packet, prepare, pass, ask, reserve };
 }
 type Ready = Awaited<ReturnType<typeof ready>>;
 const OTHER = Buffer.from('%PDF-1.4\n% another\n%%EOF\n');
@@ -379,13 +387,13 @@ it('makes one pass after each discovery run, and whoever lost it can do nothing 
   });
   // As long as it is heard of, nobody else gets it.
   const [t10, t20, t36] = ['18:10', '18:20', '18:36'].map((t) => at(`2026-12-21T${t}:00Z`));
-  expect(await apps.keepPass(h, u, a!, t10!)).toBe(true);
+  expect(await apps.takeForm(h, u, a!, 25, t10!)).toBe('taken');
   expect(await apps.claimPass(h, u, t20!)).toBeNull();
   const b = await apps.claimPass(h, u, t36!);
   expect(b).toMatchObject({ id: a!.id });
   expect(b!.token).not.toBe(a!.token);
   // The first one wakes up.
-  expect(await apps.keepPass(h, u, a!, t36!)).toBe(false);
+  expect(await apps.takeForm(h, u, a!, 25, t36!)).toBe('lost');
   expect(await apps.noteVisit(h, u, a!, seen('failed'), t36!)).toBe(false);
   expect(await apps.finishPass(h, u, a!, { verified: 9 }, t36!)).toBe(false);
   expect(await apps.latestPass(h, u)).toMatchObject({ finished_at: null, counts: {} });
@@ -404,7 +412,9 @@ it('makes one pass after each discovery run, and whoever lost it can do nothing 
     },
   ]);
   // Sent some way since: nothing waits any more.
-  await r.reserve();
+  const said = { sha256: r.packet.sha256, expires_at: '2026-12-22T18:00:00Z' };
+  const { id } = await apps.authorize(h, u, r.packet.id, said, T0);
+  await apps.reserve(h, u, { authorization_id: id, per_day: 5 }, T0);
   expect(await apps.waitingOpenings(h, u, T0)).toEqual([]);
 });
 it('does not let a pass of the day before go on once the next one began', async () => {
@@ -417,6 +427,138 @@ it('does not let a pass of the day before go on once the next one began', async 
   const a = await claim('s1', T0);
   const b = await claim('s2', at('2026-12-22T18:00:00Z'));
   expect(b!.id).not.toBe(a!.id);
-  expect(await apps.keepPass(r.h, r.u, a!, at('2026-12-22T18:00:00Z'))).toBe(false);
-  expect(await apps.keepPass(r.h, r.u, b!, at('2026-12-22T18:00:00Z'))).toBe(true);
+  expect(await apps.takeForm(r.h, r.u, a!, 25, at('2026-12-22T18:00:00Z'))).toBe('lost');
+  expect(await apps.takeForm(r.h, r.u, b!, 25, at('2026-12-22T18:00:00Z'))).toBe('taken');
+});
+
+describe('a word given in a pass is for the worker that has it', () => {
+  /** Another worker claims the same pass, though its time is not over. */
+  const takeOver = async (r: Ready, d = T0) => {
+    await env.owner.query(
+      `update application_runs set lease_until = '2026-12-21T00:00:00Z' where tenant_id = $1`,
+      [r.h.tenantId],
+    );
+    const b = await apps.claimPass(r.h, r.u, d);
+    expect(b!.id).toBe((await r.pass()).id);
+    return b!;
+  };
+  it('when it is asked for', async () => {
+    const r = await ready();
+    await r.pass();
+    const b = await takeOver(r);
+    await expect(r.ask()).rejects.toEqual(refused('pass_lost'));
+    await apps.authorizeByGrant(r.h, r.u, r.packet.id, b, T0);
+  });
+  it('when the job is taken, and the other worker can still do it', async () => {
+    const r = await ready();
+    const { id } = await r.ask();
+    const b = await takeOver(r);
+    const input = { authorization_id: id, per_day: 5 };
+    await expect(apps.reserve(r.h, r.u, input, T0)).rejects.toEqual(refused('pass_lost'));
+    expect(await apps.listAttempts(r.h, r.u)).toEqual([]);
+    const own = await apps.authorizeByGrant(r.h, r.u, r.packet.id, b, T0);
+    await apps.reserve(r.h, r.u, { ...input, authorization_id: own.id }, T0);
+  });
+  it('when the form is filled in, and when it leaves', async () => {
+    const r = await ready();
+    const a = await r.reserve();
+    await takeOver(r);
+    await expect(apps.begin(r.h, r.u, a.id, a.token, T0)).rejects.toEqual(refused('pass_lost'));
+    const s = await ready();
+    const c = await s.reserve();
+    await apps.begin(s.h, s.u, c.id, c.token, T0);
+    await takeOver(s);
+    await expect(apps.mayLeave(s.h, s.u, c.id, c.token, T0)).rejects.toEqual(refused('pass_lost'));
+  });
+  it('also when the pass is finished', async () => {
+    const r = await ready();
+    const { id } = await r.ask();
+    expect(await apps.finishPass(r.h, r.u, await r.pass(), {}, T0)).toBe(true);
+    await expect(apps.reserve(r.h, r.u, { authorization_id: id, per_day: 5 }, T0)).rejects.toEqual(
+      refused('pass_lost'),
+    );
+  });
+  it('and nobody takes over while an attempt is under way', async () => {
+    const r = await ready();
+    const t = (m: string) => at(`2026-12-21T18:${m}:00Z`);
+    const a = await r.reserve(t('10'));
+    expect(await apps.claimPass(r.h, r.u, t('19'))).toBeNull();
+    await apps.begin(r.h, r.u, a.id, a.token, t('19'));
+    expect(await apps.claimPass(r.h, r.u, t('30'))).toBeNull();
+    expect(await apps.claimPass(r.h, r.u, t('35'))).not.toBeNull();
+  });
+});
+
+it('names a lead that could not be read until the next whole pass, and never one that was sent', async () => {
+  const r = await ready();
+  const { h, u } = r;
+  const unread = {
+    lead_id: r.lead.id,
+    opening_id: null,
+    packet_id: null,
+    result: 'failed',
+    why: 'the lead could not be read',
+    asks: [],
+  };
+  const waiting = async () => (await apps.waitingOpenings(h, u, T0)).map((w) => w.result);
+  const day = at('2026-12-22T18:00:00Z');
+  const a = await r.pass();
+  await apps.noteVisit(h, u, a, unread, T0);
+  await apps.finishPass(h, u, a, {}, T0);
+  expect(await waiting()).toEqual(['failed']);
+  // The next pass is under way, then done, and did not name it again.
+  const { run } = await discovery.claimRun(h, u, 's2', day);
+  await discovery.finishRun(h, u, run!, 'finished', day);
+  const b = await apps.claimPass(h, u, day);
+  expect(await waiting()).toEqual(['failed']);
+  // In one pass: first not read, then with its opening. The later one counts.
+  await apps.noteVisit(h, u, b!, unread, day);
+  const known = { ...unread, opening_id: r.world.opening, result: 'needs_you', why: null };
+  await apps.noteVisit(h, u, b!, known, at('2026-12-22T18:00:01Z'));
+  expect(await waiting()).toEqual(['needs_you']);
+  expect((await apps.latestPass(h, u))!.counts).toEqual({ needs_you: 1 });
+  await apps.noteVisit(h, u, b!, unread, at('2026-12-22T18:00:02Z'));
+  expect(await waiting()).toEqual(['failed']);
+  // Sent by the owner's own word, with no pass since.
+  const said = { sha256: r.packet.sha256, expires_at: '2026-12-22T18:00:00Z' };
+  const { id } = await apps.authorize(h, u, r.packet.id, said, T0);
+  await apps.reserve(h, u, { authorization_id: id, per_day: 5 }, T0);
+  expect(await waiting()).toEqual([]);
+});
+it('drops a lead that could not be read once a whole pass did not name it', async () => {
+  const r = await ready();
+  const day = at('2026-12-22T18:00:00Z');
+  const a = await r.pass();
+  const v = { lead_id: r.lead.id, opening_id: null, packet_id: null, why: null, asks: [] };
+  await apps.noteVisit(r.h, r.u, a, { ...v, result: 'failed' }, T0);
+  await apps.finishPass(r.h, r.u, a, {}, T0);
+  const { run } = await discovery.claimRun(r.h, r.u, 's2', day);
+  await discovery.finishRun(r.h, r.u, run!, 'finished', day);
+  const b = await apps.claimPass(r.h, r.u, day);
+  expect(await apps.waitingOpenings(r.h, r.u, day)).toHaveLength(1);
+  await apps.finishPass(r.h, r.u, b!, {}, day);
+  expect(await apps.waitingOpenings(r.h, r.u, day)).toEqual([]);
+});
+it('counts the forms of a pass on, whoever has it', async () => {
+  const r = await ready();
+  const { h, u } = r;
+  const a = await r.pass();
+  const later = at('2026-12-21T18:16:00Z');
+  expect(await apps.takeForm(h, u, a, 2, T0)).toBe('taken');
+  const b = await apps.claimPass(h, u, later);
+  expect(await apps.takeForm(h, u, a, 2, later)).toBe('lost');
+  expect(await apps.takeForm(h, u, b!, 2, later)).toBe('taken');
+  expect(await apps.takeForm(h, u, b!, 2, later)).toBe('spent');
+});
+it('says of an attempt under way whether the owner took it back', async () => {
+  const r = await ready();
+  const said = { sha256: r.packet.sha256, expires_at: '2026-12-22T18:00:00Z' };
+  const { id } = await apps.authorize(r.h, r.u, r.packet.id, said, T0);
+  const a = await apps.reserve(r.h, r.u, { authorization_id: id, per_day: 5 }, T0);
+  const seen = async () => (await apps.listAttempts(r.h, r.u))[0];
+  expect(await seen()).toMatchObject({ authorization_id: id, by_grant: false, taken_back: false });
+  await apps.revoke(r.h, r.u, id, T0);
+  expect(await seen()).toMatchObject({ state: 'reserved', taken_back: true });
+  await apps.settle(r.h, r.u, a.id, { state: 'not_sent', because: 'not_authorized' }, T0);
+  expect(await seen()).toMatchObject({ state: 'not_sent', taken_back: false });
 });

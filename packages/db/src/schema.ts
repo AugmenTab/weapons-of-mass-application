@@ -2437,6 +2437,8 @@ export const applicationRuns = pgTable(
     startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
     counts: jsonb('counts').notNull().default({}),
+    /** Forms opened so far, whoever opened them. A takeover goes on counting. */
+    formsOpened: integer('forms_opened').notNull().default(0),
     /** Whoever has it does the pass. A takeover gives it another one. */
     leaseToken: uuid('lease_token'),
     leaseUntil: timestamp('lease_until', { withTimezone: true }),
@@ -2494,6 +2496,9 @@ export const applicationAuthorizations = pgTable(
     packetId: uuid('packet_id').notNull(),
     /** The standing permission it was given under. Null: the owner approved this very packet. */
     grantId: uuid('grant_id'),
+    /** With a grant: the pass that asked, and its token then. It ends when another worker takes over. */
+    runId: uuid('run_id'),
+    runToken: uuid('run_token'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     createdAt: createdAt(),
@@ -2504,6 +2509,10 @@ export const applicationAuthorizations = pgTable(
     foreignKey({
       columns: [t.tenantId, t.grantId],
       foreignColumns: [applicationGrants.tenantId, applicationGrants.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.runId],
+      foreignColumns: [applicationRuns.tenantId, applicationRuns.id],
     }),
     foreignKey({
       columns: [t.tenantId, t.packetId],

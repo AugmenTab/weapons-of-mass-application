@@ -4,12 +4,29 @@
  * something do not take the turn of the others.
  */
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, gt, inArray, isNull, ne, notInArray, or } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import type { TenantHandle, Tx } from '../client';
 import type { LedgerDeps } from '../ledger';
 import { withUserLock } from '../repos/locks';
 import {
   applicationAttempts,
+  applicationPackets,
   applicationRuns,
   applicationVisits,
   discoveryRuns,
@@ -107,12 +124,13 @@ export async function claimPass(
     }),
   );
 }
-async function hold(
+export async function hold(
   tx: Tx,
   h: TenantHandle,
   userId: string,
   pass: PassHold,
-  set: Partial<typeof applicationRuns.$inferInsert>,
+  set: PgUpdateSetSource<typeof applicationRuns>,
+  only?: SQL,
 ): Promise<boolean> {
   const rows = await tx
     .update(applicationRuns)
@@ -123,15 +141,32 @@ async function hold(
         eq(applicationRuns.id, pass.id),
         eq(applicationRuns.leaseToken, pass.token),
         isNull(applicationRuns.finishedAt),
+        only,
       ),
     )
     .returning({ id: applicationRuns.id });
   return rows.length === 1;
 }
-const longer = (deps: LedgerDeps) => ({ leaseUntil: new Date(deps.now().getTime() + LEASE_MS) });
-/** Asks whether the pass is still this worker's, and keeps it for longer. False: stop at once. */
-export const keepPass = (h: TenantHandle, userId: string, pass: PassHold, deps: LedgerDeps) =>
-  h.run((tx) => hold(tx, h, userId, pass, longer(deps)));
+export const longer = (deps: LedgerDeps) => ({
+  leaseUntil: new Date(deps.now().getTime() + LEASE_MS),
+});
+/**
+ * Takes one form out of what the pass may open, before it is opened. The count belongs to the pass,
+ * so a worker that takes over goes on from it. It says nothing about whose turn it is.
+ */
+export const takeForm = (
+  h: TenantHandle,
+  userId: string,
+  pass: PassHold,
+  max: number,
+  deps: LedgerDeps,
+): Promise<'taken' | 'spent' | 'lost'> =>
+  h.run(async (tx) => {
+    const n = applicationRuns.formsOpened;
+    const one = { ...longer(deps), formsOpened: sql`${n} + 1` };
+    if (await hold(tx, h, userId, pass, one, lt(n, max))) return 'taken';
+    return (await hold(tx, h, userId, pass, longer(deps))) ? 'spent' : 'lost';
+  });
 /** Writes down what became of one opening. False when the pass is not this worker's any more. */
 export const noteVisit = (
   h: TenantHandle,
@@ -185,12 +220,17 @@ export async function lastTurns(h: TenantHandle, userId: string) {
   );
 }
 
-/** The last visit of each opening, newest first. */
+/**
+ * The last visit of each opening, newest first. One by lead alone and one with its opening are about
+ * the same, so whichever came later counts.
+ */
 const newestOf = <T extends { openingId: string | null; leadId: string }>(rows: T[]): T[] => {
   const seen = new Set<string>();
   return rows.filter((v) => {
-    const key = v.openingId ?? v.leadId;
-    return !seen.has(key) && seen.add(key);
+    const keys = [v.leadId, ...(v.openingId ? [v.openingId] : [])];
+    const old = keys.some((k) => seen.has(k));
+    keys.forEach((k) => seen.add(k));
+    return !old;
   });
 };
 export async function latestPass(h: TenantHandle, userId: string) {
@@ -260,8 +300,15 @@ export async function waitingOpenings(h: TenantHandle, userId: string, deps: Led
       )
       .orderBy(desc(applicationVisits.at), desc(applicationVisits.id));
     const tried = await tx
-      .select({ id: applicationAttempts.openingId })
+      .select({ opening: applicationAttempts.openingId, lead: applicationPackets.leadId })
       .from(applicationAttempts)
+      .innerJoin(
+        applicationPackets,
+        and(
+          eq(applicationPackets.tenantId, applicationAttempts.tenantId),
+          eq(applicationPackets.id, applicationAttempts.packetId),
+        ),
+      )
       .where(
         and(
           eq(applicationAttempts.tenantId, h.tenantId),
@@ -269,9 +316,16 @@ export async function waitingOpenings(h: TenantHandle, userId: string, deps: Led
           ne(applicationAttempts.state, 'not_sent'),
         ),
       );
-    const done = new Set(tried.map((t) => t.id));
-    return newestOf(rows)
-      .filter((v) => !(v.openingId && done.has(v.openingId)))
+    const done = new Set(tried.flatMap((t) => [t.opening, t.lead]));
+    // Every pass reads every lead, so one that could not be read then is named again by the next.
+    const [full] = await tx
+      .select({ at: applicationRuns.startedAt })
+      .from(applicationRuns)
+      .where(and(own(h, userId), isNotNull(applicationRuns.finishedAt)))
+      .orderBy(desc(applicationRuns.startedAt))
+      .limit(1);
+    return newestOf(rows.filter((v) => v.openingId || !full || v.at >= full.at))
+      .filter((v) => !done.has(v.openingId ?? v.leadId))
       .map((v) => ({
         lead_id: v.leadId,
         packet_id: v.packetId,

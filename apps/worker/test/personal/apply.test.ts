@@ -963,7 +963,11 @@ describe('taken back while the form is filled in', () => {
   const granted = async (r: R) => {
     await give(r);
     const p = await r.prepare();
-    return (await apps.authorizeByGrant(r.d.handle, r.d.userId, p.id, r.d)).id;
+    const { handle: h, userId: u } = r.d;
+    const { run } = await discovery.claimRun(h, u, 's0', r.d);
+    await discovery.finishRun(h, u, run!, 'finished', r.d);
+    const pass = await apps.claimPass(h, u, r.d);
+    return (await apps.authorizeByGrant(h, u, p.id, pass!, r.d)).id;
   };
   const byOwner = async (r: R) => (await r.approve()).authorization_id;
   const short = async (r: R) => {
@@ -1126,5 +1130,62 @@ describe('taken back while the form is filled in', () => {
     const now = await apps.latestPass(r.d.handle, r.d.userId);
     expect(now).toMatchObject({ finished_at: null, counts: {} });
     expect(await apps.finishPass(r.d.handle, r.d.userId, other!, {}, r.d)).toBe(true);
+  });
+  it('sends nothing for a worker that lost the pass after it was allowed to', async () => {
+    const { r, discover } = await several(1);
+    await discover();
+    const real = apps.authorizeByGrant;
+    let other: apps.PassHold | null = null;
+    vi.spyOn(apps, 'authorizeByGrant').mockImplementationOnce(async (...a) => {
+      const word = await real(...a);
+      r.later(16 * 60_000);
+      other = await apps.claimPass(r.d.handle, r.d.userId, r.d);
+      return word;
+    });
+    expect(await sendCovered(r.d)).toEqual(['another run has taken this pass over']);
+    vi.restoreAllMocks();
+    expect(other).not.toBeNull();
+    expect([posts(), carries(), await r.attempts()]).toEqual([[], [], []]);
+    // The job is still there for whoever goes on with the pass.
+    r.later(16 * 60_000);
+    expect(await sendCovered(r.d)).toContain('acknowledged: 1');
+    expect(posts()).toHaveLength(1);
+  });
+  it('goes on with the forms that are left of the pass, not with 25 more', async () => {
+    const { r, discover } = await several(3);
+    page.fields = MOVE + QUESTION;
+    await discover();
+    const { handle: h, userId: u } = r.d;
+    const a = await apps.claimPass(h, u, r.d);
+    for (let i = 0; i < 24; i++) expect(await apps.takeForm(h, u, a!, 25, r.d)).toBe('taken');
+    r.later(16 * 60_000);
+    expect((await sendCovered(r.d)).sort()).toEqual([
+      'left for next time: 2',
+      'needs you: 1',
+      'verified: 3',
+    ]);
+    expect(opened()).toEqual(['1']);
+    // The next pass has its own 25, and those that were left come first.
+    end.got = [];
+    await discover();
+    expect(await sendCovered(r.d)).toContain('needs you: 3');
+    expect(opened()).toEqual(['2', '3', '1']);
+  });
+  it('has one current reason for a job that failed, then waited, then was sent', async () => {
+    const { r, all, discover, waiting } = await several(1);
+    const seen = async () => (await waiting()).map((w) => [w.lead_id, w.result]);
+    vi.spyOn(verification, 'currentDecision').mockRejectedValueOnce(new Error('not read'));
+    await discover();
+    expect(await sendCovered(r.d)).toEqual(['failed: 1']);
+    vi.restoreAllMocks();
+    expect([await seen(), opened()]).toEqual([[[all[0], 'failed']], []]);
+    page.fields = MOVE + QUESTION;
+    await discover();
+    await sendCovered(r.d);
+    expect(await seen()).toEqual([[all[0], 'needs_you']]);
+    page.fields = MOVE;
+    await discover();
+    expect(await sendCovered(r.d)).toContain('acknowledged: 1');
+    expect(await seen()).toEqual([]);
   });
 });

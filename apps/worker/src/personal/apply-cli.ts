@@ -56,7 +56,9 @@ export async function sendApproved(d: ApplyDeps, per_day = PER_DAY): Promise<str
     if (!p.authorization || d.stopped()) continue;
     try {
       const s = await sendApplication(d, { authorization_id: p.authorization.id, per_day });
-      said.push(`${s.state.replaceAll('_', ' ')}${s.detail ? `: ${s.detail}` : ''}`);
+      said.push(
+        `${s.state.replaceAll('_', ' ')}${s.detail ? `: ${s.detail.replaceAll('_', ' ')}` : ''}`,
+      );
     } catch (e) {
       said.push(`not sent: ${refusal(e)}`);
     }
@@ -79,12 +81,8 @@ const asksOf = (b: applications.PacketBody): string[] =>
     const asks = b.form.fields.find((f) => f.id === x.field_id)?.label ?? x.code;
     return [asks.replaceAll('_', ' ')];
   });
-/** One opening, start to end. Null when the pass was taken over before anything could be sent. */
-async function visit(
-  d: ApplyDeps,
-  leadId: string,
-  mine: () => Promise<boolean>,
-): Promise<Outcome | null> {
+/** One opening, start to end. */
+async function visit(d: ApplyDeps, leadId: string, pass: applications.PassHold): Promise<Outcome> {
   let packet_id: string | null = null;
   try {
     const p = await prepare(d, leadId);
@@ -92,8 +90,7 @@ async function visit(
     packet_id = p.packet.id;
     if (p.packet.body.blocks.length)
       return { packet_id, result: 'needs_you', why: null, asks: asksOf(p.packet.body) };
-    if (!(await mine())) return null;
-    const { id } = await applications.authorizeByGrant(d.handle, d.userId, packet_id, d);
+    const { id } = await applications.authorizeByGrant(d.handle, d.userId, packet_id, pass, d);
     const s = await sendApplication(d, { authorization_id: id, per_day: PER_DAY });
     const why = s.detail?.replaceAll('_', ' ') ?? null;
     return { packet_id, result: s.state, why, asks: [] };
@@ -119,7 +116,6 @@ export async function sendCovered(d: ApplyDeps, max = MAX_FORMS): Promise<string
   if (d.stopped()) return [NOT_NOW.stopped];
   const pass = await applications.claimPass(h, userId, d);
   if (!pass) return [NOT_NOW.pass];
-  const mine = () => applications.keepPass(h, userId, pass, d);
 
   const counts: Record<string, number> = {};
   const count = (k: string) => (counts[k] = (counts[k] ?? 0) + 1);
@@ -146,23 +142,27 @@ export async function sendCovered(d: ApplyDeps, max = MAX_FORMS): Promise<string
     // One that broke off goes on where it was.
     .filter(([key]) => turns.get(key)?.pass !== pass.id)
     .sort(([a], [b]) => (turns.get(a)?.at ?? 0) - (turns.get(b)?.at ?? 0));
-  let left = max;
+  let full = false;
   for (const [, at] of queue) {
-    if (left <= 0) {
+    if (d.stopped()) return [NOT_NOW.stopped];
+    if (!(await covers())) return [NOT_NOW.grant];
+    // Before the form is opened, so that a worker that takes over knows about it.
+    if (at.opening_id && !full) {
+      const form = await applications.takeForm(h, userId, pass, max, d);
+      if (form === 'lost') return [NOT_NOW.lost];
+      full = form === 'spent';
+    }
+    if (at.opening_id && full) {
       count('left_for_next_time');
       continue;
     }
-    if (d.stopped()) return [NOT_NOW.stopped];
-    if (!(await mine())) return [NOT_NOW.lost];
-    if (!(await covers())) return [NOT_NOW.grant];
-    left--;
-    const became: Outcome | null = at.opening_id
-      ? await visit(d, at.lead_id, mine)
+    const became: Outcome = at.opening_id
+      ? await visit(d, at.lead_id, pass)
       : { packet_id: null, result: 'failed', why: 'the lead could not be read', asks: [] };
-    if (!became || !(await applications.noteVisit(h, userId, pass, { ...at, ...became }, d)))
+    if (!(await applications.noteVisit(h, userId, pass, { ...at, ...became }, d)))
       return [NOT_NOW.lost];
     // Nothing more can be sent today, so no other form is opened for it.
-    if (became.why === 'daily limit') left = 0;
+    if (became.why === 'daily limit') full = true;
   }
   if (!(await applications.finishPass(h, userId, pass, counts, d))) return [NOT_NOW.lost];
   const all = Object.entries((await applications.latestPass(h, userId))!.counts);

@@ -940,8 +940,8 @@ export const applicationSuite: PersonalSuite = async (ctx) => {
       const [words, grants] = await live();
       check(
         '07-A',
-        'one attempt for each approved application and one under the standing permission',
-        now.counts.application_attempts === 3 && words === 3 && grants === 1,
+        'one attempt for each approval, one of them taken back, and one under the standing permission',
+        now.counts.application_attempts === 4 && words === 3 && grants === 1,
       );
       const root = dirname(ctx.home);
       const ledger = await ledgerFingerprint(ctx.home);

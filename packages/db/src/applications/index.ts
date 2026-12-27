@@ -5,21 +5,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  gt,
-  gte,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  ne,
-  or,
-  sql,
-} from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { dedupeKey, hasJobKey } from '@wma/shared';
 import type { LeadContext } from '@wma/shared/evaluation';
 import { planPacket, type FormField, type PacketPlan } from '@wma/shared/application';
@@ -36,6 +22,7 @@ import { employmentPostings } from '../ledger/identity';
 import { canonicalJson, lockLedger, normalizeName, sha256Hex } from '../ledger/util';
 import { freezeManifest, loadManifest } from '../owner-profile';
 import { withUserLock } from '../repos/locks';
+import { hold, longer, type PassHold } from './passes';
 import {
   applicationAttempts,
   applicationAuthorizations,
@@ -59,7 +46,17 @@ import { currentDecision } from '../verification';
 import { basis, grantBody, liveGrant, misfit, uncovered } from './grants';
 
 export * from './grants';
-export * from './passes';
+export {
+  claimPass,
+  finishPass,
+  lastTurns,
+  latestPass,
+  noteVisit,
+  takeForm,
+  waitingOpenings,
+  type PassHold,
+  type Visit,
+} from './passes';
 
 /** `/1` had neither the hidden values nor what each control sends, so it is not sent any more. */
 export const PACKET_SCHEMA = 'woma.packet/2';
@@ -140,6 +137,8 @@ export type RefusalCode =
   | 'daily_limit'
   | 'outside_grant'
   | 'attempt_lost'
+  /** Another worker has taken over the pass that asked. */
+  | 'pass_lost'
   | 'wrong_state'
   | 'receipt_mismatch';
 /** Nothing was sent and nothing may be, for this reason. */
@@ -379,16 +378,20 @@ export async function authorize(
 const GRANTED_MS = 3600_000;
 /**
  * Asks the standing permission for this packet. The answer is again a word for one packet, once.
- * Nothing else turns a decision about a lead into one to send.
+ * Nothing else turns a decision about a lead into one to send. It is for the worker that has the
+ * pass, and ends when another one takes that over.
  */
 export async function authorizeByGrant(
   h: TenantHandle,
   userId: string,
   packetId: string,
+  pass: PassHold,
   deps: LedgerDeps,
 ): Promise<{ id: string }> {
   return withUserLock(h, userId, (lh) =>
     lh.run(async (tx) => {
+      if (!(await hold(tx, lh, userId, pass, longer(deps))))
+        throw new ApplicationRefusedError('pass_lost');
       const g = await liveGrant(tx, h, userId, deps);
       if (!g) throw new ApplicationRefusedError('not_authorized');
       const p = await packet(tx, h, userId, packetId);
@@ -405,6 +408,8 @@ export async function authorizeByGrant(
           userId,
           packetId,
           grantId: g.id,
+          runId: pass.id,
+          runToken: pass.token,
           expiresAt: new Date(end),
         })
         .returning();
@@ -509,7 +514,12 @@ async function maySend(
   if (!auth || auth.revokedAt || auth.expiresAt <= deps.now()) return refuse('not_authorized');
   // Read again, not trusted from when the word was given.
   const g = auth.grantId ? await liveGrant(tx, lh, userId, deps, auth.grantId) : null;
-  if (auth.grantId && !g) return refuse('not_authorized');
+  if (auth.grantId) {
+    if (!g || !auth.runId || !auth.runToken) return refuse('not_authorized');
+    // Keeps the pass for longer than the attempt, so nobody takes over while this one is under way.
+    const pass = { id: auth.runId, token: auth.runToken };
+    if (!(await hold(tx, lh, userId, pass, longer(deps)))) return refuse('pass_lost');
+  }
   const p = await packet(tx, lh, userId, auth.packetId);
   const b = bodyOf(p);
   if (sha256Hex(canonicalJson(b)) !== p.sha256) return refuse('packet_replaced');
@@ -1064,18 +1074,17 @@ export async function listAttempts(h: TenantHandle, userId: string) {
       userId,
       acknowledged.map(({ a }) => linkKey(a.id)),
     );
-    const granted = new Set(
+    const words = new Map(
       (
         await tx
-          .select({ id: applicationAuthorizations.id })
+          .select({
+            id: applicationAuthorizations.id,
+            grantId: applicationAuthorizations.grantId,
+            revokedAt: applicationAuthorizations.revokedAt,
+          })
           .from(applicationAuthorizations)
-          .where(
-            and(
-              mine(applicationAuthorizations, h, userId),
-              isNotNull(applicationAuthorizations.grantId),
-            ),
-          )
-      ).map((x) => x.id),
+          .where(mine(applicationAuthorizations, h, userId))
+      ).map((x) => [x.id, x]),
     );
     return rows.map(({ a, p }) => ({
       id: a.id,
@@ -1087,7 +1096,10 @@ export async function listAttempts(h: TenantHandle, userId: string) {
       state: a.state as AttemptState,
       packet: { revision: p.revision, sha256: p.sha256 },
       authorization_id: a.authorizationId,
-      by_grant: granted.has(a.authorizationId),
+      by_grant: !!words.get(a.authorizationId)!.grantId,
+      /** Only while it is under way: afterwards it changes nothing. */
+      taken_back:
+        ['reserved', 'sending'].includes(a.state) && !!words.get(a.authorizationId)!.revokedAt,
       sending_at: a.sendingAt?.toISOString() ?? null,
       receipt: a.receipt as Receipt | null,
       activity_id: a.activityId,

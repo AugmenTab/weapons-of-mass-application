@@ -31,6 +31,9 @@ export interface Packet {
 }
 export interface Attempt {
   by_grant: boolean;
+  authorization_id: string;
+  /** The owner took the approval back while this was under way. */
+  taken_back: boolean;
   id: string;
   lead_id: string;
   employer: string;
@@ -76,6 +79,11 @@ const STATE: Record<string, string> = {
   refused: 'Not accepted',
   unknown: 'Unclear whether it arrived. It is not sent again',
   not_sent: 'Not sent',
+};
+/** Reasons that are kept as a code. The others are words already. */
+const DETAIL: Record<string, string> = {
+  not_authorized: 'the approval ended before it left',
+  pass_lost: 'another run had taken over',
 };
 const when = (iso: string) => new Date(iso).toLocaleString();
 
@@ -263,13 +271,14 @@ function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
         )}{' '}
         {a.activity_id && <Link to={`/ledger/activities/${a.activity_id}`}>Entry in history</Link>}
       </p>
+      {['reserved', 'sending'].includes(a.state) && <UnderWay a={a} act={act} />}
       <details>
         <summary>What happened</summary>
         <ul>
           {a.events.map((e, i) => (
             <li key={i}>
               {when(e.at)}: {STATE[e.state] ?? e.state}
-              {e.detail && ` (${e.detail})`}
+              {e.detail && ` (${DETAIL[e.detail] ?? e.detail.replaceAll('_', ' ')})`}
             </li>
           ))}
         </ul>
@@ -284,6 +293,21 @@ function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
       )}
       {a.state === 'unknown' && <Settle a={a} act={act} />}
     </article>
+  );
+}
+
+/** What can still be done while it is filled in. Once the form has left, nothing calls it back. */
+function UnderWay({ a, act }: { a: Attempt; act: Act }) {
+  if (a.by_grant) return <p>To stop it before it leaves, turn off the permission above.</p>;
+  if (a.taken_back)
+    return <p>You took your approval back. Unless the form had already left, it is not sent.</p>;
+  return (
+    <p>
+      You can still stop it until the form leaves.{' '}
+      <button type="button" onClick={() => act(`/authorizations/${a.authorization_id}/revoke`)}>
+        Take back
+      </button>
+    </p>
   );
 }
 

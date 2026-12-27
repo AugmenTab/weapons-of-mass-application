@@ -40,11 +40,11 @@ Off until you turn it on under **Applications**, and off again by itself. You sa
 - which of your facts and answers may be given away. Nothing is ticked for you
 - how many a day, at most five, and for how many days, at most thirty
 
-It covers only that, only Lever forms, and only with the resume, the profile and the rules of that moment. When you approve any change to your profile, or file another resume (also the same file under another name), it covers nothing until you give it again. If something changes while you look at the choices, nothing is allowed and you decide again. **Turn off** also stops one that is already filled in, up to the moment it leaves. The same is true when you take back your approval for a single one, or when its time runs out.
+It covers only that, only Lever forms, and only with the resume, the profile and the rules of that moment. When you approve any change to your profile, or file another resume (also the same file under another name), it covers nothing until you give it again. If something changes while you look at the choices, nothing is allowed and you decide again. **Turn off** also stops one that is already filled in, up to the moment it leaves. The same is true when you take back your approval for a single one, or when its time runs out. While a single one is being filled in, **Take back** is with it under *Attempts*.
 
 The daily timer of [discovery.md](discovery.md) then runs `pnpm personal:apply auto` after reading the sources. For every opening that is verified today and was not tried before, it opens the form, puts the version together and asks the permission. What is not covered, or has a question for you, waits under **Applications** like any other. One that fails costs only itself. There is one pass for each discovery run, and the page shows what the last one came to. *Waiting for you* names every job a pass could not send, with the reason and the question it is about, until it is sent or was not verified for two weeks.
 
-A pass opens at most 25 forms. Jobs that had no turn yet come first, then those whose turn was longest ago, so jobs that wait for you do not hold up the others.
+A pass opens at most 25 forms, also when it breaks off and another run goes on with it. Jobs that had no turn yet come first, then those whose turn was longest ago, so jobs that wait for you do not hold up the others.
 
 Every limit and check of an application you approve yourself applies here as well. The daily limit counts both kinds.
 
