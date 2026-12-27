@@ -53,7 +53,13 @@ export const nameFact = (value = 'Robin Placeholder') => ({
   field: 'name',
   value,
 });
-export async function fileResume(o: Owner, root: string, deps: Deps, bytes: Buffer = PDF) {
+export async function fileResume(
+  o: Owner,
+  root: string,
+  deps: Deps,
+  bytes: Buffer = PDF,
+  display_name = 'resume.pdf',
+) {
   const staged = await ledger.stageEvidence(root, Readable.from([bytes]), 'application/pdf');
   const f = await ledger.createEvidence(
     o.handle,
@@ -64,7 +70,7 @@ export async function fileResume(o: Owner, root: string, deps: Deps, bytes: Buff
       idempotency_key: `rq-${randomUUID()}`,
       domain: 'employment',
       label: 'resume',
-      display_name: 'resume.pdf',
+      display_name,
     },
     deps,
   );

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applications as apps, ledger, verification } from '@wma/db';
+import { applications as apps, discovery, ledger, verification } from '@wma/db';
 import {
   approveMore,
   LEVER,
@@ -11,6 +11,7 @@ import {
   readyOwner,
 } from '../../../../packages/db/test/application-fixture';
 import { setupEnv, type TestEnv } from '../../../../packages/db/test/helpers';
+import { addLead, verifyAll } from '../../../../packages/db/test/verification-fixture';
 import { MOVE, openEndpoint, parts, RECEIVED, type Answer, type FormPage } from './endpoint';
 import { prepare, sayPrepared, sendApproved, sendCovered } from '../../src/personal/apply-cli';
 import {
@@ -96,6 +97,7 @@ async function ready() {
     );
   return {
     d,
+    o,
     lead: lead.id,
     prepare,
     approve,
@@ -940,4 +942,189 @@ it('keeps the number of the site in the receipt, the history and the file', asyn
   for await (const part of file.stream) text += String(part);
   expect(text).toContain('Receipt number: JUNIPER-1234\n');
   expect(text).toContain('Confirmation number: JUNIPER-1234\n');
+});
+
+describe('taken back while the form is filled in', () => {
+  const ALLOW = {
+    employers: 'verified',
+    items: [
+      { section: 'facts', id: 'my-name' },
+      { section: 'facts', id: 'my-mail' },
+      { section: 'answers', id: 'move' },
+    ],
+    per_day: 5,
+    days: 7,
+  };
+  type R = Awaited<ReturnType<typeof ready>>;
+  const give = async ({ d }: R) => {
+    const { version } = await apps.grantOptions(d.handle, d.userId, d);
+    await apps.grant(d.handle, d.userId, { version, ...ALLOW }, d);
+  };
+  const granted = async (r: R) => {
+    await give(r);
+    const p = await r.prepare();
+    return (await apps.authorizeByGrant(r.d.handle, r.d.userId, p.id, r.d)).id;
+  };
+  const byOwner = async (r: R) => (await r.approve()).authorization_id;
+  const short = async (r: R) => {
+    const p = await r.prepare();
+    const expires_at = new Date(r.d.now().getTime() + 5 * 60_000).toISOString();
+    const said = { sha256: p.sha256, expires_at };
+    return (await apps.authorize(r.d.handle, r.d.userId, p.id, said, r.d)).id;
+  };
+  it.each<[string, (r: R) => Promise<string>, (r: R, id: string) => unknown, string | null]>([
+    ['nothing happens', granted, () => {}, null],
+    [
+      'the permission is turned off',
+      granted,
+      (r) => apps.revokeGrant(r.d.handle, r.d.userId, r.d),
+      'not_authorized',
+    ],
+    ['the permission is replaced', granted, give, 'not_authorized'],
+    [
+      'the approval is taken back',
+      byOwner,
+      (r, id) => apps.revoke(r.d.handle, r.d.userId, id, r.d),
+      'not_authorized',
+    ],
+    ['its time runs out', short, (r) => r.later(6 * 60_000), 'not_authorized'],
+  ])('%s', async (_n, word, change, detail) => {
+    // The page waits a moment after the button, with everything typed.
+    page.script = `document.forms[0].addEventListener('submit', (e) => {
+      e.preventDefault(); setTimeout(() => e.target.submit(), 1500); });`;
+    const r = await ready();
+    const authorization_id = await word(r);
+    const going = sendApplication(r.d, { authorization_id, per_day: 5 });
+    // The check before typing has passed once this is on record.
+    for (let i = 0; i < 200 && (await r.attempts())[0]?.state !== 'sending'; i++)
+      await new Promise((go) => setTimeout(go, 20));
+    expect((await r.attempts())[0]).toMatchObject({ state: 'sending' });
+    await change(r, authorization_id);
+    const sent = await going;
+    if (detail === null) {
+      expect([sent.state, posts().length]).toEqual(['acknowledged', 1]);
+      return;
+    }
+    expect(sent).toMatchObject({ state: 'not_sent', detail });
+    expect([posts(), carries(), await r.history()]).toEqual([[], [], []]);
+  });
+
+  /** More verified openings of the same employer, the oldest first, and a run to follow. */
+  const several = async (n: number) => {
+    const r = await ready();
+    const all = [r.lead];
+    for (let i = 2; i <= n; i++) {
+      const url = LEVER.url.replace(/1$/, String(i));
+      // The order of the leads is the one of the real clock.
+      const lead = await addLead(r.o, r.d, url);
+      await verifyAll(r.o, r.d, lead, { ...LEVER, url });
+      const v = await verification.verify(r.o.handle, r.o.userId, lead.id, r.d);
+      expect(v.standing).toBe('verified');
+      all.push(lead.id);
+    }
+    await give(r);
+    let runs = 0;
+    const discover = async () => {
+      const { run } = await discovery.claimRun(r.o.handle, r.o.userId, `s${++runs}`, r.d);
+      await discovery.finishRun(r.o.handle, r.o.userId, run!, 'finished', r.d);
+    };
+    const waiting = () => apps.waitingOpenings(r.o.handle, r.o.userId, r.d);
+    return { r, all, discover, waiting };
+  };
+  const QUESTION = '<label>Shoe size ✱ <input name="shoe" required></label>';
+  const opened = () =>
+    end.got.filter((g) => g.method === 'GET' && /apply$/.test(g.path)).map((g) => g.path.at(-7));
+
+  it('gives every opening its turn, though the first ones stay unresolved', async () => {
+    const { r, all, discover, waiting } = await several(4);
+    end.page = (path: string) => ({
+      ...page,
+      fields: path.endsWith('4/apply') ? MOVE : MOVE + QUESTION,
+    });
+    await discover();
+    expect((await sendCovered(r.d, 2)).sort()).toEqual([
+      'left for next time: 2',
+      'needs you: 2',
+      'verified: 4',
+    ]);
+    expect([opened(), posts()]).toEqual([['1', '2'], []]);
+    expect((await waiting()).map((w) => w.lead_id)).toEqual([all[1], all[0]]);
+    end.got = [];
+    await discover();
+    expect(await sendCovered(r.d, 2)).toContain('acknowledged: 1');
+    expect(posts().map((g) => g.path.at(-7))).toEqual(['4']);
+    expect(new Set(opened())).toEqual(new Set(['3', '4']));
+    // Then those whose turn was longest ago.
+    end.got = [];
+    await discover();
+    await sendCovered(r.d, 2);
+    expect(opened()).toEqual(['1', '2']);
+    expect((await waiting()).map((w) => w.lead_id).sort()).toEqual(all.slice(0, 3).sort());
+  });
+  it('keeps the turn of one that the limit of the day stopped', async () => {
+    const { r, discover } = await several(3);
+    const { version } = await apps.grantOptions(r.d.handle, r.d.userId, r.d);
+    await apps.grant(r.d.handle, r.d.userId, { version, ...ALLOW, per_day: 1 }, r.d);
+    await discover();
+    expect((await sendCovered(r.d)).sort()).toEqual([
+      'acknowledged: 1',
+      'left for next time: 1',
+      'not sent: 1',
+      'verified: 3',
+    ]);
+    const turns = await apps.lastTurns(r.d.handle, r.d.userId);
+    expect([turns.size, posts().length]).toEqual([1, 1]);
+  });
+  it('names each opening that failed, beside one that was sent', async () => {
+    const { r, all, discover, waiting } = await several(3);
+    const SALARY = 'What salary do you expect?';
+    await r.answerToo(SALARY, '100000');
+    for (const lead of all) await verification.verify(r.d.handle, r.d.userId, lead, r.d);
+    await give(r);
+    end.page = (path: string) => ({
+      ...page,
+      fields: path.endsWith('1/apply')
+        ? `${MOVE}<div class="captcha"></div>`
+        : path.endsWith('2/apply')
+          ? `${MOVE}<label>${SALARY} ✱ <input name="salary" required></label>`
+          : MOVE,
+    });
+    await discover();
+    expect((await sendCovered(r.d)).sort()).toEqual([
+      'acknowledged: 1',
+      'not prepared: 1',
+      'not sent: 1',
+      'verified: 3',
+    ]);
+    const list = await waiting();
+    expect(list).toMatchObject([
+      { lead_id: all[1], result: 'not_sent', why: 'item not covered', asks: [SALARY] },
+      {
+        lead_id: all[0],
+        packet_id: null,
+        result: 'not_prepared',
+        why: 'the form asks to prove a person is there',
+      },
+    ]);
+    expect(JSON.stringify(list)).not.toMatch(/100000|Placeholder|robin/i);
+  });
+  it('lets a worker that slept through its time neither send nor finish', async () => {
+    const { r, discover } = await several(2);
+    await discover();
+    const real = apps.prepare;
+    let other: apps.PassHold | null = null;
+    vi.spyOn(apps, 'prepare').mockImplementationOnce(async (...a) => {
+      const p = await real(...a);
+      r.later(16 * 60_000);
+      other = await apps.claimPass(r.d.handle, r.d.userId, r.d);
+      return p;
+    });
+    expect(await sendCovered(r.d)).toEqual(['another run has taken this pass over']);
+    vi.restoreAllMocks();
+    expect(other).not.toBeNull();
+    expect([posts(), await r.attempts()]).toEqual([[], []]);
+    const now = await apps.latestPass(r.d.handle, r.d.userId);
+    expect(now).toMatchObject({ finished_at: null, counts: {} });
+    expect(await apps.finishPass(r.d.handle, r.d.userId, other!, {}, r.d)).toBe(true);
+  });
 });

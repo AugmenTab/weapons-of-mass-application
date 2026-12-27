@@ -57,12 +57,13 @@ export function applicationRoutes(filesDir: string | null | undefined): Hono<Per
       attempts: await applications.listAttempts(handle, userId),
       grant: await applications.currentGrant(handle, userId, deps(c)),
       last_pass: await applications.latestPass(handle, userId),
+      waiting: await applications.waitingOpenings(handle, userId, deps(c)),
     });
   });
   r.get('/grant/options', async (c) => {
     const { handle, userId } = c.get('session');
-    const { resume, items } = await applications.grantOptions(handle, userId, deps(c));
-    return c.json({ resume, items });
+    const can = await applications.grantOptions(handle, userId, deps(c));
+    return c.json({ version: can.version, resume: can.resume, items: can.items });
   });
   r.post('/grant', async (c) => {
     const { handle, userId } = c.get('session');
@@ -73,7 +74,7 @@ export function applicationRoutes(filesDir: string | null | undefined): Hono<Per
       const message =
         e.code === 'no_resume'
           ? 'File your resume as evidence first, as a PDF with the label Resume.'
-          : 'Your profile changed. Look at the list again.';
+          : 'Your profile, your resume or the rules changed while this page was open. Nothing was allowed. Look at the choices again.';
       return c.json({ code: e.code, message }, 409);
     }
   });

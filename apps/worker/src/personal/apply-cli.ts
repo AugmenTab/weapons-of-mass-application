@@ -66,69 +66,108 @@ export async function sendApproved(d: ApplyDeps, per_day = PER_DAY): Promise<str
 
 /** Forms opened in one pass at most. */
 const MAX_FORMS = 25;
-const NOT_NOW: Record<string, string> = {
+const NOT_NOW = {
   grant: 'off: there is no standing permission, or it no longer covers anything',
   pass: 'nothing new since the last pass',
+  lost: 'another run has taken this pass over',
   stopped: 'stopped',
 };
+type Outcome = Omit<applications.Visit, 'lead_id' | 'opening_id'>;
+/** What an open point is about: the question, without what the page may have filled in. */
+const asksOf = (b: applications.PacketBody): string[] =>
+  b.blocks.flatMap((x) => {
+    const asks = b.form.fields.find((f) => f.id === x.field_id)?.label ?? x.code;
+    return [asks.replaceAll('_', ' ')];
+  });
+/** One opening, start to end. Null when the pass was taken over before anything could be sent. */
+async function visit(
+  d: ApplyDeps,
+  leadId: string,
+  mine: () => Promise<boolean>,
+): Promise<Outcome | null> {
+  let packet_id: string | null = null;
+  try {
+    const p = await prepare(d, leadId);
+    if (!p.packet) return { packet_id, result: 'not_prepared', why: p.why, asks: [] };
+    packet_id = p.packet.id;
+    if (p.packet.body.blocks.length)
+      return { packet_id, result: 'needs_you', why: null, asks: asksOf(p.packet.body) };
+    if (!(await mine())) return null;
+    const { id } = await applications.authorizeByGrant(d.handle, d.userId, packet_id, d);
+    const s = await sendApplication(d, { authorization_id: id, per_day: PER_DAY });
+    const why = s.detail?.replaceAll('_', ' ') ?? null;
+    return { packet_id, result: s.state, why, asks: [] };
+  } catch (e) {
+    if (e instanceof applications.ApplicationRefusedError)
+      return { packet_id, result: 'not_sent', why: refusal(e), asks: e.asks };
+    if (e instanceof FormStop) return { packet_id, result: 'not_sent', why: e.why, asks: [] };
+    return { packet_id, result: 'failed', why: null, asks: [] };
+  }
+}
 /**
- * One pass without the owner, after a discovery run: prepares every verified opening, asks the
- * standing permission for each, and sends what it covers. One that fails costs only itself.
+ * One pass without the owner, after a discovery run: prepares verified openings, asks the standing
+ * permission for each, and sends what it covers. One that fails costs only itself. Those that had
+ * no turn yet come first, then those whose turn was longest ago, so none waits behind the others.
  */
-export async function sendCovered(d: ApplyDeps): Promise<string[]> {
+export async function sendCovered(d: ApplyDeps, max = MAX_FORMS): Promise<string[]> {
   const { handle: h, userId } = d;
   // Leftovers of a crash are settled whether or not anything may be sent.
   await applications.recover(h, userId, d);
   await applications.fileMissingReceipts(h, userId, d.evidenceRoot, d);
-  if (!(await applications.currentGrant(h, userId, d))?.covers) return [NOT_NOW.grant!];
-  if (d.stopped()) return [NOT_NOW.stopped!];
+  const covers = async () => !!(await applications.currentGrant(h, userId, d))?.covers;
+  if (!(await covers())) return [NOT_NOW.grant];
+  if (d.stopped()) return [NOT_NOW.stopped];
   const pass = await applications.claimPass(h, userId, d);
-  if (!pass) return [NOT_NOW.pass!];
+  if (!pass) return [NOT_NOW.pass];
+  const mine = () => applications.keepPass(h, userId, pass, d);
 
   const counts: Record<string, number> = {};
   const count = (k: string) => (counts[k] = (counts[k] ?? 0) + 1);
-  const seen = new Set(
+  const tried = new Set(
     (await applications.listAttempts(h, userId))
       .filter((a) => a.state !== 'not_sent')
       .map((a) => a.opening_id),
   );
-  let forms = 0;
+  const found = new Map<string, { lead_id: string; opening_id: string | null }>();
   for (const lead of (await leads.listLeads(h, userId, d)).reverse()) {
-    if (d.stopped()) return [NOT_NOW.stopped!];
     try {
       const v = await verification.currentDecision(h, userId, lead.id, d);
       const opening = v?.standing === 'verified' ? v.result.opening_id : null;
-      if (!opening) continue;
+      if (!opening || found.has(opening)) continue;
       count('verified');
-      if (seen.has(opening)) {
-        count('already_tried');
-        continue;
-      }
-      seen.add(opening);
-      if (++forms > MAX_FORMS) {
-        count('left_for_next_time');
-        continue;
-      }
-      const p = await prepare(d, lead.id);
-      if (!p.packet) {
-        count(`not_prepared.${p.why}`);
-        continue;
-      }
-      if (p.packet.body.blocks.length) {
-        count('needs_you');
-        continue;
-      }
-      const { id } = await applications.authorizeByGrant(h, userId, p.packet.id, d);
-      const s = await sendApplication(d, { authorization_id: id, per_day: PER_DAY });
-      count(s.state);
-    } catch (e) {
-      const known = e instanceof FormStop || e instanceof applications.ApplicationRefusedError;
-      count(known ? `not_sent.${refusal(e)}` : 'failed');
+      if (tried.has(opening)) count('already_tried');
+      else found.set(opening, { lead_id: lead.id, opening_id: opening });
+    } catch {
+      found.set(lead.id, { lead_id: lead.id, opening_id: null });
     }
   }
-  await applications.finishPass(h, userId, pass, counts, d);
-  return Object.entries(counts).length
-    ? Object.entries(counts).map(([k, n]) => `${k.replaceAll('_', ' ')}: ${n}`)
+  const turns = await applications.lastTurns(h, userId);
+  const queue = [...found]
+    // One that broke off goes on where it was.
+    .filter(([key]) => turns.get(key)?.pass !== pass.id)
+    .sort(([a], [b]) => (turns.get(a)?.at ?? 0) - (turns.get(b)?.at ?? 0));
+  let left = max;
+  for (const [, at] of queue) {
+    if (left <= 0) {
+      count('left_for_next_time');
+      continue;
+    }
+    if (d.stopped()) return [NOT_NOW.stopped];
+    if (!(await mine())) return [NOT_NOW.lost];
+    if (!(await covers())) return [NOT_NOW.grant];
+    left--;
+    const became: Outcome | null = at.opening_id
+      ? await visit(d, at.lead_id, mine)
+      : { packet_id: null, result: 'failed', why: 'the lead could not be read', asks: [] };
+    if (!became || !(await applications.noteVisit(h, userId, pass, { ...at, ...became }, d)))
+      return [NOT_NOW.lost];
+    // Nothing more can be sent today, so no other form is opened for it.
+    if (became.why === 'daily limit') left = 0;
+  }
+  if (!(await applications.finishPass(h, userId, pass, counts, d))) return [NOT_NOW.lost];
+  const all = Object.entries((await applications.latestPass(h, userId))!.counts);
+  return all.length
+    ? all.map(([k, n]) => `${k.replaceAll('_', ' ')}: ${n}`)
     : ['no verified opening'];
 }
 

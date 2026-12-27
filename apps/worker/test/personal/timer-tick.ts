@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { personalPaths } from '@wma/db/ops';
 import { units } from '../../src/personal/timer';
 import { MOVE, openEndpoint, parts } from './endpoint';
-import { MIXED_SETTINGS, NEW_QUESTION } from './mixed';
+import { LICENCE, MIXED_SETTINGS, NEW_QUESTION, NOT_ALLOWED, PERSON_ONLY } from './mixed';
 
 /**
  * What the timer does once, against a throwaway instance: the commands of the unit file as it would
@@ -16,10 +16,16 @@ const home = process.env.WMA_HOME!;
 const worker = resolve(import.meta.dirname, '../..');
 const dir = mkdtempSync(join(folder!, 'tick-'));
 const end = await openEndpoint(dir);
+const asking = (question: string, name: string) =>
+  MOVE.replace('Are you open to relocation?', question).replaceAll('"move"', `"${name}"`);
 end.page = (path) => ({
   fields: path.endsWith(NEW_QUESTION)
-    ? `${MOVE}${MOVE.replace('Are you open to relocation?', 'Do you hold a clearance?').replaceAll('"move"', '"clearance"')}`
-    : MOVE,
+    ? MOVE + asking('Do you hold a clearance?', 'clearance')
+    : path.endsWith(NOT_ALLOWED)
+      ? MOVE + asking(LICENCE, 'licence')
+      : path.endsWith(PERSON_ONLY)
+        ? `${MOVE}<div class="captcha"></div>`
+        : MOVE,
   script: '',
   after: '',
 });

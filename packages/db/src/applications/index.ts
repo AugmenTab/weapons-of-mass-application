@@ -41,9 +41,7 @@ import {
   applicationAuthorizations,
   applicationEvents,
   applicationPackets,
-  applicationRuns,
   applications,
-  discoveryRuns,
   jobs,
   ledgerBlobs,
   ledgerEvidence,
@@ -58,9 +56,10 @@ import {
   users,
 } from '../schema';
 import { currentDecision } from '../verification';
-import { grantBody, liveGrant, misfit } from './grants';
+import { basis, grantBody, liveGrant, misfit, uncovered } from './grants';
 
 export * from './grants';
+export * from './passes';
 
 /** `/1` had neither the hidden values nor what each control sends, so it is not sent any more. */
 export const PACKET_SCHEMA = 'woma.packet/2';
@@ -149,6 +148,8 @@ export class ApplicationRefusedError extends Error {
     readonly code: RefusalCode,
     /** For `outside_grant`: what is not covered. */
     readonly detail: string | null = null,
+    /** The questions it is about. Never what would be answered. */
+    readonly asks: string[] = [],
   ) {
     super(`application refused: ${code}`);
     this.name = 'ApplicationRefusedError';
@@ -430,9 +431,14 @@ async function covered(
       ),
     )
     .where(and(eq(openings.tenantId, lh.tenantId), eq(openings.id, p.openingId)));
-  const { revisions } = await freezeManifest(lh, userId, day(deps.now()));
-  const why = misfit(grantBody(g), bodyOf(p), { domain: org?.domain ?? null, revisions });
-  if (why) throw new ApplicationRefusedError('outside_grant', why);
+  const now = { domain: org?.domain ?? null, ...(await basis(lh, userId, deps)) };
+  const why = misfit(grantBody(g), bodyOf(p), now);
+  if (why)
+    throw new ApplicationRefusedError(
+      'outside_grant',
+      why,
+      why === 'item_not_covered' ? uncovered(grantBody(g), bodyOf(p)) : [],
+    );
 }
 
 /** Takes the word for a packet back, whichever one was named: none for that packet is left. */
@@ -721,6 +727,26 @@ export async function begin(
       sendingAt: now,
       leaseUntil: new Date(now.getTime() + ATTEMPT_LEASE_MS),
     });
+  });
+}
+
+/**
+ * Asked once more when the filled form is about to leave: whether everything still holds, above all
+ * that the word or the permission was not taken back, replaced or over by now.
+ */
+export async function mayLeave(
+  h: TenantHandle,
+  userId: string,
+  id: string,
+  token: string,
+  deps: LedgerDeps,
+): Promise<void> {
+  await locked(h, userId, async (tx, lh) => {
+    const a = await attempt(tx, h, userId, id);
+    if (a.leaseToken !== token || !a.leaseUntil || a.leaseUntil <= deps.now())
+      throw new ApplicationRefusedError('attempt_lost');
+    if (a.state !== 'sending') throw new ApplicationRefusedError('wrong_state');
+    await maySend(tx, lh, userId, a.authorizationId, a.id, deps);
   });
 }
 
@@ -1131,85 +1157,4 @@ export async function settleByOwner(
     text: said.text,
   };
   return settle(h, userId, id, { state: 'acknowledged', receipt }, deps);
-}
-
-/** A pass that broke off is taken over after this long. */
-const RUN_LEASE_MS = 15 * 60_000;
-const ownRun = (h: TenantHandle, userId: string) =>
-  and(eq(applicationRuns.tenantId, h.tenantId), eq(applicationRuns.userId, userId));
-/**
- * The pass after the newest finished discovery run, for one worker. Null when it was made, another
- * worker is at it, or nothing was read yet.
- */
-export async function claimPass(
-  h: TenantHandle,
-  userId: string,
-  deps: LedgerDeps,
-): Promise<string | null> {
-  return withUserLock(h, userId, (lh) =>
-    lh.run(async (tx) => {
-      const [run] = await tx
-        .select({ id: discoveryRuns.id })
-        .from(discoveryRuns)
-        .where(
-          and(
-            eq(discoveryRuns.tenantId, h.tenantId),
-            eq(discoveryRuns.userId, userId),
-            inArray(discoveryRuns.status, ['finished', 'partial']),
-          ),
-        )
-        .orderBy(desc(discoveryRuns.startedAt), desc(discoveryRuns.id))
-        .limit(1);
-      if (!run) return null;
-      const now = deps.now();
-      const [mineNow] = await tx
-        .insert(applicationRuns)
-        .values({ tenantId: h.tenantId, userId, discoveryRunId: run.id, startedAt: now })
-        .onConflictDoUpdate({
-          target: [
-            applicationRuns.tenantId,
-            applicationRuns.userId,
-            applicationRuns.discoveryRunId,
-          ],
-          set: { startedAt: now },
-          setWhere: and(
-            isNull(applicationRuns.finishedAt),
-            lt(applicationRuns.startedAt, new Date(now.getTime() - RUN_LEASE_MS)),
-          ),
-        })
-        .returning({ id: applicationRuns.id });
-      return mineNow?.id ?? null;
-    }),
-  );
-}
-export async function finishPass(
-  h: TenantHandle,
-  userId: string,
-  id: string,
-  counts: Record<string, number>,
-  deps: LedgerDeps,
-) {
-  await h.run((tx) =>
-    tx
-      .update(applicationRuns)
-      .set({ finishedAt: deps.now(), counts })
-      .where(and(ownRun(h, userId), eq(applicationRuns.id, id))),
-  );
-}
-export async function latestPass(h: TenantHandle, userId: string) {
-  const [r] = await h.run((tx) =>
-    tx
-      .select()
-      .from(applicationRuns)
-      .where(ownRun(h, userId))
-      .orderBy(desc(applicationRuns.startedAt))
-      .limit(1),
-  );
-  return r
-    ? {
-        started_at: r.startedAt.toISOString(),
-        finished_at: r.finishedAt?.toISOString() ?? null,
-        counts: r.counts as Record<string, number>,
-      }
-    : null;
 }

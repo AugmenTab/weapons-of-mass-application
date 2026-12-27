@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom';
 import { request } from '../../api';
 import { explain, Problem } from '../leads/shared';
-import { StandingPermission, type Grant, type Pass } from './StandingPermission';
+import { StandingPermission, type Grant, type Pass, type Waiting } from './StandingPermission';
 
 interface Entry {
   field_id: string;
@@ -46,6 +46,7 @@ interface Data {
   attempts: Attempt[];
   grant: Grant | null;
   last_pass: Pass | null;
+  waiting: Waiting[];
 }
 const A = '/api/sending';
 const post = (path: string, json: object) => request<unknown>('POST', `${A}${path}`, { json });
@@ -124,7 +125,14 @@ export function ApplicationsPage() {
           p.outdated ? <OldPacket key={p.id} p={p} /> : <PacketCard key={p.id} p={p} act={act} />,
         )}
       </section>
-      {data && <StandingPermission grant={data.grant} pass={data.last_pass} act={act} />}
+      {data && (
+        <StandingPermission
+          grant={data.grant}
+          pass={data.last_pass}
+          waiting={data.waiting ?? []}
+          act={act}
+        />
+      )}
       <section className="stack" aria-label="Attempts">
         <h2>Attempts</h2>
         {data?.attempts.length === 0 && <p className="muted">None yet.</p>}

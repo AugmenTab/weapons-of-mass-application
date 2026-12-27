@@ -205,6 +205,11 @@ describe('upgrade of an instance already in use', () => {
     ['before phase 06b', '0031_discovery', []],
     ['before phase 07', '0032_by_rule', ['application_packets', 'application_attempts']],
     ['before phase 08b', '0033_applications', ['application_grants', 'application_runs']],
+    [
+      'before a pass kept what became of each opening',
+      '0035_evidence_not_listing',
+      ['application_visits'],
+    ],
   ])(
     '%s: adds tables only, and every earlier row keeps every byte',
     async (_n, tag, expected) => {

@@ -73,6 +73,7 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         'application_grants',
         'application_packets',
         'application_runs',
+        'application_visits',
         'applications',
         'ats_credentials',
         'captcha_requests',

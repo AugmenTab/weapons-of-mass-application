@@ -221,22 +221,26 @@ const vi_wait = async (ok: () => boolean) => {
   for (let i = 0; i < 50 && !ok(); i++) await new Promise((r) => setTimeout(r, 20));
 };
 
-it('gives a standing permission only for what the owner ticked', async () => {
+it('gives a standing permission only for what the owner ticked and saw', async () => {
   const sent: unknown[] = [];
+  let [version, cv] = ['1'.repeat(64), 'cv.pdf'];
   const items = [
-    { id: 'n', asks: 'name', value: 'Robin' },
-    { id: 'p', asks: 'phone', value: '555' },
+    { section: 'facts', id: 'n', asks: 'name', value: 'Robin' },
+    { section: 'answers', id: 'n', asks: 'Expected salary', value: '100000' },
   ];
   server.use(
     http.get('/api/sending', () =>
       HttpResponse.json({ packets: [], attempts: [], grant: null, last_pass: null }),
     ),
     http.get('/api/sending/grant/options', () =>
-      HttpResponse.json({ resume: { evidence_id: 'e', display_name: 'cv.pdf' }, items }),
+      HttpResponse.json({ version, resume: { evidence_id: 'e', display_name: cv }, items }),
     ),
     http.post('/api/sending/grant', async ({ request }) => {
-      sent.push(await request.json());
-      return HttpResponse.json({}, { status: 201 });
+      const said = (await request.json()) as { version: string };
+      sent.push(said);
+      return said.version === version
+        ? HttpResponse.json({}, { status: 201 })
+        : HttpResponse.json({ code: 'options_changed', message: 'Look again.' }, { status: 409 });
     }),
   );
   render(
@@ -255,5 +259,65 @@ it('gives a standing permission only for what the owner ticked', async () => {
   await userEvent.type(within(panel).getByLabelText('Employer domains'), 'hazel.example');
   await userEvent.click(allow);
   await vi_wait(() => sent.length === 1);
-  expect(sent).toEqual([{ employers: ['hazel.example'], item_ids: ['n'], per_day: 1, days: 7 }]);
+  // The same id in the other section is another item, and was not ticked.
+  const said = {
+    version: '1'.repeat(64),
+    employers: ['hazel.example'],
+    items: [{ section: 'facts', id: 'n' }],
+    per_day: 1,
+    days: 7,
+  };
+  expect(sent).toEqual([said]);
+
+  // Another resume was filed in the meantime.
+  [version, cv] = ['2'.repeat(64), 'newer.pdf'];
+  await userEvent.click(within(panel).getByLabelText('name: Robin'));
+  if (!(within(panel).getByLabelText('name: Robin') as HTMLInputElement).checked)
+    await userEvent.click(within(panel).getByLabelText('name: Robin'));
+  await userEvent.click(within(panel).getByRole('button', { name: 'Allow it' }));
+  expect(await screen.findByText('Look again.')).toBeVisible();
+  expect(sent.slice(1)).toEqual([said]);
+  await vi_wait(() => !!within(panel).queryByText(/newer\.pdf/));
+  expect(panel).toHaveTextContent('It attaches newer.pdf');
+  for (const box of within(panel).getAllByRole('checkbox')) expect(box).not.toBeChecked();
+});
+it('names each opening that waits, and why, without what would be answered', async () => {
+  const one = (n: number, over: object) => ({
+    lead_id: `l${n}`,
+    title: `Engineer ${n}`,
+    employer: 'Hazel Example',
+    result: 'not_sent',
+    why: null,
+    asks: [],
+    at: '2026-12-21T18:00:00Z',
+    ...over,
+  });
+  const waiting = [
+    one(1, { result: 'not_prepared', why: 'the form asks to prove a person is there' }),
+    one(2, { why: 'item not covered', asks: ['Expected salary'] }),
+    one(3, { result: 'needs_you', asks: ['Shoe size', 'Hat size'] }),
+  ];
+  const last_pass = {
+    started_at: '2026-12-21T18:00:00Z',
+    finished_at: '2026-12-21T18:01:00Z',
+    counts: { verified: 4, acknowledged: 1, not_prepared: 1, not_sent: 1, needs_you: 1 },
+  };
+  server.use(
+    http.get('/api/sending', () =>
+      HttpResponse.json({ packets: [], attempts: [], grant: null, last_pass, waiting }),
+    ),
+  );
+  render(
+    <MemoryRouter>
+      <ApplicationsPage />
+    </MemoryRouter>,
+  );
+  const list = await screen.findByRole('list', { name: 'Waiting for you' });
+  const [a, b, c] = within(list).getAllByRole('listitem');
+  expect(a).toHaveTextContent(
+    'Engineer 1, Hazel Example. It could not be prepared: the form asks to prove a person is there.',
+  );
+  expect(b).toHaveTextContent('something you did not allow to be given away. “Expected salary”');
+  expect(c).toHaveTextContent('It has a question for you. “Shoe size”, “Hat size”');
+  expect(within(b!).getByRole('link')).toHaveAttribute('href', '/leads/l2');
 });

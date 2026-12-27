@@ -900,6 +900,7 @@ const APPLICATION_TABLES = [
   'application_events',
   'application_grants',
   'application_runs',
+  'application_visits',
 ];
 const sentBefore: { digest?: string; attempts?: string } = {};
 
@@ -947,11 +948,16 @@ export const applicationSuite: PersonalSuite = async (ctx) => {
       // The earlier suites changed the profile, which ended the permission. It is given again, and
       // another daily run is due: every source answers as before, with both ways to the same job.
       const can = (await call('GET', '/api/sending/grant/options')).body as unknown as {
-        items: { id: string }[];
+        version: string;
+        items: { section: string; id: string; asks: string }[];
       };
       const given = await call('POST', '/api/sending/grant', {
         employers: 'verified',
-        item_ids: can.items.map((i) => i.id),
+        version: can.version,
+        // The one the owner did not allow before is not allowed now either.
+        items: can.items
+          .filter((i) => !i.asks.includes('driving licence'))
+          .map(({ section, id }) => ({ section, id })),
         per_day: 5,
         days: 7,
       });

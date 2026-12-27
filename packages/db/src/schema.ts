@@ -2437,13 +2437,51 @@ export const applicationRuns = pgTable(
     startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
     counts: jsonb('counts').notNull().default({}),
+    /** Whoever has it does the pass. A takeover gives it another one. */
+    leaseToken: uuid('lease_token'),
+    leaseUntil: timestamp('lease_until', { withTimezone: true }),
   },
   (t) => [
     userRef(t),
+    unique('application_runs_tenant_id_key').on(t.tenantId, t.id),
     unique('application_runs_once').on(t.tenantId, t.userId, t.discoveryRunId),
     foreignKey({
       columns: [t.tenantId, t.discoveryRunId],
       foreignColumns: [discoveryRuns.tenantId, discoveryRuns.id],
+    }),
+  ],
+);
+
+/** What became of one opening in one pass. Only added to, never changed. */
+export const applicationVisits = pgTable(
+  'application_visits',
+  {
+    ...ownedBy(),
+    runId: uuid('run_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    openingId: uuid('opening_id'),
+    packetId: uuid('packet_id'),
+    result: text('result').notNull(),
+    why: text('why'),
+    /** The questions it is about, never what would be answered. */
+    asks: jsonb('asks').notNull().default([]),
+    at: timestamp('at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    userRef(t),
+    index('application_visits_by_time').on(t.tenantId, t.userId, t.at),
+    foreignKey({
+      columns: [t.tenantId, t.runId],
+      foreignColumns: [applicationRuns.tenantId, applicationRuns.id],
+    }),
+    foreignKey({ columns: [t.tenantId, t.leadId], foreignColumns: [leads.tenantId, leads.id] }),
+    foreignKey({
+      columns: [t.tenantId, t.openingId],
+      foreignColumns: [openings.tenantId, openings.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.packetId],
+      foreignColumns: [applicationPackets.tenantId, applicationPackets.id],
     }),
   ],
 );
