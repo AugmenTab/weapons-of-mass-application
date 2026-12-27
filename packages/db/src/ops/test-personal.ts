@@ -21,6 +21,7 @@ import {
   ledgerSuite,
   profileSuite,
   reportsSuite,
+  verificationSuite,
   type PersonalSuite,
 } from './suites';
 
@@ -52,6 +53,7 @@ export const PERSONAL_SUITES: PersonalSuite[] = [
   reportsSuite,
   profileSuite,
   evaluationSuite,
+  verificationSuite,
 ];
 
 async function apiSignIn(url: string, secretFile: string): Promise<string | null> {
@@ -120,7 +122,7 @@ async function main(): Promise<number> {
     // Browser coverage: every spec in apps/web/e2e-personal, each with an egress monitor.
     check(
       '00-A/B/D 01-A/B/D 02-A/C/E/H 03-A',
-      'browser: shell, ledger entry and import, reports and exports, profile, leads, no egress',
+      'browser: shell, ledger entry and import, reports and exports, profile, leads, verification, no egress',
       playwright(a.url, a.secretFile, evidence),
     );
 

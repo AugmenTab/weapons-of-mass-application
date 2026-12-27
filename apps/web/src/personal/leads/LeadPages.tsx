@@ -7,7 +7,7 @@ import {
   type PilotOutcome,
   type PilotScenario,
 } from '@wma/shared/evaluation';
-import { ApiError, errorMessage } from '../../api';
+import { errorMessage } from '../../api';
 import { Loading } from '../../components/Loading';
 import { Choice } from '../profile/ItemForm';
 import { words } from '../profile/fields';
@@ -22,6 +22,8 @@ import {
 import { EvaluationPanel } from './EvaluationPanel';
 import { OUTCOME } from './explain';
 import { FactEditor } from './FactEditor';
+import { explain, explainAll, Problem } from './shared';
+import { VerificationPanel } from './VerificationPanel';
 
 const today = () => new Date().toLocaleDateString('en-CA');
 const ROLES = [
@@ -32,20 +34,6 @@ const ROLES = [
   'aggregator',
   'unknown',
 ];
-const Problem = ({ text }: { text: string | null }) =>
-  text ? (
-    <p role="alert" className="banner error">
-      {text}
-    </p>
-  ) : null;
-const explainAll = (e: unknown): string[] => {
-  const issues =
-    e instanceof ApiError
-      ? (e.details as { issues?: { message: string }[] } | undefined)?.issues
-      : undefined;
-  return issues?.length ? [...new Set(issues.map((i) => i.message))] : [errorMessage(e)];
-};
-const explain = (e: unknown) => explainAll(e).join(' ');
 
 export function LeadListPage() {
   const [leads, setLeads] = useState<LeadSummary[] | null>(null);
@@ -362,143 +350,147 @@ export function LeadPage() {
         />
       </details>
 
+      {latest && <VerificationPanel lead={lead} onChange={load} />}
+
       <h2>Sources</h2>
-      {lead.sources.map((s, i) => {
-        const texts = s.observations.filter((o) => o.text !== null).reverse();
-        const newest = texts[0];
-        const text = texts.find((o) => o.id === shown[s.id]) ?? newest;
-        const last = s.observations.at(-1);
-        return (
-          <section key={s.id} className="card stack" aria-label={`Source ${i + 1}`}>
-            <h3>{s.url ?? `Pasted source ${i + 1}`}</h3>
-            <p className="muted small">
-              {words(s.role)}. {s.observations.length}{' '}
-              {s.observations.length === 1 ? 'look' : 'looks'} recorded.
-              {last?.outcome && ` The last one failed: ${words(last.outcome).toLowerCase()}.`}
-            </p>
-            {text && texts.length > 1 && (
-              <div className="field">
-                <label htmlFor={`text-${s.id}`}>Text to read</label>
-                <select
-                  id={`text-${s.id}`}
-                  value={text.id}
-                  onChange={(e) => show(s.id, e.target.value)}
-                >
-                  {texts.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o === newest ? 'Newest' : 'Earlier'}: {lookName(s, o)}
-                      {unsaved.has(o.id) ? ' (unsaved changes)' : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            {texts
-              .filter((o) => opened.has(o.id) || o === text)
-              .map((o) => (
-                <div
-                  key={o.id}
-                  id={`reading-${o.id}`}
-                  role="group"
-                  aria-label={`Facts from ${lookName(s, o)}`}
-                  tabIndex={-1}
-                  className={o === text ? 'stack' : undefined}
-                  hidden={o !== text}
-                >
-                  {o !== newest && (
-                    <p className="banner">
-                      This is an earlier text ({lookName(s, o)}). A reason to reject that you
-                      checked here counts until you correct it, or check a later complete text.
-                    </p>
-                  )}
-                  <Reading
-                    observation={o}
-                    busy={busy}
-                    onDirty={(dirty) =>
-                      setUnsaved((was) => {
-                        const next = new Set(was);
-                        if (dirty) next.add(o.id);
-                        else next.delete(o.id);
-                        return next;
-                      })
-                    }
-                    onSave={async (revision, x, evaluate) => {
-                      let saved: number | null = null;
-                      // Two steps: facts that were saved stay saved when evaluating fails.
-                      await act(async () => {
-                        saved = (await leadsApi.saveFacts(o.id, revision, x)).revision;
-                        return x.reviewed
-                          ? 'Facts saved. Evaluate again to use them.'
-                          : 'Saved as a draft. It decides nothing until you check it.';
-                      });
-                      if (saved !== null && evaluate) {
-                        await act(async () => {
-                          await leadsApi.evaluate(lead.id, today());
-                          return 'Facts saved and evaluated.';
-                        });
-                      }
-                      return saved;
-                    }}
-                  />
-                </div>
-              ))}
-            <details>
-              <summary>Record another look</summary>
-              <div className="stack">
+      {lead.sources
+        .filter((s) => s.purpose !== 'evidence')
+        .map((s, i) => {
+          const texts = s.observations.filter((o) => o.text !== null).reverse();
+          const newest = texts[0];
+          const text = texts.find((o) => o.id === shown[s.id]) ?? newest;
+          const last = s.observations.at(-1);
+          return (
+            <section key={s.id} className="card stack" aria-label={`Source ${i + 1}`}>
+              <h3>{s.url ?? `Pasted source ${i + 1}`}</h3>
+              <p className="muted small">
+                {words(s.role)}. {s.observations.length}{' '}
+                {s.observations.length === 1 ? 'look' : 'looks'} recorded.
+                {last?.outcome && ` The last one failed: ${words(last.outcome).toLowerCase()}.`}
+              </p>
+              {text && texts.length > 1 && (
                 <div className="field">
-                  <label htmlFor={`paste-${s.id}`}>Newer text</label>
-                  <textarea
-                    id={`paste-${s.id}`}
-                    rows={6}
-                    value={paste[s.id] ?? ''}
-                    onChange={(e) => setPaste({ ...paste, [s.id]: e.target.value })}
-                  />
-                </div>
-                <div className="row">
-                  <button
-                    type="button"
-                    disabled={busy || !paste[s.id]?.trim()}
-                    onClick={() =>
-                      void act(async () => {
-                        await leadsApi.observe(s.id, {
-                          request_key: crypto.randomUUID(),
-                          method: 'manual',
-                          text: paste[s.id],
-                        });
-                        setPaste({ ...paste, [s.id]: '' });
-                        // The new text is shown next. Work on the earlier one stays as it was.
-                        setShown(({ ...was }) => {
-                          delete was[s.id];
-                          return was;
-                        });
-                        return 'Text saved. The earlier text is kept.';
-                      })
-                    }
+                  <label htmlFor={`text-${s.id}`}>Text to read</label>
+                  <select
+                    id={`text-${s.id}`}
+                    value={text.id}
+                    onChange={(e) => show(s.id, e.target.value)}
                   >
-                    Save newer text
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void act(async () => {
-                        await leadsApi.observe(s.id, {
-                          request_key: crypto.randomUUID(),
-                          method: 'manual',
-                          outcome: 'not_found',
-                        });
-                        return 'Recorded. The earlier text is kept.';
-                      })
-                    }
-                  >
-                    I could not open it
-                  </button>
+                    {texts.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o === newest ? 'Newest' : 'Earlier'}: {lookName(s, o)}
+                        {unsaved.has(o.id) ? ' (unsaved changes)' : ''}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              </div>
-            </details>
-          </section>
-        );
-      })}
+              )}
+              {texts
+                .filter((o) => opened.has(o.id) || o === text)
+                .map((o) => (
+                  <div
+                    key={o.id}
+                    id={`reading-${o.id}`}
+                    role="group"
+                    aria-label={`Facts from ${lookName(s, o)}`}
+                    tabIndex={-1}
+                    className={o === text ? 'stack' : undefined}
+                    hidden={o !== text}
+                  >
+                    {o !== newest && (
+                      <p className="banner">
+                        This is an earlier text ({lookName(s, o)}). A reason to reject that you
+                        checked here counts until you correct it, or check a later complete text.
+                      </p>
+                    )}
+                    <Reading
+                      observation={o}
+                      busy={busy}
+                      onDirty={(dirty) =>
+                        setUnsaved((was) => {
+                          const next = new Set(was);
+                          if (dirty) next.add(o.id);
+                          else next.delete(o.id);
+                          return next;
+                        })
+                      }
+                      onSave={async (revision, x, evaluate) => {
+                        let saved: number | null = null;
+                        // Two steps: facts that were saved stay saved when evaluating fails.
+                        await act(async () => {
+                          saved = (await leadsApi.saveFacts(o.id, revision, x)).revision;
+                          return x.reviewed
+                            ? 'Facts saved. Evaluate again to use them.'
+                            : 'Saved as a draft. It decides nothing until you check it.';
+                        });
+                        if (saved !== null && evaluate) {
+                          await act(async () => {
+                            await leadsApi.evaluate(lead.id, today());
+                            return 'Facts saved and evaluated.';
+                          });
+                        }
+                        return saved;
+                      }}
+                    />
+                  </div>
+                ))}
+              <details>
+                <summary>Record another look</summary>
+                <div className="stack">
+                  <div className="field">
+                    <label htmlFor={`paste-${s.id}`}>Newer text</label>
+                    <textarea
+                      id={`paste-${s.id}`}
+                      rows={6}
+                      value={paste[s.id] ?? ''}
+                      onChange={(e) => setPaste({ ...paste, [s.id]: e.target.value })}
+                    />
+                  </div>
+                  <div className="row">
+                    <button
+                      type="button"
+                      disabled={busy || !paste[s.id]?.trim()}
+                      onClick={() =>
+                        void act(async () => {
+                          await leadsApi.observe(s.id, {
+                            request_key: crypto.randomUUID(),
+                            method: 'manual',
+                            text: paste[s.id],
+                          });
+                          setPaste({ ...paste, [s.id]: '' });
+                          // The new text is shown next. Work on the earlier one stays as it was.
+                          setShown(({ ...was }) => {
+                            delete was[s.id];
+                            return was;
+                          });
+                          return 'Text saved. The earlier text is kept.';
+                        })
+                      }
+                    >
+                      Save newer text
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void act(async () => {
+                          await leadsApi.observe(s.id, {
+                            request_key: crypto.randomUUID(),
+                            method: 'manual',
+                            outcome: 'not_found',
+                          });
+                          return 'Recorded. The earlier text is kept.';
+                        })
+                      }
+                    >
+                      I could not open it
+                    </button>
+                  </div>
+                </div>
+              </details>
+            </section>
+          );
+        })}
       <form
         className="card stack"
         onSubmit={(e) => {

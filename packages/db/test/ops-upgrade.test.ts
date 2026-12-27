@@ -5,11 +5,13 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, createUser, reports } from '../src';
+import { createDb, createUser, reports, verification, type TenantHandle } from '../src';
+import { canonicalJson, sha256Hex } from '../src/ledger/util';
 import { runMigrations } from '../src/migrate';
 import { createScratchDatabase, type ScratchDatabase } from '../src/ops/scratch-db';
 import { approveAll } from './profile-fixture';
 import { seedOracle } from './report-fixture';
+import { addLead } from './verification-fixture';
 
 const testOwnerUrl = process.env.TEST_DATABASE_URL ?? 'postgres://wma:wma@127.0.0.1:55432/wma_test';
 const DRIZZLE = resolve(import.meta.dirname, '../drizzle');
@@ -98,10 +100,71 @@ describe('upgrade from the pre-phase schema (00-F)', () => {
   });
 });
 
+const sortRows = (rows: Record<string, unknown>[]) =>
+  [...rows].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1));
+
+/** Rows as phase 04 wrote them, through SQL because today's code knows newer columns. */
+async function seedLead(pool: pg.Pool, o: { id: string; userId: string }) {
+  const id = async (sql: string, values: unknown[]) =>
+    (await pool.query<{ id: string }>(`${sql} returning id`, [o.id, o.userId, ...values])).rows[0]!
+      .id;
+  const lead = await id(
+    `insert into leads (tenant_id, user_id, request_key, request_sha256, label, context) values ($1,$2,'old-lead-1','x','Synthetic','{}')`,
+    [],
+  );
+  const source = await id(
+    `insert into lead_sources (tenant_id, user_id, lead_id, role, locator_kind, locator) values ($1,$2,$3,'unknown','url','https://juniper.example/1')`,
+    [lead],
+  );
+  await id(
+    `insert into lead_observations (tenant_id, user_id, source_id, sequence, request_key, request_sha256, kind, method, observed_at, body, sha256)
+     values ($1,$2,$3,1,'old-look-1','x','capture','manual',now(),'Old text.','x')`,
+    [source],
+  );
+}
+
+/** A read that phase 05 began and never finished. */
+const seedAttempt = (pool: pg.Pool, o: { id: string; userId: string }) =>
+  pool.query(
+    `insert into lead_attempts (tenant_id, user_id, source_id, request_key, status, tries)
+     select tenant_id, user_id, id, 'old-read-1', 'started', 1 from lead_sources where tenant_id = $1 and user_id = $2`,
+    [o.id, o.userId],
+  );
+
+/** A decision as `verification/1` made it: computed by the code of 6516c14 from its own test world. */
+const OLD = JSON.parse(
+  readFileSync(join(import.meta.dirname, 'fixtures/decision-verification-1.json'), 'utf8'),
+) as { input: unknown; result: { ruleset: string } };
+async function seedDecision(
+  pool: pg.Pool,
+  o: { handle: TenantHandle; userId: string },
+  deps: { now: () => Date },
+) {
+  const lead = await addLead(o, deps);
+  const d = await verification.verify(o.handle, o.userId, lead.id, deps);
+  await pool.query(
+    'update verification_decisions set input = $2, input_sha256 = $3, result = $4, result_sha256 = $5 where id = $1',
+    [
+      d.id,
+      OLD.input,
+      sha256Hex(canonicalJson({ ruleset: OLD.result.ruleset, input: OLD.input })),
+      OLD.result,
+      sha256Hex(canonicalJson(OLD.result)),
+    ],
+  );
+  return { lead: lead.id, decision: d.id };
+}
+
 describe('upgrade of an instance already in use', () => {
   it.each<[string, string, string[]]>([
-    ['before phase 03', '0024_reports', ['inference_operations', 'profile_revisions', 'leads']],
-    ['before phase 04, with an approved profile', '0026_owner_profile', ['leads']],
+    [
+      'before phase 03',
+      '0024_reports',
+      ['inference_operations', 'profile_revisions', 'leads', 'openings'],
+    ],
+    ['before phase 04, with an approved profile', '0026_owner_profile', ['leads', 'openings']],
+    ['before phase 05, with an evaluated lead', '0027_leads', ['openings', 'verification_checks']],
+    ['with an unfinished read and a decision by earlier rules', '0028_verification', []],
   ])(
     '%s: adds tables only, and every earlier row keeps every byte',
     async (_n, tag, expected) => {
@@ -141,6 +204,9 @@ describe('upgrade of an instance already in use', () => {
           deps,
         );
         if (tag !== '0024_reports') await approveAll(o, deps.now);
+        if (tag >= '0027_leads') await seedLead(pool, o);
+        if (tag === '0028_verification') await seedAttempt(pool, o);
+        const old1 = tag === '0028_verification' ? await seedDecision(pool, o, deps) : null;
         const everything = async () => {
           const { rows } = await pool.query<{ name: string }>(
             `select table_name as name from information_schema.tables
@@ -162,9 +228,32 @@ describe('upgrade of an instance already in use', () => {
         const added = Object.keys(after).filter((t) => !(t in before));
         expect(added.every((t) => after[t]!.length === 0)).toBe(true);
         expect(added).toEqual(expect.arrayContaining(expected));
-        expect(Object.fromEntries(Object.entries(after).filter(([t]) => t in before))).toEqual(
-          before,
-        );
+        // A column added since says its default. Apart from those, nothing may differ.
+        const ADDED: Record<string, Record<string, unknown>> = {
+          lead_sources: { purpose: 'listing' },
+          lead_observations: { removed: 0 },
+          lead_attempts: { lease_token: null, lease_until: null, requests: 0 },
+        };
+        for (const [t, rows] of Object.entries(before)) {
+          const parse = (list: string[], extra = {}) =>
+            sortRows(
+              list.map((r) => ({ ...(JSON.parse(r) as Record<string, unknown>), ...extra })),
+            );
+          expect([t, parse(after[t]!)]).toEqual([t, parse(rows, ADDED[t])]);
+        }
+        if (old1) {
+          // Shown as it was made, worth nothing until it is made again, and not computed by new rules.
+          const v = await verification.leadVerification(handle, user.id, old1.lead, deps);
+          expect(v.decisions).toMatchObject([
+            { id: old1.decision, standing: 'recheck', result: OLD.result },
+          ]);
+          expect(await verification.reproduceDecision(handle, user.id, old1.decision)).toEqual({
+            matches: null,
+            unsupported_ruleset: 'verification/1',
+          });
+          const next = await verification.verify(handle, user.id, old1.lead, deps);
+          expect([next.number, next.result.ruleset]).toEqual([2, 'verification/6']);
+        }
         await db.close();
       } finally {
         old.cleanup();

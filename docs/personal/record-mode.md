@@ -16,7 +16,7 @@ The stop flag is `WMA_STOP=1`, or a file at `WMA_STOP_FILE`, or `<WMA_HOME>/STOP
 
 | Allowed in Record | Denied in Record (typed `CapabilityDeniedError`, safe message) |
 |---|---|
-| `local_records`, `local_auth`, `health`, `session_info`, `local_evidence`, `local_reports`, `local_profile`, `local_evaluation` | `external_read`, `lead_fetch`, `model_call`, `cli_exec`, `job_board_write`, `account_change`, `outbound_email`, `mailbox_poll`, `calendar_write`, `browser_action`, `client_outreach`, `proposal_submit`, `terms_accept`, `contract_execute`, `payment_action`, `demo_entry`, `workflow_dispatch`, `scheduler_dispatch` |
+| `local_records`, `local_auth`, `health`, `session_info`, `local_evidence`, `local_reports`, `local_profile`, `local_evaluation`, `local_verification` | `external_read`, `lead_fetch`, `model_call`, `cli_exec`, `job_board_write`, `account_change`, `outbound_email`, `mailbox_poll`, `calendar_write`, `browser_action`, `client_outreach`, `proposal_submit`, `terms_accept`, `contract_execute`, `payment_action`, `demo_entry`, `workflow_dispatch`, `scheduler_dispatch` |
 
 The denials are enforced at three layers:
 

@@ -1,0 +1,227 @@
+{
+  "input": {
+    "as_of": "2026-12-21",
+    "evaluation": {
+      "source_id": "00000000-0000-4000-8000-000000000201",
+      "duplicate": null,
+      "strategy": "primary",
+      "sources": [
+        {
+          "source_id": "00000000-0000-4000-8000-000000000201",
+          "action": "continue",
+          "review": null
+        }
+      ]
+    },
+    "sources": [
+      {
+        "source_id": "00000000-0000-4000-8000-000000000201",
+        "role": "self_hiring_employer",
+        "url": "https://boards.greenhouse.io/juniper/jobs/42",
+        "opening_id": "00000000-0000-4000-8000-000000000003",
+        "failed": null
+      }
+    ],
+    "openings": [
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "organization_id": "00000000-0000-4000-8000-000000000001",
+        "division": null
+      }
+    ],
+    "organizations": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "domain": "juniper.example"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "domain": null
+      }
+    ],
+    "relations": [],
+    "checks": [
+      {
+        "id": "00000000-0000-4000-8000-000000001001",
+        "recorded_at": "2026-12-21T00:00:00.1001Z",
+        "check": {
+          "topic": "identity",
+          "evidence": [
+            {
+              "observation_id": "00000000-0000-4000-8000-000000000103",
+              "quote": "Exact words."
+            }
+          ],
+          "confidence": "high",
+          "effective_from": null,
+          "effective_until": null,
+          "expires_on": "2027-06-01",
+          "note": null,
+          "organization_id": "00000000-0000-4000-8000-000000000001",
+          "says": "confirmed"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000001002",
+        "recorded_at": "2026-12-21T00:00:00.1002Z",
+        "check": {
+          "topic": "board",
+          "evidence": [
+            {
+              "observation_id": "00000000-0000-4000-8000-000000000100",
+              "quote": "Apply at https://boards.greenhouse.io/juniper."
+            }
+          ],
+          "confidence": "high",
+          "effective_from": null,
+          "effective_until": null,
+          "expires_on": "2027-06-01",
+          "note": null,
+          "organization_id": "00000000-0000-4000-8000-000000000001",
+          "tenant": "greenhouse:juniper",
+          "says": "endorsed"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000001003",
+        "recorded_at": "2026-12-21T00:00:00.1003Z",
+        "check": {
+          "topic": "vacancy",
+          "evidence": [
+            {
+              "observation_id": "00000000-0000-4000-8000-000000000101",
+              "quote": "Exact words."
+            }
+          ],
+          "confidence": "high",
+          "effective_from": null,
+          "effective_until": null,
+          "expires_on": "2027-06-01",
+          "note": null,
+          "opening_id": "00000000-0000-4000-8000-000000000003",
+          "says": "open"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000001004",
+        "recorded_at": "2026-12-21T00:00:00.1004Z",
+        "check": {
+          "topic": "route",
+          "evidence": [
+            {
+              "observation_id": "00000000-0000-4000-8000-000000000101",
+              "quote": "Exact words."
+            }
+          ],
+          "confidence": "high",
+          "effective_from": null,
+          "effective_until": null,
+          "expires_on": "2027-06-01",
+          "note": null,
+          "opening_id": "00000000-0000-4000-8000-000000000003",
+          "url": "https://boards.greenhouse.io/juniper/jobs/42",
+          "says": "available"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000001005",
+        "recorded_at": "2026-12-21T00:00:00.1005Z",
+        "check": {
+          "topic": "burden",
+          "evidence": [
+            {
+              "observation_id": "00000000-0000-4000-8000-000000000101",
+              "quote": "Exact words."
+            }
+          ],
+          "confidence": "high",
+          "effective_from": null,
+          "effective_until": null,
+          "expires_on": "2027-06-01",
+          "note": null,
+          "opening_id": "00000000-0000-4000-8000-000000000003",
+          "items": [],
+          "later_stages": "known"
+        }
+      }
+    ],
+    "evidence": [
+      {
+        "observation_id": "00000000-0000-4000-8000-000000000100",
+        "source_id": "00000000-0000-4000-8000-000000000200",
+        "url": "https://juniper.example/careers",
+        "observed_at": "2026-12-20T12:00:00.000Z",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      {
+        "observation_id": "00000000-0000-4000-8000-000000000101",
+        "source_id": "00000000-0000-4000-8000-000000000201",
+        "url": "https://boards.greenhouse.io/juniper/jobs/42",
+        "observed_at": "2026-12-20T12:00:00.000Z",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      {
+        "observation_id": "00000000-0000-4000-8000-000000000102",
+        "source_id": "00000000-0000-4000-8000-000000000202",
+        "url": "https://jobs.example.net/ad/9",
+        "observed_at": "2026-12-20T12:00:00.000Z",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      {
+        "observation_id": "00000000-0000-4000-8000-000000000103",
+        "source_id": "00000000-0000-4000-8000-000000000203",
+        "url": "https://register.example.org/juniper",
+        "observed_at": "2026-12-20T12:00:00.000Z",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+      },
+      {
+        "observation_id": "00000000-0000-4000-8000-000000000104",
+        "source_id": "00000000-0000-4000-8000-000000000204",
+        "url": "https://boards.greenhouse.io/juniper-jobs/about",
+        "observed_at": "2026-12-20T12:00:00.000Z",
+        "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      {
+        "observation_id": "00000000-0000-4000-8000-000000000105",
+        "source_id": "00000000-0000-4000-8000-000000000205",
+        "url": "https://news.example.org/a",
+        "observed_at": "2026-12-20T12:00:00.000Z",
+        "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+      }
+    ],
+    "principles": [],
+    "answers": []
+  },
+  "result": {
+    "schema": "woma.decision/1",
+    "ruleset": "verification/1",
+    "as_of": "2026-12-21",
+    "outcome": "verified",
+    "review": null,
+    "source_id": "00000000-0000-4000-8000-000000000201",
+    "opening_id": "00000000-0000-4000-8000-000000000003",
+    "organization_id": "00000000-0000-4000-8000-000000000001",
+    "destination": "https://boards.greenhouse.io/juniper/jobs/42",
+    "sources": [
+      {
+        "source_id": "00000000-0000-4000-8000-000000000201",
+        "outcome": "verified",
+        "review": null,
+        "submit_here": true,
+        "states": {
+          "identity": "verified",
+          "board": "verified",
+          "vacancy": "verified",
+          "route": "verified",
+          "burden": "verified",
+          "conduct": "not_needed"
+        },
+        "findings": [],
+        "skipped": []
+      }
+    ],
+    "duplicate": null,
+    "valid_until": "2026-12-23",
+    "permission_to_contact": false
+  }
+}
