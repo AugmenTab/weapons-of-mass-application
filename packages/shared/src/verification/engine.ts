@@ -43,6 +43,8 @@ export interface EvidenceDoc {
 export interface RecordedCheck {
   id: string;
   recorded_at: string;
+  /** Its place in the order of recording. Two with the same place: nobody knows which came first. */
+  order: number;
   check: Check;
 }
 export interface VerifyInput {
@@ -79,7 +81,6 @@ export interface VerifyInput {
     starts: string;
     ends: string | null;
   }[];
-  /** In the order they were recorded, oldest first. */
   checks: RecordedCheck[];
   evidence: EvidenceDoc[];
   /** Null when the owner has not approved any version of that section. */
@@ -89,6 +90,8 @@ export interface VerifyInput {
     answer: 'accept' | 'exclude';
     decided_on: string;
     expires_on: string | null;
+    /** As for a check. */
+    order: number;
   }[];
 }
 
@@ -121,10 +124,24 @@ const TERMS_NEEDED = [
   'sample_authorization',
 ] as const;
 
+interface Placed<R> {
+  r: R;
+  at: string;
+}
+/** Keeps the newest under a key, or all of them where nobody knows which is. Takes oldest first. */
+function keep<R>(by: Map<string, Placed<R>[]>, key: string, r: R, at: string): void {
+  const kept = by.get(key);
+  if (kept?.[0]!.at === at) kept.push({ r, at });
+  else by.set(key, [{ r, at }]);
+}
+const records = <R>(by: Map<string, Placed<R>[]>): R[] => [...by.values()].flat().map((p) => p.r);
+
 class Verifier {
   readonly docs: Map<string, EvidenceDoc>;
   /** Expiry of every record an outcome leaned on, and the start of every one still to come. */
   readonly expiries: string[] = [];
+  /** Records that contradict one whose place nobody knows. */
+  readonly unordered = new Set<string>();
   /** Current records whose evidence is damaged, for the source being verified. */
   damaged = new Set<string>();
   constructor(readonly input: VerifyInput) {
@@ -152,13 +169,12 @@ class Verifier {
   inEffect<T extends Topic>(
     topic: T,
     about: (c: Extract<Check, { topic: T }>) => boolean,
-  ): { r: Of<T>; from: string }[] {
-    // Of two from one moment the later in the list is the newer. An id says nothing about time.
+  ): { r: Of<T>; from: string; at: string }[] {
     const at = (r: RecordedCheck) =>
       `${this.docsOf(r)
         .map((d) => d.observed_at)
         .sort()
-        .at(-1)}|${r.recorded_at}`;
+        .at(-1)}|${String(r.order).padStart(12, '0')}`;
     return this.input.checks
       .filter((r): r is Of<T> => {
         if (r.check.topic !== topic || !about(r.check as Extract<Check, { topic: T }>))
@@ -174,13 +190,17 @@ class Verifier {
         from: uniq(this.docsOf(r).map((d) => d.source_id))
           .sort()
           .join('+'),
+        at: at(r),
       }));
   }
-  /** The newest record of each evidence source. Corrections replace only their own source. */
+  /**
+   * The newest record of each evidence source. Corrections replace only their own source. Where
+   * nobody knows which of several came last, all of them count, so they have to agree.
+   */
   newest<T extends Topic>(topic: T, about: (c: Extract<Check, { topic: T }>) => boolean): Of<T>[] {
-    const by = new Map<string, Of<T>>();
-    for (const { r, from } of this.inEffect(topic, about)) by.set(from, r);
-    const out = [...by.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
+    const by = new Map<string, Placed<Of<T>>[]>();
+    for (const { r, from, at } of this.inEffect(topic, about)) keep(by, from, r, at);
+    const out = records(by).sort((a, b) => (a.id < b.id ? -1 : 1));
     // Asked of every one, so damage is reported even where the record would have changed nothing.
     for (const r of out) this.intact(r);
     return out;
@@ -258,9 +278,12 @@ class Verifier {
       (a) =>
         a.question_key === key && a.decided_on <= as_of && (!a.expires_on || as_of < a.expires_on),
     );
-    const last = live.at(-1);
-    if (last?.expires_on) this.expiries.push(last.expires_on);
-    return last?.answer;
+    const place = Math.max(...live.map((a) => a.order));
+    const last = live.filter((a) => a.order === place);
+    // Two answers nobody can put in order settle nothing, unless they say the same.
+    if (uniq(last.map((a) => a.answer)).length !== 1) return undefined;
+    for (const a of last) if (a.expires_on) this.expiries.push(a.expires_on);
+    return last[0]!.answer;
   }
 }
 
@@ -302,13 +325,20 @@ function ask(
 
 const INCIDENTAL = ['incidental_customer', 'geography'];
 type Conduct = Of<'conduct'>;
+/** Whether it makes a difference which of two records about one unit came last. */
+const orderMatters = ({ check: a }: Conduct, { check: b }: Conduct): boolean =>
+  a.relation === b.relation
+    ? canonical([a.period, a.role_opening_id, a.role_contributes]) !==
+      canonical([b.period, b.role_opening_id, b.role_contributes])
+    : [a, b].some((c) => c.relation === 'none_found' || c.relation === 'unclear');
 const sameUnit = (a: string | null, b: string | null) =>
   a !== null && b !== null && nameKey(a) === nameKey(b);
 
 /**
  * What is on record about one organization and category, after corrections. A record corrects only
  * the same source on the same unit and connection. Finding nothing takes back what that source said
- * about that unit, and only when it could clear somebody by itself.
+ * about that unit, and only when it could clear somebody by itself. Records whose order nobody knows
+ * take nothing back from each other, and where the order would matter they are marked.
  */
 function conductRecords(
   v: Verifier,
@@ -316,20 +346,28 @@ function conductRecords(
   category: string,
   clears: (r: Conduct) => boolean,
 ): Conduct[] {
-  const by = new Map<string, Map<string, Conduct>>();
+  const by = new Map<string, Map<string, Placed<Conduct>[]>>();
   const about = (c: Conduct['check']) =>
     c.category === category && c.organization_id === organization;
-  for (const { r, from } of v.inEffect('conduct', about)) {
+  for (const { r, from, at } of v.inEffect('conduct', about)) {
     const unit = JSON.stringify([from, r.check.division && nameKey(r.check.division)]);
-    const kept = by.get(unit) ?? new Map<string, Conduct>();
+    const kept = by.get(unit) ?? new Map<string, Placed<Conduct>[]>();
     by.set(unit, kept);
-    if (r.check.relation !== 'none_found') {
-      kept.delete('none_found');
-      kept.delete('unclear');
-    } else if (clears(r)) kept.clear();
-    kept.set(r.check.relation, r);
+    const replaced =
+      r.check.relation !== 'none_found'
+        ? ['none_found', 'unclear']
+        : clears(r)
+          ? [...kept.keys()]
+          : [];
+    for (const k of replaced) if (kept.get(k)?.every((q) => q.at < at)) kept.delete(k);
+    keep(kept, r.check.relation, r, at);
   }
-  const out = [...by.values()].flatMap((m) => [...m.values()]);
+  for (const m of by.values()) {
+    const all = [...m.values()].flat();
+    for (const a of all)
+      if (all.some((b) => a.at === b.at && orderMatters(a.r, b.r))) v.unordered.add(a.r.id);
+  }
+  const out = [...by.values()].flatMap(records);
   for (const r of out) v.intact(r);
   return out.sort((a, b) => (a.id < b.id ? -1 : 1));
 }
@@ -431,8 +469,8 @@ function conduct(
       // Judged for this opening and unit and no other, by the newest word of each source on the unit
       // and on the whole. Only one about today that is strong enough to say something by itself
       // counts, and those have to agree.
-      const said = new Map<string, Conduct>();
-      for (const { r: q, from } of v.inEffect(
+      const said = new Map<string, Placed<Conduct>[]>();
+      for (const { r: q, from, at } of v.inEffect(
         'conduct',
         (c) =>
           c.organization_id === org &&
@@ -441,12 +479,13 @@ function conduct(
           c.role_opening_id === opening.id &&
           (!c.division || sameUnit(c.division, opening.division)),
       ))
-        said.set(JSON.stringify([from, !!q.check.division]), q);
-      const words = [...said.values()].filter(
+        keep(said, JSON.stringify([from, !!q.check.division]), q, at);
+      const words = records(said).filter(
         (q) => solid(q) && q.check.period === 'current' && q.check.role_contributes !== 'unknown',
       );
       const contributes =
-        words.length > 0 && words.every((q) => q.check.role_contributes === 'yes');
+        words.length > 0 &&
+        words.every((q) => q.check.role_contributes === 'yes' && !v.unordered.has(q.id));
       const stance = p.rules.find((q) => q.relation === relation)?.stance;
       const question = (code: string, records: Conduct[] = live) =>
         ask(v, out, { ...base, code, check_ids: records.map((q) => q.id) }, policy, records);
@@ -461,7 +500,7 @@ function conduct(
       }
       states.push('negative');
       if (relation === 'unclear') question('connection_unclear');
-      else if (clears.length) question('evidence_disagrees');
+      else if (clears.length || v.unordered.has(r.id)) question('evidence_disagrees');
       else if (division && !opening.division) question('division_unknown');
       else if (period !== 'current')
         question(period === 'unresolved' ? 'period_unclear' : 'no_longer_current');

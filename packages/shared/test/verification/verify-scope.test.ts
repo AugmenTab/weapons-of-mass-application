@@ -10,7 +10,7 @@ import {
   standing,
   tenantOf,
 } from '../../src/verification';
-import { verifyLead, type VerifyInput } from '../../src/verification/engine';
+import { verifyLead, type RecordedCheck, type VerifyInput } from '../../src/verification/engine';
 import {
   BOARD,
   board,
@@ -90,6 +90,23 @@ describe('what the employer says about remote work counts for every route', () =
     ]);
   });
 });
+
+/** Two records in both orders of their ids and of the list. */
+const two = (a: RecordedCheck, b: RecordedCheck, orders: [number, number]) =>
+  [
+    ['0', 'f'],
+    ['f', '0'],
+  ].flatMap((ids) => {
+    const [x, y] = [a, b].map((r, i) => ({
+      ...r,
+      id: ids[i]!.repeat(8) + '-0000-4000-8000-000000000000',
+      order: orders[i]!,
+    })) as [RecordedCheck, RecordedCheck];
+    return [
+      [x, y],
+      [y, x],
+    ];
+  });
 
 describe('identity and boards', () => {
   it('a listing on the employer’s own domain still cannot vouch for the employer', () => {
@@ -256,24 +273,30 @@ describe('identity and boards', () => {
     // A copy that belongs to another opening says nothing about this one.
     expect(to(wrong, [{ ...listing(), opening_id: null }, plain]).destination).toBe(wrong);
   });
-  it('two records from one moment count in the order they were recorded, whatever their ids', () => {
-    for (const ids of [
-      ['0', 'f'],
-      ['f', '0'],
-    ])
-      for (const says of [
-        ['available', 'disabled'],
-        ['disabled', 'available'],
-      ] as const) {
-        const [first, second] = says.map((x, i) => ({
-          ...route(x, BOARD),
-          id: ids[i]!.repeat(8) + '-0000-4000-8000-000000000000',
-          recorded_at: '2026-12-21T00:00:00.500Z',
-        }));
-        expect(run([...without('route'), first!, second!]).destination).toBe(
-          says[1] === 'available' ? BOARD : null,
+  describe('two records of one source', () => {
+    it('count in the order they were recorded, whatever their ids and places in the list', () => {
+      const go = (orders: [number, number]) =>
+        two(route('available', BOARD), route('disabled', BOARD), orders).map(
+          (list) => run([...without('route'), ...list]).destination,
         );
+      expect(go([9001, 9002])).toEqual([null, null, null, null]);
+      expect(go([9002, 9001])).toEqual([BOARD, BOARD, BOARD, BOARD]);
+    });
+    it('have to agree when nobody knows which came last', () => {
+      for (const list of two(route('available', BOARD), route('disabled', BOARD), [9001, 9001])) {
+        const d = run([...without('route'), ...list]);
+        expect([d.outcome, d.destination, codes(d)]).toEqual([
+          'review',
+          null,
+          ['route_conflicting'],
+        ]);
+        // Whatever is recorded after them settles it.
+        const later = { ...route('available', BOARD), order: 9002 };
+        expect(run([...without('route'), later, ...list]).destination).toBe(BOARD);
       }
+      for (const list of two(route('available', BOARD), route('available', BOARD), [9001, 9001]))
+        expect(run([...without('route'), ...list]).destination).toBe(BOARD);
+    });
   });
   it.each([
     ['/jobs/42', '/jobs/43', '/apply'],
@@ -402,6 +425,27 @@ describe('conduct keeps its scope', () => {
     expect(codes(support(u(4)))).toEqual(['role_contribution']);
     expect(codes(support(null))).toEqual(['role_contribution']);
   });
+  it('two whose order nobody knows are asked about where the order would matter, and never reject', () => {
+    const act = (over: Partial<Parameters<typeof said>[0]> = {}) => said(over);
+    const exclude = [p('own_activity'), p('material_support')];
+    for (const [a, b] of [
+      [act(), act({ relation: 'none_found' })],
+      [act(), act({ period: 'historical' })],
+      [act(), act({ relation: 'unclear' })],
+    ] as const)
+      for (const list of two(a, b, [9001, 9001])) {
+        const d = judge(list, null, { principles: [exclude[0]!] });
+        expect([d.outcome, codes(d).includes('evidence_disagrees')]).toEqual(['review', true]);
+      }
+    const helps = (role_contributes: 'yes' | 'no' | 'unknown') =>
+      act({ relation: 'material_support', role_contributes });
+    for (const other of ['no', 'unknown'] as const)
+      for (const list of two(helps('yes'), helps(other), [9001, 9001]))
+        expect(judge(list, null, { principles: [exclude[1]!] }).outcome).toBe('review');
+    // The same said twice needs no order.
+    for (const list of two(act(), act(), [9001, 9001]))
+      expect(judge(list, null, { principles: [exclude[0]!] }).outcome).toBe('reject');
+  });
   describe('contribution to the role', () => {
     const support = (
       division: string | null,
@@ -487,7 +531,13 @@ describe('conduct keeps its scope', () => {
       );
     const key = ask(OPEN).sources[0]!.findings.find((f) => f.question_key)!.question_key!;
     const yes = [
-      { question_key: key, answer: 'accept' as const, decided_on: '2026-12-21', expires_on: null },
+      {
+        question_key: key,
+        answer: 'accept' as const,
+        decided_on: '2026-12-21',
+        expires_on: null,
+        order: 1,
+      },
     ];
     expect(ask(OPEN, yes).outcome).toBe('verified');
     expect(codes(ask(u(4), yes))).toEqual(['no_longer_current']);
