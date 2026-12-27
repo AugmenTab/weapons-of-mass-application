@@ -176,6 +176,13 @@ describe('identity and boards', () => {
   });
   it.each([
     `${BOARD}/jobs/43`,
+    'https://boards.greenhouse.io/juniper/jobs//42',
+    'https://boards.greenhouse.io/juniper//jobs/42',
+    'https://boards.greenhouse.io//juniper/jobs/42',
+    `${BOARD}//`,
+    'https://boards.greenhouse.io/embed//job_app?for=juniper&token=42',
+    `https://jobs.lever.co/juniper/${id}//apply`,
+    `https://jobs.ashbyhq.com/juniper/${id}//application`,
     `${BOARD}/43`,
     `${BOARD}/about`,
     `${BOARD}%2Fjobs%2F43`,
@@ -189,7 +196,8 @@ describe('identity and boards', () => {
     `https://jobs.ashbyhq.com/juniper/${id}/apply`,
   ])('an unknown path of a board is no posting of it: %s', (url) => {
     expect([boardAddress(url), tenantOf(url)]).toEqual([null, null]);
-    const known = url.includes('greenhouse') ? BOARD : url.split('/').slice(0, 5).join('/');
+    const known = url.includes('greenhouse') ? BOARD : `https://${new URL(url).host}/juniper/${id}`;
+    expect(boardAddress(known)).not.toBeNull();
     expect([samePage(known, url), samePage(url, known), samePage(url, url)]).toEqual([
       false,
       false,
@@ -489,7 +497,13 @@ describe('a decision ends with the next scheduled change', () => {
     const d = verifyLead(w);
     expect(d.valid_until).toBe('2026-12-22');
     expect(standing(d, '2026-12-21', true)).toBe('recheck');
-    for (const ruleset of ['verification/1', 'verification/2', 'verification/3', 'verification/4'])
+    for (const ruleset of [
+      'verification/1',
+      'verification/2',
+      'verification/3',
+      'verification/4',
+      'verification/5',
+    ])
       expect(standing({ ...d, ruleset: ruleset as never }, '2026-12-21')).toBe('recheck');
   });
 });
@@ -768,14 +782,34 @@ describe('addresses and text lose the same things', () => {
       "'",
       '>',
       ')',
+      '&vert;',
+      '&CounterClockwiseContourIntegral;',
+      '&frac12;',
+      '&unheardof;',
+      '&#x0000027;',
+      '&#000000039;',
+      '&#99999999999;',
+      '&#38;',
+      '&amp;',
+      '&#39',
+      '&',
+      '<x>',
+      '&lt;x&gt;',
+      '\\"',
     ].flatMap((e) =>
-      ['-', '.', '/', ')', ',-', ';', '', `${e}-`].map(
+      ['-', '.', '/', ')', ',-', ';', '', `${e}-`, ',[', ':{', '}]"', '>', '&gt;', ',&quot;'].map(
         (then) => `https://x.example/?access_token=one${e}${then}SECRET`,
       ),
     ),
     'https://user:one&#39;-SECRET@y.example/',
     'client_secret=one&#39;-SECRET',
     "client_secret=one',-SECRET",
+    'client_secret=one&vert;-SECRET',
+    'client_secret=one&#x0000027;)-SECRET',
+    'client_secret&#x3D;one-SECRET',
+    'https://x.example/?access_token&#x3D;one-SECRET',
+    'https://x.example/?next=https%3A%2F%2Fuser%3Aone&#39;-SECRET%40y.example',
+    'https://x.example/?next=y&#63;code&#61;SECRET',
   ])('to the end of the value: %s', (text) => {
     for (const [before, after] of [
       ['See ', ' now'],
@@ -784,6 +818,8 @@ describe('addresses and text lose the same things', () => {
       ["'", "', next"],
       ['[link](', ').'],
     ] as const) {
+      // Inside single quotes that same quote before a list or a tag does close: `<a href='…'>`.
+      if (before === "'" && /'(?:[,:}\]]+["{[&]|>|&gt;)/.test(text)) continue;
       const r = redact(before + text + after);
       expect(r.text).not.toContain('SECRET');
       // Around an address the sentence stays as it was.
@@ -799,12 +835,20 @@ describe('addresses and text lose the same things', () => {
     ['tags', `https://x.example/?q=${'<a'.repeat(50_000)}`],
     ['entities', `https://x.example/?q=${'&#39;'.repeat(50_000)}`],
     ['quotes', `https://x.example/?token=${'">'.repeat(50_000)}x`],
+    ['closed quotes', `"https://x.example/${'?a=b",['.repeat(30_000)}`],
+    ['curly quotes', `password=‘${'a’ '.repeat(20_000)}${'a’a'.repeat(20_000)}`],
+    ['separators', `https://x.example/?token=${'&a'.repeat(50_000)}`],
     ['fields', 'password='.repeat(30_000)],
     ['nested sign-ins', `https%3A%2F%2F${'a%40'.repeat(50_000)}`],
   ])('takes no long time over many %s', (_n, text) => {
     const start = performance.now();
     redact(text);
     expect(performance.now() - start).toBeLessThan(2000);
+  });
+  it('nor does one that was closed before the address', () => {
+    expect(redact('They say "yes": https://x.example/?token=one",[SECRET now').text).toBe(
+      'They say "yes": https://x.example/?token=[removed] now',
+    );
   });
   it.each([`one'>SECRET`, 'one">SECRET', 'one&#39;&gt;SECRET', 'one&quot;&gt;SECRET'])(
     'a quote that nothing opened closes nothing: %s',
@@ -814,6 +858,22 @@ describe('addresses and text lose the same things', () => {
       );
     },
   );
+  it.each([
+    ['password=‘two words’ and travel', 'password=‘[removed]’ and travel'],
+    ['password=‘two words’, and travel', 'password=‘[removed]’, and travel'],
+    ['(password=‘two words’). The job’s travel', '(password=‘[removed]’). The job’s travel'],
+    ['password=‘two words’ and ‘some’ travel', 'password=‘[removed]’ and ‘some’ travel'],
+    ['password=‘it’s two words’ and travel', 'password=‘[removed]’ and travel'],
+    ['password=‘the dogs’ words’ and travel', 'password=‘[removed]’ and travel'],
+    ['password=‘one’-two’ and travel', 'password=‘[removed]’ and travel'],
+    ['password=‘two words and travel', 'password=‘[removed]'],
+    ['password=“two words” and travel', 'password=“[removed]” and travel'],
+    ["password='it's two words' and travel", "password='[removed]' and travel"],
+    ['password=&#39;it&#39;s two words&#39; and travel', 'password=&#39;[removed]&#39; and travel'],
+  ])('a quoted value ends at its own quote: %s', (text, kept) => {
+    expect(redact(`${text}\nRemote`)).toEqual({ text: `${kept}\nRemote`, removed: 1 });
+    expect(redact(kept)).toEqual({ text: kept, removed: 0 });
+  });
   it('ends at the markup around an address', () => {
     const at = 'https://x.example/?token=SECRET';
     for (const [before, after] of [
@@ -831,6 +891,11 @@ describe('addresses and text lose the same things', () => {
       ['&ldquo;', '&rdquo;, they say'],
       ['', '&amp;id=2'],
       ['', '&id=2'],
+      ['', '&#38;id&#61;2'],
+      ['{"html":"<a href=\\"', '\\">Apply</a>"}'],
+      ['{\\"url\\":\\"', '\\",\\"n\\":1}'],
+      ['["', '",["x"]]'],
+      ['See ', '<br>Remote'],
     ] as const)
       expect(redact(before + at + after).text).toBe(
         `${before}https://x.example/?token=[removed]${after}`,

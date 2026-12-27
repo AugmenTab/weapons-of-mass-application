@@ -252,7 +252,7 @@ describe('upgrade of an instance already in use', () => {
             unsupported_ruleset: 'verification/1',
           });
           const next = await verification.verify(handle, user.id, old1.lead, deps);
-          expect([next.number, next.result.ruleset]).toEqual([2, 'verification/5']);
+          expect([next.number, next.result.ruleset]).toEqual([2, 'verification/6']);
         }
         await db.close();
       } finally {

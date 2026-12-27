@@ -48,7 +48,8 @@ export function boardAddress(url: string): BoardAddress | null {
   const shared = BOARDS.exec(bare(u.hostname));
   if (!shared) return null;
   const vendor = (shared[2] ?? shared[4] ?? shared[5])!;
-  const parts = u.pathname.split('/').filter(Boolean).map(decoded);
+  // One slash may end the path. An empty step anywhere else makes it another path.
+  const parts = u.pathname.replace(/^\//, '').replace(/\/$/, '').split('/').map(decoded);
   if (parts.some((p) => p === null)) return null;
   const [first, ...rest] = parts as string[];
   if (!first) return null;
@@ -100,7 +101,7 @@ const pageKey = (url: string): string | null => {
   if (clean === null || /^#[!/]/.test(parse(url)!.hash)) return null;
   const u = new URL(clean);
   u.searchParams.sort();
-  return `${u.port}${u.pathname.replace(/\/+$/, '')}?${u.searchParams.toString()}`;
+  return `${u.port}${u.pathname.replace(/\/$/, '')}?${u.searchParams.toString()}`;
 };
 
 /**
@@ -262,24 +263,34 @@ export function cleanUrl(raw: string): string | null {
 
 const GONE = '[removed]';
 /** Quotes as HTML writes them, escaped once or more. */
-const QUOTE = String.raw`&(?:amp;)*(?:quot|apos|#34|#39|#x22|#x27);`;
+const QUOTE = String.raw`&(?:amp;)*(?:quot|apos|#0*34|#0*39|#x0*22|#x0*27);`;
+const EQUALS = String.raw`(?:=|&(?:amp;)*(?:equals|#0*61|#x0*3d);)`;
 const FIELD = String.raw`(?:[\w-]*[_-])?(?:password|passphrase|passcode|passwd|pwd|api[ _-]?key|(?:secret|private)[ _-]?(?:access[ _-]?)?key|access[ _-]?key(?:[ _-]?id)?|client[ _-]?secret|(?:access|refresh|auth|session|id)[ _-]?token)`;
-const IS = String.raw`(?:["']|${QUOTE})?\s*[:=]\s*`;
+const IS = String.raw`(?:["']|${QUOTE})?\s*(?::|${EQUALS})\s*`;
 const NOT_GONE = String.raw`(?!(?:["'\u0060“‘]|${QUOTE})?\[removed\])`;
-/** A quoted value ends at its quote and not at a space, whatever sign stands before it. */
+/**
+ * A curly quote closes when the word ends there too, unless one that closes comes after it with
+ * none opened between: `the dogs’ secret’` is one value.
+ */
+const CURLED = String.raw`(?:[^’\r\n]|’(?![.,;:!?)\]}"'”…]*(?:\s|$))|’(?=(?:[^‘’\r\n]|’(?=\w))*’(?!\w)))+`;
+/**
+ * A quoted value ends at its quote and not at a space, whatever sign stands before it. A quote with
+ * more of a word behind it is an apostrophe.
+ */
 const QUOTED = new RegExp(
-  String.raw`\b((?:${FIELD}|token)${IS})${NOT_GONE}(?:(["'\u0060])(?:\\.?|(?!\2)[^\r\n\\])+|(“)[^\r\n”]+|(‘)[^\r\n]+|(${QUOTE})(?:(?!\5)[^\r\n])+)`,
+  String.raw`\b((?:${FIELD}|token)${IS})${NOT_GONE}(?:(["'\u0060])(?:\\.?|(?!\2(?!\w))[^\r\n\\])+|(“)(?:[^\r\n”]|”(?=\w))+|(‘)${CURLED}|(${QUOTE})(?:(?!\5(?!\w))[^\r\n])+)`,
   'gi',
 );
 /** Without quotes it ends at a space, or at a sign that no more of it follows. */
-const BARE = String.raw`(?:&(?:amp;)*(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z]{2,8});|[^\s"',;]|(?!,["'])["',;]+(?=[^\s"',;)\]}>]))+`;
+const BARE = String.raw`(?:&(?:amp;)*(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);|[^\s"',;]|(?!,["'])["',;]+(?=[^\s"',;)\]}>]))+`;
 const UNQUOTED = new RegExp(String.raw`\b(${FIELD}${IS}["']?)${NOT_GONE}${BARE}`, 'gi');
 const TOKEN = new RegExp(
   String.raw`((?:^[ \t]*|["']|${QUOTE})token${IS}["']?)${NOT_GONE}${BARE}`,
   'gim',
 );
 
-const PARAMETER = /(?:[?&#;]|&amp;)([^\s=&#;?"'<>]+)=/gi;
+const NAME = String.raw`[^\s=&#;?"'<>]+`;
+const PARAMETER = new RegExp(`[?&#;](${NAME})${EQUALS}`, 'gi');
 const NAMED: Record<string, string> = {
   quot: '"',
   apos: "'",
@@ -320,55 +331,87 @@ const NAMED: Record<string, string> = {
   hellip: '…',
   grave: '`',
   nbsp: ' ',
+  ensp: ' ',
+  emsp: ' ',
+  thinsp: ' ',
+  tab: ' ',
+  newline: ' ',
 };
-const ENTITY = new RegExp(
-  `&(?:amp;)*(?:#(\\d{1,7})|#x([\\da-f]{1,6})|(${Object.keys(NAMED).join('|')}));`,
-  'iy',
-);
+const ENTITY = /&(?:amp;)*(?:#(\d+)|#x([\da-f]+)|([a-z][a-z\d]*));/iy;
+/** An `&`, escaped or not, is a separator only where another parameter does begin. */
+const SEPARATOR = new RegExp(`&(?:amp;|#0*38;|#x0*26;)*(?=[\\w%$])${NAME}${EQUALS}`, 'iy');
 const at = (pattern: RegExp, text: string, i: number): RegExpExecArray | null => {
   pattern.lastIndex = i;
   return pattern.exec(text);
 };
-/** The sign at `i`, read as HTML would show it. Null for an `&` that begins another parameter. */
-function signAt(text: string, i: number): { sign: string; next: number; escaped: boolean } | null {
-  if (text[i] !== '&') return { sign: text[i]!, next: i + 1, escaped: false };
+/**
+ * The sign at `i`, read as HTML would show it. One nobody here knows by name is still a sign, and
+ * so is an `&` that separates nothing. Null where another parameter begins.
+ */
+function signAt(text: string, i: number): { sign: string; next: number } | null {
+  if (text[i] !== '&') return { sign: text[i]!, next: i + 1 };
+  if (at(SEPARATOR, text, i)) return null;
   const m = at(ENTITY, text, i);
-  if (!m) return null;
-  const code = m[1] ? Number(m[1]) : m[2] ? parseInt(m[2], 16) : null;
-  const sign = code === null ? NAMED[m[3]!.toLowerCase()]! : String.fromCodePoint(code % 0x110000);
-  return sign === '&' ? null : { sign, next: i + m[0].length, escaped: true };
+  if (!m) return { sign: '&', next: i + 1 };
+  const next = i + m[0].length;
+  if (m[3]) return { sign: NAMED[m[3].toLowerCase()] ?? '\uFFFD', next };
+  const code = m[1] ? Number(m[1]) : parseInt(m[2]!, 16);
+  return { sign: code <= 0x10ffff ? String.fromCodePoint(code) : '\uFFFD', next };
 }
-const TAG = /\/?[a-z][^<>]{0,200}>|!--/iy;
-const ESCAPED_TAG = /\/?[a-z](?:(?!&(?:amp;)*[lg]t;)[^<>]){0,200}&(?:amp;)*gt;/iy;
+const ELEMENT =
+  '(?:a|abbr|article|aside|b|big|blockquote|body|br|button|center|cite|code|dd|div|dl|dt|em|font|footer|h[1-6]|head|header|hr|html|i|img|input|label|li|main|mark|nav|ol|p|pre|q|s|script|section|small|span|strong|style|sub|sup|svg|table|tbody|td|template|tfoot|th|thead|time|title|tr|u|ul|wbr)';
+/** Markup, of an element HTML has. Anything else in angle brackets may be part of a value. */
+const TAG = new RegExp(`/?${ELEMENT}(?:[\\s/][^<>]{0,200})?>|!--`, 'iy');
+const ESCAPED_TAG = new RegExp(
+  `/?${ELEMENT}(?:[\\s/](?:(?!&(?:amp;)*[lg]t;)[^<>]){0,200})?&(?:amp;)*gt;`,
+  'iy',
+);
 const TAG_END = /\/?(?:>|&(?:amp;)*gt;)/iy;
-const NEXT_ITEM = new RegExp(`[,:}\\]]{1,6}(?:["'{[]|${QUOTE})`, 'iy');
-const OPENED = new RegExp(`(?:(["'])|(${QUOTE}))(?:(?!${QUOTE})[^\\s"'<>])*$`, 'i');
+const NEXT_ITEM = new RegExp(`[,:}\\]]{1,6}(?:\\\\?["'{[]|${QUOTE})`, 'iy');
+/**
+ * How the quote written as `quote` was opened before an address: right around the address, or
+ * around a longer text in JSON. Null when that same spelling opened nothing.
+ */
+function openedBy(quote: string, before: string): 'address' | 'text' | null {
+  const i = before.lastIndexOf(quote);
+  if (i < 0 || (quote.length === 1 && before[i - 1] === '\\')) return null;
+  if (!/[\s"'<>]/.test(before.slice(i + quote.length))) return 'address';
+  return /[:,[{]\s{0,9}$/.test(before.slice(Math.max(0, i - 10), i)) ? 'text' : null;
+}
 /** Signs of the sentence around an address, not of the address. */
 const PROSE = new Set(`)]}'"’”.,;:!?\`*>`);
 
 /**
- * Where the value of a parameter ends inside pasted text. Any sign can be part of it, written out
- * or escaped, so it ends only at a space, the next parameter, a tag, or a quote that visibly
- * closes something. Signs at the very end belong to the sentence.
+ * Where the value of a parameter ends inside pasted text, and what it reads as. Any sign can be
+ * part of it, written out or escaped, so it ends only at a space, the next parameter, a tag, or the
+ * quote that closes what was opened before the address. Signs at the very end belong to the
+ * sentence.
  */
-function valueEnd(text: string, start: number): number {
+function valueAt(text: string, start: number): { end: number; plain: string } {
+  const before = text.slice(Math.max(0, start - 2000), start);
+  const opened = new Map<string, ReturnType<typeof openedBy>>();
   let end = start;
+  let plain = '';
   for (let i = start; i < text.length;) {
     const s = signAt(text, i);
     if (!s || /\s/.test(s.sign)) break;
-    if (s.sign === '<' && at(s.escaped ? ESCAPED_TAG : TAG, text, s.next)) break;
-    if (s.sign === '"' || s.sign === "'") {
-      const item = at(NEXT_ITEM, text, s.next);
-      if (item && s.sign === '"') break;
-      if (item || at(TAG_END, text, s.next)) {
-        const o = OPENED.exec(text.slice(Math.max(0, start - 2000), start));
-        if (o && (o[1] ?? signAt(o[2]!, 0)!.sign) === s.sign) break;
+    const slash = text[i] === '\\' && /["']/.test(text[i + 1] ?? '') ? 1 : 0;
+    const next = s.next + slash;
+    if (s.sign === '<' && at(next > i + 1 ? ESCAPED_TAG : TAG, text, next)) break;
+    if (slash || s.sign === '"' || s.sign === "'") {
+      const item = at(NEXT_ITEM, text, next);
+      if (item || at(TAG_END, text, next)) {
+        const quote = text.slice(i, next);
+        if (!opened.has(quote)) opened.set(quote, openedBy(quote, before));
+        const by = opened.get(quote);
+        if (by === 'address' || (by && item)) break;
       }
     }
-    i = s.next;
+    plain += s.sign;
+    i = next;
     if (!PROSE.has(s.sign)) end = i;
   }
-  return end;
+  return { end, plain };
 }
 
 /** Cuts credentials and tracking from the parameters of every address in a text. */
@@ -379,10 +422,10 @@ function cutParameters(text: string, onCut: () => void): string {
   for (let m = PARAMETER.exec(text); m; m = PARAMETER.exec(text)) {
     const start = PARAMETER.lastIndex;
     if (text.startsWith(GONE, start)) continue;
-    const end = valueEnd(text, start);
+    const { end, plain } = valueAt(text, start);
     const value = text.slice(start, end);
     if (!value) continue;
-    if (!dropped(m[1]!) && !carriesSecret(value)) {
+    if (!dropped(m[1]!) && !carriesSecret(value) && !carriesSecret(plain)) {
       // Whatever parameters stand inside it were looked at with it. Never read twice.
       PARAMETER.lastIndex = end;
       continue;
