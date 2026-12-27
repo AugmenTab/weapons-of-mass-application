@@ -79,6 +79,7 @@ export interface VerifyInput {
     starts: string;
     ends: string | null;
   }[];
+  /** In the order they were recorded, oldest first. */
   checks: RecordedCheck[];
   evidence: EvidenceDoc[];
   /** Null when the owner has not approved any version of that section. */
@@ -152,11 +153,12 @@ class Verifier {
     topic: T,
     about: (c: Extract<Check, { topic: T }>) => boolean,
   ): { r: Of<T>; from: string }[] {
+    // Of two from one moment the later in the list is the newer. An id says nothing about time.
     const at = (r: RecordedCheck) =>
       `${this.docsOf(r)
         .map((d) => d.observed_at)
         .sort()
-        .at(-1)}|${r.recorded_at}|${r.id}`;
+        .at(-1)}|${r.recorded_at}`;
     return this.input.checks
       .filter((r): r is Of<T> => {
         if (r.check.topic !== topic || !about(r.check as Extract<Check, { topic: T }>))
@@ -166,7 +168,7 @@ class Verifier {
         this.expiries.push(starts);
         return false;
       })
-      .sort((a, b) => (at(a) < at(b) ? -1 : 1))
+      .sort((a, b) => (at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0))
       .map((r) => ({
         r,
         from: uniq(this.docsOf(r).map((d) => d.source_id))

@@ -256,6 +256,25 @@ describe('identity and boards', () => {
     // A copy that belongs to another opening says nothing about this one.
     expect(to(wrong, [{ ...listing(), opening_id: null }, plain]).destination).toBe(wrong);
   });
+  it('two records from one moment count in the order they were recorded, whatever their ids', () => {
+    for (const ids of [
+      ['0', 'f'],
+      ['f', '0'],
+    ])
+      for (const says of [
+        ['available', 'disabled'],
+        ['disabled', 'available'],
+      ] as const) {
+        const [first, second] = says.map((x, i) => ({
+          ...route(x, BOARD),
+          id: ids[i]!.repeat(8) + '-0000-4000-8000-000000000000',
+          recorded_at: '2026-12-21T00:00:00.500Z',
+        }));
+        expect(run([...without('route'), first!, second!]).destination).toBe(
+          says[1] === 'available' ? BOARD : null,
+        );
+      }
+  });
   it.each([
     ['/jobs/42', '/jobs/43', '/apply'],
     ['/jobs/42?gh_jid=1', '/jobs/43?gh_jid=1', '/jobs/42?gh_jid=1'],
@@ -503,6 +522,7 @@ describe('a decision ends with the next scheduled change', () => {
       'verification/3',
       'verification/4',
       'verification/5',
+      'verification/6',
     ])
       expect(standing({ ...d, ruleset: ruleset as never }, '2026-12-21')).toBe('recheck');
   });

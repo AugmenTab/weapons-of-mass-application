@@ -8,9 +8,10 @@ export const DECISION_SCHEMA = 'woma.decision/1';
  * 4: listings of one opening agree with each other, and only current acts make a role contribute.
  * 5: a board address counts only when its whole path is one the board uses.
  * 6: an empty step in that path makes it another path.
+ * 7: of two checks from one millisecond, the one recorded later is the newer.
  * Earlier decisions are shown as they were made. They are not computed again.
  */
-export const DECISION_RULESET = 'verification/6';
+export const DECISION_RULESET = 'verification/7';
 
 /**
  * `verified`: eligible, and every check stands for now. `hold`: the same, but the way to apply is

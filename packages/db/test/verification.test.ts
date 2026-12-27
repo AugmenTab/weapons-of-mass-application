@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -256,6 +257,38 @@ describe('records', () => {
     expect((await verify(o, lead.id)).result.outcome).toBe('verified');
     await past('Juniper Example Ltd');
     expect((await verify(o, lead.id)).result.outcome).toBe('review');
+  });
+
+  it('of two checks from one millisecond the later one counts, whatever their ids', async () => {
+    const o = await owner();
+    const lead = await addLead(o, deps);
+    const w = await verifyAll(o, deps, lead);
+    const said = async (relation: 'none_found' | 'own_activity', id: string, at: string) => {
+      const row = await verification.recordCheck(o.handle, o.userId, {
+        ...base(w.register.obs, 'registered company'),
+        topic: 'conduct',
+        organization_id: w.org,
+        division: null,
+        category: 'neutral_a',
+        relation,
+        period: relation === 'none_found' ? 'current' : 'historical',
+        role_contributes: 'no',
+      });
+      await env.owner.query(
+        'update verification_checks set id = $1, created_at = $2 where id = $3',
+        [id, at, row.id],
+      );
+    };
+    const [low, high] = [randomUUID().replace(/^./, '0'), randomUUID().replace(/^./, 'f')] as const;
+    await said('none_found', high, '2099-01-01T00:00:00.000100Z');
+    await said('own_activity', low, '2099-01-01T00:00:00.000600Z');
+    const asked = await verify(o, lead.id);
+    expect([asked.result.outcome, codes(asked)]).toEqual(['review', ['no_longer_current']]);
+    expect(await verification.reproduceDecision(o.handle, o.userId, asked.id)).toEqual({
+      matches: true,
+    });
+    await said('none_found', randomUUID().replace(/^./, '0'), '2099-01-01T00:00:00.000700Z');
+    expect((await verify(o, lead.id)).result.outcome).toBe('verified');
   });
 });
 
