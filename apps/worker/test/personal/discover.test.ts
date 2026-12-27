@@ -431,6 +431,26 @@ describe('a board that is read only in part', () => {
     expect(await looks('New Engineer (juniper)')).toEqual(['error', 'text']);
   });
   const job = (id: unknown, title: string, content?: string) => ({ id, title, content });
+  it('keeps the listing beside one with a blank title, and takes nothing for gone', async () => {
+    await run(0);
+    const all = ['Platform', 'Tools', 'Data'].map((l) => `${l} Engineer (juniper)`);
+    const before = await Promise.all(all.map(looks));
+    const jobs = [
+      job(1, '   ', 'Body'),
+      job(2, 'Tools Engineer', 'Another text.'),
+      job(8, 'New Engineer', 'We make ink.'),
+    ];
+    const r = await run(1, { w: world(1, { [JUNIPER]: { jobs } }) });
+    // On a board read in part, another text of a known posting waits for a whole read.
+    expect(summary(r)['greenhouse:juniper']).toBe('partial, 1 new, 1 held');
+    expect(await looks('New Engineer (juniper)')).toEqual(['text']);
+    expect(await Promise.all(all.map(looks))).toEqual(before);
+  });
+  it('names a posting by its number where a source gives no title', async () => {
+    const text = 'Many | -- | Remote<p><a href="https://boards.greenhouse.io/juniper/jobs/1">x</a>';
+    await run(0, { w: world(0, { [`${HN}/item/11.json`]: { id: 11, text }, [JUNIPER]: {} }) });
+    expect(await looks('Posting 1 at juniper')).toEqual(['error']);
+  });
   it.each<[string, unknown[]]>([
     ['a malformed row beside a title alone', [{ id: 9 }, job(1, 'Engineer')]],
     ['a title alone', [job(1, 'Engineer')]],

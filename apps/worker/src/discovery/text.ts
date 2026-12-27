@@ -65,8 +65,8 @@ export function hrefs(html: string): string[] {
 /** `YYYY-MM-DD` of an instant, in UTC. */
 export const utcDate = (d: Date): string => d.toISOString().slice(0, 10);
 
-export function toIso(value: unknown): string | null {
+export function toIso(value: string | number | null | undefined): string | null {
   if (value == null || value === '') return null;
-  const d = typeof value === 'number' ? new Date(value) : new Date(String(value));
+  const d = new Date(value);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }

@@ -177,6 +177,12 @@ describe('an empty board and a broken one are different', () => {
     ['greenhouse', { id: true }],
     ['greenhouse', { content: ['Text.'] }],
     ['greenhouse', { title: ['E'] }],
+    ['greenhouse', { title: '   ' }],
+    ['greenhouse', { title: '&nbsp;' }],
+    ['ashby', { title: ' \u200b' }],
+    ['ashby', { title: '--' }],
+    ['lever', { text: ' \n ' }],
+    ['lever', { text: '<b></b>' }],
     ['lever', { id: [ID] }],
     ['lever', { descriptionPlain: ['Text.'] }],
     ['lever', { additionalPlain: ['Footer'] }],
@@ -196,6 +202,19 @@ describe('an empty board and a broken one are different', () => {
       '1 listing could not be read',
       [String(next)],
     ]);
+  });
+  it.each([
+    [1764547200000, '2025-12-01T00:00:00.000Z'],
+    ['2026-12-01', '2026-12-01T00:00:00.000Z'],
+    [['2026-12-01'], null],
+    [{ at: 1 }, null],
+    [true, null],
+    ['soon', null],
+    [1e20, null],
+    [undefined, null],
+  ])('lever: a date of %j reads as %s, and the listing is kept', async (createdAt, date) => {
+    const r = await read('lever', one.lever({ createdAt }));
+    expect([r.status, r.candidates.map((c) => c.postedAt)]).toEqual(['ok', [date]]);
   });
   it('takes a Greenhouse number as a number or as its digits', async () => {
     for (const id of [42, '42', Number.MAX_SAFE_INTEGER])

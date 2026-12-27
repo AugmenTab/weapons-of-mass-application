@@ -13,7 +13,7 @@ import { readJobStories } from '../discovery/adapters/hn-jobs';
 import { hnAdapter } from '../discovery/adapters/hn';
 import { leverAdapter } from '../discovery/adapters/lever';
 import { postingUrl, readAlertFolder } from '../discovery/alerts';
-import { counted } from '../discovery/text';
+import { counted, hasWords } from '../discovery/text';
 import type { SourceContext } from '../discovery/types';
 import { boardKeys, type Settings } from './settings';
 
@@ -146,7 +146,7 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
       key: atsJobKey(ref),
       board,
       url: postingUrl(ref),
-      label: title ?? `Posting ${ref.atsJobId} at ${ref.boardSlug}`,
+      label: title && hasWords(title) ? title : `Posting ${ref.atsJobId} at ${ref.boardSlug}`,
       role: 'unknown',
       channel: 'direct',
       method: from.method,

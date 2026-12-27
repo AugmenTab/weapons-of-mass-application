@@ -1,5 +1,5 @@
 import { fitsPosting, isAtsJobId, type AtsId, type Candidate } from '@wma/shared';
-import { counted, hasWords } from '../text';
+import { counted, hasWords, htmlToText } from '../text';
 import type { BoardRef, SourceContext, SourceId, SourceResult } from '../types';
 
 /** What one board answered. `invalid` counts listings that could not be read. */
@@ -11,9 +11,10 @@ export interface BoardRead {
 /**
  * Reads every listing of a board by itself, so a malformed one costs only that one. `rows` is
  * whatever stood where the list belongs: anything but a list is a failed board, never an empty one.
- * `read` checks the type of everything it uses before it converts any of it. It returns null for a listing the board does not publish, else the listing and the address the
- * board gives for it, which must not name another posting. A description without a letter or a
- * number is none.
+ * `read` checks the type of everything it uses before it converts any of it. It returns null for a
+ * listing the board does not publish, else the listing and the address the board gives for it, which
+ * must not name another posting. A listing whose title has no letter or number cannot be read; a
+ * description without one is none.
  */
 export function readRows(
   board: BoardRef,
@@ -27,6 +28,7 @@ export function readRows(
     try {
       const r = read(row);
       if (!r) continue;
+      if (!hasWords(htmlToText(r.candidate.title))) throw new Error('no title');
       const blank = !hasWords(r.candidate.description ?? '');
       const c = blank ? { ...r.candidate, description: null } : r.candidate;
       const id = c.atsJobId;

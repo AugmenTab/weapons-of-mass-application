@@ -10,7 +10,8 @@ const Posting = z.object({
   id: z.string(),
   text: z.string(),
   hostedUrl: Text,
-  createdAt: z.unknown().optional(),
+  // Only a date for show: one that cannot be read costs nothing else.
+  createdAt: z.union([z.number(), z.string()]).nullish().catch(null),
   categories: z.object({ location: Text }).nullish(),
   workplaceType: Text,
   descriptionPlain: Text,
