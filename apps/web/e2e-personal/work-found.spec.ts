@@ -150,7 +150,7 @@ test('06-B: an opening is read, linked, checked and verified by fixed rules alon
   const panel = page.getByRole('region', { name: 'Verification' });
   await expect(panel.getByRole('heading', { level: 3 }).first()).toHaveText('Verified for now');
   await panel.getByText(/recorded checks$/).click();
-  await expect(panel.getByRole('row', { name: /Rule board-link\/2/ }).first()).toBeVisible();
+  await expect(panel.getByRole('row', { name: /Rule board-link\/3/ }).first()).toBeVisible();
   await expect(panel.getByRole('cell', { name: '1 item', exact: true })).toBeVisible();
   await expect(page.getByText(/Read by fixed rules, not checked by you/)).toBeVisible();
   await page.screenshot({ path: evidence('06b-2-verified.png'), fullPage: true });

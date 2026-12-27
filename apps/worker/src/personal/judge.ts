@@ -3,7 +3,7 @@ import { boardPublicUrl } from '@wma/discovery';
 import { discovery, leads, verification } from '@wma/db';
 import { partyKey } from '@wma/shared/screening';
 import type { CheckRule } from '@wma/shared/verification';
-import { boardLine, formAddress, linksTo, pageReader, readFormText } from './pages';
+import { boardLine, formAddress, linksTo, pageReader, pageWords, readFormText } from './pages';
 import { postingUrl } from '../discovery/alerts';
 import type { DiscoverDeps } from './discover';
 import type { Employer, Reference } from './settings';
@@ -17,6 +17,8 @@ import type { Employer, Reference } from './settings';
 /** Days a rule's record about an organization counts, and when it is worth reading again. */
 const KEEP = 30;
 const AGAIN = 23;
+/** The version of the page reader. What an earlier one kept today is not taken for its answer. */
+const PAGES = 'page3';
 const addDays = (day: string, n: number) =>
   new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
@@ -32,22 +34,42 @@ export type Seen = Map<string, verification.Basis | null>;
 const DIFFERS = 'needs.your_text_differs';
 type Lead = Awaited<ReturnType<typeof leads.getLead>>;
 
+/** Words near a sentence that may take it back, or say that it is not the page's own. */
+const DOUBT =
+  /\b(?:false|untrue|not|never|nobody|no one|none|neither|nor|cannot|\w+n['\u2019]t|no longer|incorrect(?:ly)?|wrong(?:ly)?|den(?:y|ies|ied)|disputed?|revoked|expired|withdrawn|suspended|dissolved|struck off|alleged(?:ly)?|claims?|claimed|pretends?|rumou?rs?|myths?|hoax|fake|scams?|fraud\w*|former(?:ly)?|previously|until|unless|if|whether|for example|an example|a sample|template|demo|quote[sd]?|error)\b/i;
+
 /**
- * The sentence, where it stands by itself: as a whole line, or complete with its full stop between
- * other sentences. As a part of another one, it may say the opposite.
+ * The sentence, where it stands by itself in the words of a page: as a whole paragraph, or complete
+ * with its full stop between other sentences of one. A line break ends nothing. What stands before
+ * it has to be complete as well, or a heading, and nothing around it may speak against it.
  */
-export function standsAlone(text: string, sentence: string): boolean {
-  const at = text.indexOf(sentence);
-  if (at < 0 || text.indexOf(sentence, at + 1) >= 0) return false;
-  const before = text.slice(0, at);
-  const after = text.slice(at + sentence.length);
-  const begins = /(?:^|\n)$/.test(before);
-  const ends = /^(?:\n|$)/.test(after);
-  if (begins && ends) return true;
+export function standsAlone(words: string, sentence: string): boolean {
+  const at = words.indexOf(sentence);
+  if (at < 0 || words.indexOf(sentence, at + 1) >= 0) return false;
+  const blocks = words.split(/\n{2,}/);
+  const n = blocks.findIndex((b) => b.includes(sentence));
+  if (n < 0) return false;
+  const one = (b: string | undefined) => (b ?? '').replace(/\s+/g, ' ').trim();
+  const isHeading = (b: string) => b.startsWith('# ');
+  const block = one(blocks[n]).replace(/^# /, '');
+  const i = block.indexOf(sentence);
+  const [before, after] = [block.slice(0, i), block.slice(i + sentence.length)];
+  const complete = /[.!]$/.test(sentence);
+  const alone =
+    (!before || (complete && /[.!] $/.test(before))) &&
+    (!after || (complete && /^ \p{Lu}/u.test(after)));
+  const [previous, next] = [one(blocks[n - 1]), one(blocks[n + 1])];
+  const heading = one(blocks.slice(0, n).findLast(isHeading));
+  const begins =
+    !previous ||
+    /[.!]$/.test(previous) ||
+    (isHeading(previous) && !/[:,;]$|\b(?:that|say|says|said)$/i.test(previous));
+  const ends = !/^[\p{Ll}([,;:]/u.test(next);
   return (
-    /[.!]$/.test(sentence) &&
-    (begins || /[.!?] $/.test(before)) &&
-    (ends || /^ \p{Lu}/u.test(after))
+    alone &&
+    begins &&
+    ends &&
+    ![before, after, previous, next, heading].some((around) => DOUBT.test(around))
   );
 }
 export const filled = (s: string, e: Employer, encode = false) =>
@@ -78,6 +100,15 @@ class Judge {
     });
   }
 
+  /** Whether the owner skipped this posting or already applied for it, whatever its text says. */
+  async settled(p: Posting): Promise<boolean> {
+    const { handle: h, userId } = this.d;
+    const lead = await leads.getLead(h, userId, p.lead_id, this.deps);
+    if (lead.evaluations[0]?.effective.action === 'skipped') return true;
+    const urls = lead.sources.flatMap((s) => (s.purpose === 'listing' && s.url ? [s.url] : []));
+    return (await leads.findDuplicate(h, userId, lead.id, urls))?.kind === 'submitted';
+  }
+
   /** The newest text of a page beside this lead, read now. Null when it could not be read. */
   private async page(lead: Lead, url: string) {
     await this.go();
@@ -87,7 +118,7 @@ class Judge {
       purpose: 'evidence',
       url,
     });
-    const a = await verification.acquire(h, userId, id, `page.${this.today}.${id}`, {
+    const a = await verification.acquire(h, userId, id, `${PAGES}.${this.today}.${id}`, {
       ...this.deps,
       reader: this.reader,
       sleep: async (ms) => {
@@ -150,7 +181,7 @@ class Judge {
       for (const url of e.pages) {
         const page = await this.page(lead, url);
         if (!page || !linksTo(page.text, line)) continue;
-        await this.record(basis, 'board-link/2', page.id, line, KEEP, {
+        await this.record(basis, 'board-link/3', page.id, line, KEEP, {
           topic: 'board',
           organization_id: org,
           tenant,
@@ -158,7 +189,7 @@ class Judge {
         });
         // Its own site sends applicants there. That lets the board collect, whoever described it.
         if (authority)
-          await this.record(basis, 'board-link/2', page.id, line, KEEP, {
+          await this.record(basis, 'board-link/3', page.id, line, KEEP, {
             topic: 'authority',
             source_id: source.id,
             says: 'authorized',
@@ -171,8 +202,8 @@ class Judge {
       if (has(check.topic, 'category' in check ? { category: check.category } : {})) continue;
       const page = await this.page(lead, filled(r.url, e, true));
       const words = filled(r.sentence, e);
-      if (page && standsAlone(page.text, words))
-        await this.record(basis, 'reference-page/2', page.id, words, KEEP, check);
+      if (page && standsAlone(pageWords(page.text) ?? '', words))
+        await this.record(basis, 'reference-page/3', page.id, words, KEEP, check);
     }
   }
 
@@ -262,7 +293,7 @@ class Judge {
       const page = form && (await this.page(lead, form));
       const asks = page && readFormText(page.text);
       if (page && asks)
-        await this.record(basis, 'form-fields/2', page.id, asks.quote, 14, {
+        await this.record(basis, 'form-fields/3', page.id, asks.quote, 14, {
           topic: 'burden',
           opening_id: opening,
           items: asks.items,
@@ -346,15 +377,20 @@ export async function judgeFound(
     }
     await go();
     try {
-      if (basis) await leads.readByRules(h, userId, basis.observation_id);
+      // Another text says nothing about what is listed today, so nothing is judged by it. What the
+      // owner did about the posting itself still counts.
+      if (!basis) {
+        if (await judge.settled(p)) add('done');
+        else differs(p);
+        continue;
+      }
+      await leads.readByRules(h, userId, basis.observation_id);
       const e = await leads.evaluate(h, userId, p.lead_id, judge.today, judge.deps);
+      // Saved in the meantime, another text would be what that answer rests on.
+      await verification.stillNewest(h, userId, basis);
       const { action, review } = e.effective;
       if (action === 'reject' || action === 'skipped' || e.result.duplicate?.kind === 'submitted') {
         add(action === 'reject' ? 'rejected' : 'done');
-        continue;
-      }
-      if (!basis) {
-        differs(p);
         continue;
       }
       if (action === 'review') {

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { discovery, leads, ownerProfile, verification } from '@wma/db';
 import { readForms } from '@wma/shared/evaluation';
 import { publicHttp, runDiscovery } from '../../src/personal/discover';
@@ -144,9 +144,9 @@ describe('one opening from its board to a verified decision, with nobody’s hel
       (await decision())!.result.organization_id!,
     );
     expect(known.map((c) => [c.topic, c.rule]).sort()).toEqual([
-      ['board', 'board-link/2'],
-      ['conduct', 'reference-page/2'],
-      ['identity', 'reference-page/2'],
+      ['board', 'board-link/3'],
+      ['conduct', 'reference-page/3'],
+      ['identity', 'reference-page/3'],
     ]);
     // Only pages the owner named, and the form. Nothing that says who asks, and nothing sent.
     const pages = asked.filter((a) => !a.url.includes(BOARD));
@@ -295,6 +295,46 @@ describe('what stays open', () => {
     [
       'the conduct page has something',
       { [CONDUCT]: html('<p>3 entries were found for hazel.example.</p>') },
+    ],
+    [
+      'the register breaks the line of a denial',
+      {
+        [REGISTER]: html('It is false that<br>Hazel Example is an active registered company.'),
+      },
+    ],
+    [
+      'the register hides the sentence',
+      {
+        [REGISTER]: html('<div hidden>Hazel Example is an active registered company.</div>'),
+      },
+    ],
+    [
+      'the conduct page breaks the line of a denial',
+      { [CONDUCT]: html('It is false that<br>No entries were found for hazel.example.') },
+    ],
+    [
+      'the conduct page hides the sentence',
+      { [CONDUCT]: html('<div hidden>No entries were found for hazel.example.</div>') },
+    ],
+    [
+      'the site hides the link',
+      { [SITE]: html('<div hidden><a href="https://jobs.lever.co/hazel">Jobs</a></div>') },
+    ],
+    [
+      'the site only names the board in a title',
+      {
+        [SITE]: html(`<a title='old href="https://jobs.lever.co/hazel"' href="/careers">Jobs</a>`),
+      },
+    ],
+    [
+      'an exercise with a sign in its hint',
+      {
+        [FORM]: form('<textarea name="exercise" placeholder="Explain x > y" required></textarea>'),
+      },
+    ],
+    [
+      'an exercise with only a mark',
+      { [FORM]: form('<label>Exercise <b>*</b></label><textarea name="exercise"></textarea>') },
     ],
     [
       'the form asks for something unknown',
@@ -492,6 +532,51 @@ describe('the owner’s word', () => {
     expect((await run(board)).said.verified).toBeUndefined();
     expect(await decision()).toBeNull();
   });
+  const evaluations = async () =>
+    (await leads.getLead(o.handle, o.userId, (await all())[0]!.id, deps)).evaluations.length;
+  const ONCALL = OURS.replace('No on-call', 'Required on-call');
+  it('does not rule out a posting that no longer says what it says', async () => {
+    await run();
+    const before = await evaluations();
+    now = new Date('2026-12-22T10:00:00Z');
+    await paste(ONCALL);
+    now = new Date('2026-12-22T14:30:00Z');
+    const { said, asked } = await run();
+    expect(said).toEqual(held);
+    expect(asked).toHaveLength(1);
+    expect(await evaluations()).toBe(before);
+    const [last] = await discovery.latestRuns(o.handle, o.userId);
+    expect(last!.sources.find((s) => s.source === 'judged')!.items).toMatchObject([
+      { lead_id: (await all())[0]!.id, what: 'yours' },
+    ]);
+  });
+  it('leaves a posting alone that the owner skipped, whatever text is saved', async () => {
+    await run();
+    const id = (await all())[0]!.id;
+    const { evaluations: made } = await leads.getLead(o.handle, o.userId, id, deps);
+    await leads.decide(
+      o.handle,
+      o.userId,
+      made[0]!.id,
+      { decision: 'skip', points: [], rationale: 'Not for me', expires_on: null },
+      deps,
+    );
+    await paste(ONCALL);
+    now = new Date('2026-12-22T14:30:00Z');
+    expect((await run()).said).toEqual({ done: 1 });
+  });
+  it('does not rule it out when it comes in while the posting is judged', async () => {
+    const real = leads.evaluate;
+    const spy = vi.spyOn(leads, 'evaluate').mockImplementation(async (...a) => {
+      await paste(ONCALL);
+      return real(...a);
+    });
+    try {
+      expect((await run()).said).toEqual(held);
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it('stops what a rule was about to record when it comes in between', async () => {
     let pasted = false;
     const meanwhile = async (url: string) => {
@@ -583,6 +668,26 @@ describe('the owner’s word', () => {
     });
     expect((await day(25))['needs.link_is_yours']).toBe(1);
   });
+  it('is not joined by a page that an earlier reader kept today', async () => {
+    await run();
+    const { rows } = await env.owner.query<{ topic: string }>(
+      `update verification_checks set body = jsonb_set(body, '{rule}', to_jsonb(replace(body->>'rule', '/3', '/2'))) where user_id = $1 and body->>'rule' like '%/3' returning topic`,
+      [o.userId],
+    );
+    expect(rows.map((x) => x.topic).sort()).toEqual(['board', 'burden', 'conduct', 'identity']);
+    expect((await decision())!.standing).toBe('recheck');
+    const again = await verification.verify(o.handle, o.userId, (await all())[0]!.id, deps);
+    expect(again.standing).toBe('review');
+    // Later that day the pages are read again, and not taken from what the earlier reader kept.
+    await env.owner.query(
+      `update lead_attempts set request_key = replace(request_key, 'page3.', 'page.') where user_id = $1`,
+      [o.userId],
+    );
+    now = new Date('2026-12-21T16:30:00Z');
+    const { said, asked } = await run();
+    expect(said).toEqual({ verified: 1 });
+    expect(asked).toHaveLength(5);
+  });
   it('is joined by nothing that looser rules recorded', async () => {
     await run();
     await env.owner.query(
@@ -637,7 +742,7 @@ describe('the owner’s word', () => {
   it('is not faked: a check through the owner’s door names no rule', async () => {
     await expect(
       verification.recordCheck(o.handle, o.userId, {
-        rule: 'board-link/2',
+        rule: 'board-link/3',
         evidence: [{ observation_id: '00000000-0000-4000-8000-000000000001', quote: 'x' }],
         confidence: 'high',
         effective_from: null,

@@ -75,7 +75,7 @@ These are optional. Without them postings are still judged, but none is verified
 ```
 
 - `boards` are watched like the ones above. `pages` have to be on the employer's own domain and are searched for a link to exactly that board.
-- A `sentence` counts only as a whole line, or with its full stop between other sentences, once, on a page that somebody other than the employer runs. Read the page before you add it: this is your judgement, and it is applied to every employer in the list.
+- A `sentence` counts only as a whole paragraph, or with its full stop between other sentences of one, once, with nothing unfinished before it and no denial beside it, on a page that somebody other than the employer runs. Read the page before you add it: this is your judgement, and it is applied to every employer in the list.
 - Every principle you approved needs a page of its own. Without one, the opening stays in review.
 - These pages are read about once a week, when a posting that suits you needs them. Pages that need a script to show their text cannot be read.
 

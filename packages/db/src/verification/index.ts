@@ -645,15 +645,22 @@ async function basisNow(
   return { evaluationId: e.id, input, result };
 }
 
-async function newestDecision(tx: Tx, h: TenantHandle, userId: string, leadId: string) {
-  const [last] = await tx
-    .select()
+type DecisionRow = typeof verificationDecisions.$inferSelect;
+/** The newest decision of each of these leads, in one query. */
+function newestDecisions(tx: Tx, h: TenantHandle, userId: string, leadIds: readonly string[]) {
+  return tx
+    .selectDistinctOn([verificationDecisions.leadId])
     .from(verificationDecisions)
-    .where(and(mine(verificationDecisions, h, userId), eq(verificationDecisions.leadId, leadId)))
-    .orderBy(desc(verificationDecisions.number))
-    .limit(1);
-  return last;
+    .where(
+      and(
+        mine(verificationDecisions, h, userId),
+        inArray(verificationDecisions.leadId, [...leadIds]),
+      ),
+    )
+    .orderBy(verificationDecisions.leadId, desc(verificationDecisions.number));
 }
+const newestDecision = async (tx: Tx, h: TenantHandle, userId: string, leadId: string) =>
+  (await newestDecisions(tx, h, userId, [leadId]))[0];
 
 /**
  * Judges the lead again from its newest text, then verifies it, all under one lock, so nothing can
@@ -705,15 +712,22 @@ export async function currentDecision(
   leadId: string,
   deps: LeadDeps,
 ): Promise<DecisionView | null> {
-  const today = dayOf(deps.now());
   const last = await h.run((tx) => newestDecision(tx, h, userId, leadId));
-  if (!last) return null;
+  return last ? worthNow(h, userId, last, deps) : null;
+}
+async function worthNow(
+  h: TenantHandle,
+  userId: string,
+  last: DecisionRow,
+  deps: LeadDeps,
+): Promise<DecisionView> {
+  const today = dayOf(deps.now());
   const dated = decisionView(last, today, false);
   if (dated.standing === 'recheck') return dated;
   let now = '';
   try {
     await withUserLock(h, userId, async (lh) => {
-      const { result, input } = await basisNow(lh, userId, leadId, dated.result.as_of, deps);
+      const { result, input } = await basisNow(lh, userId, last.leadId, dated.result.as_of, deps);
       now = sha256Hex(canonicalJson({ ruleset: result.ruleset, input }));
       throw new Undo();
     });
@@ -724,7 +738,10 @@ export async function currentDecision(
   return decisionView(last, today, now !== last.inputSha256);
 }
 
-/** What the newest decision about each of these leads is worth now. Without one, a lead is left out. */
+/**
+ * What the newest decision about each of these leads is worth now. Without one, a lead is left out.
+ * One after another: each is worked out again under the same lock, so side by side they would wait.
+ */
 export async function standings(
   h: TenantHandle,
   userId: string,
@@ -732,10 +749,9 @@ export async function standings(
   deps: LeadDeps,
 ): Promise<Map<string, DecisionView['standing']>> {
   const out = new Map<string, DecisionView['standing']>();
-  for (const id of leadIds) {
-    const d = await currentDecision(h, userId, id, deps);
-    if (d) out.set(id, d.standing);
-  }
+  if (!leadIds.length) return out;
+  const newest = await h.run((tx) => newestDecisions(tx, h, userId, leadIds));
+  for (const d of newest) out.set(d.leadId, (await worthNow(h, userId, d, deps)).standing);
   return out;
 }
 
