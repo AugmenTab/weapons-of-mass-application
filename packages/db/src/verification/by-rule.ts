@@ -45,8 +45,6 @@ export async function mustBeNewest(tx: Tx, h: TenantHandle, userId: string, b: B
   const o = await newestText(tx, h, userId, b.source_id);
   if (o?.id !== b.observation_id || o.sha256 !== b.sha256) throw new SupersededError();
 }
-export const stillNewest = (h: TenantHandle, userId: string, b: Basis) =>
-  h.run((tx) => mustBeNewest(tx, h, userId, b));
 
 /** The organization with this domain: the one on record, or a new one. */
 export async function organizationByRule(

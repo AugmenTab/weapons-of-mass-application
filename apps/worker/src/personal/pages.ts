@@ -15,6 +15,7 @@ import {
   ownText,
   parentOf,
   parseHtml,
+  pieces,
   shownBlocks,
 } from './html';
 
@@ -60,7 +61,7 @@ export function pageText(html: string): string | null {
   const said = elements(doc).flatMap((el) =>
     ['title', 'alt', 'aria-label'].map((a) => attr(el, a) ?? ''),
   );
-  if (!WARNS.test(flat([allText(doc), ...said].join(' ')))) {
+  if (![allText(doc), pieces(doc), flat(said.join(' '))].some((t) => WARNS.test(t))) {
     const links: { url: string; label: string }[] = [];
     const blocks = shownBlocks(doc, (a) => {
       const label = shownBlocks(a).map(flatBlock).join(' ');
@@ -238,25 +239,47 @@ function htmlFields(html: string): Field[] | null {
       within.set(at, (within.get(at) ?? new Set()).add(keyOf(c)));
 
   const place = new Map(all.map((el, n) => [el, n]));
+  /** What else names a field, wherever it stands on the page: its label, or a part it refers to. */
+  const named = new Map<string, Set<string>>();
+  const name = (how: 'for' | 'id', id: string, key: string) =>
+    named.set(`${how} ${id}`, (named.get(`${how} ${id}`) ?? new Set()).add(key));
+  for (const c of mine) {
+    const id = attr(c.el, 'id');
+    if (id) name('for', id, keyOf(c));
+    for (const a of ['aria-labelledby', 'aria-describedby'])
+      for (const to of (attr(c.el, a) ?? '').split(/\s+/)) if (to) name('id', to, keyOf(c));
+  }
+  const ids = new Set(all.map((el) => attr(el, 'id')));
+  /** The questions that an element names outright. Empty: one that cannot be told. Null: none. */
+  const namedBy = (el: El): Set<string> | null => {
+    const byId = named.get(`id ${attr(el, 'id')}`);
+    if (el.tagName !== 'label') return byId ?? null;
+    const to = attr(el, 'for');
+    if (to === null) return byId ?? null;
+    return new Set([...(byId ?? []), ...(named.get(`for ${to}`) ?? [])]);
+  };
+  /** Whether a sign outside of the form may be about it. */
+  const concerns = (sign: El): boolean => {
+    for (let at: El | null = sign; at; at = parentOf(at)) {
+      if (namedBy(at)?.size) return true;
+      if (at.tagName !== 'label') continue;
+      // A label of something else is about that. One of nothing on the page may be about anything.
+      const to = attr(at, 'for');
+      return to === null ? !elements(at).some((el) => controlType(el)) : !ids.has(to);
+    }
+    return false;
+  };
   /** Whether a sign in the words of an element stands behind a field that is in it as well. */
   const signBehind = (el: El) => {
     const at = el.childNodes.findIndex((n) => within.has(n as El));
-    return at >= 0 && asked(ownText({ ...el, childNodes: el.childNodes.slice(at) }));
+    return at >= 0 && asked(allText({ ...el, childNodes: el.childNodes.slice(at) }));
   };
   /** The question a sign belongs to. Null where it could be more than one, or none. */
   const questionOf = (sign: El): string | null => {
     for (let at: El | null = sign; at && at !== form; at = parentOf(at)) {
-      const [el, id] = [at, attr(at, 'id')];
-      const to = el.tagName === 'label' ? attr(el, 'for') : null;
-      const named = mine.filter(
-        (c) =>
-          (to !== null && attr(c.el, 'id') === to) ||
-          (id && (attr(c.el, 'aria-labelledby') ?? '').split(/\s+/).includes(id)),
-      );
-      if (to !== null || named.length) {
-        const keys = new Set(named.map(keyOf));
-        return keys.size === 1 ? [...keys][0]! : null;
-      }
+      const el = at;
+      const keys = namedBy(el);
+      if (keys) return keys.size === 1 ? [...keys][0]! : null;
       const inside = within.get(el);
       if (!inside) continue;
       if (inside.size !== 1) return null;
@@ -269,23 +292,26 @@ function htmlFields(html: string): Field[] | null {
     }
     return null;
   };
+  /** Whether the words of an element are a sign, and not only those of one element in it. */
+  const says = (el: El) =>
+    asked(allText(el)) &&
+    (asked(ownText(el)) || !elements(el).some((c) => parentOf(c) === el && asked(allText(c))));
   const signs = all.filter((el) => {
-    if (el === form || formOf(el) !== form || /^(?:option|optgroup|button)$/.test(el.tagName))
-      return false;
+    if (el === form || /^(?:option|optgroup|button)$/.test(el.tagName)) return false;
     const up = parentOf(el);
     if (LEGEND.test(allText(el)) || (up && up !== form && LEGEND.test(allText(up)))) return false;
-    return (
-      asked(ownText(el)) ||
+    const sign =
+      says(el) ||
       ['title', 'alt', 'aria-label', 'placeholder'].some((a) => asked(attr(el, a))) ||
       (attr(el, 'class') ?? '').split(/\s+/).some((c) => /^(?:is-|field-)?required$/i.test(c)) ||
-      !/^(?:false)?$/i.test(attr(el, 'data-required') ?? '')
-    );
+      !/^(?:false)?$/i.test(attr(el, 'data-required') ?? '');
+    return sign && (formOf(el) === form || concerns(el));
   });
   if (signs.length > MOST) return null;
   const isSign = new Set(signs);
   const needed = new Set(mine.filter((c) => c.required).map(keyOf));
   // The words of the form itself belong to no question.
-  let unread = asked(ownText(form)) ? 1 : 0;
+  let unread = says(form) ? 1 : 0;
   const signed = new Set<string>();
   for (const sign of signs) {
     const key = questionOf(sign);

@@ -624,8 +624,9 @@ async function basisNow(
   leadId: string,
   asOf: string,
   deps: LeadDeps,
+  basis?: Basis,
 ): Promise<{ evaluationId: string; input: VerifyInput; result: Decision }> {
-  const e = await evaluate(lh, userId, leadId, asOf, deps);
+  const e = await evaluate(lh, userId, leadId, asOf, deps, basis);
   const { items, revisions } = await loadManifest(lh, userId, e.manifest_id);
   const principles = revisions.principles ? items.principles : null;
   const input = await lh.run((tx) => gather(tx, lh, userId, e, principles, items.employers));
@@ -672,10 +673,12 @@ export async function verify(
   userId: string,
   leadId: string,
   deps: LeadDeps,
+  /** The text a run read. Another one saved since is not judged. */
+  basis?: Basis,
 ): Promise<DecisionView> {
   const today = dayOf(deps.now());
   return withUserLock(h, userId, async (lh) => {
-    const { evaluationId, input, result } = await basisNow(lh, userId, leadId, today, deps);
+    const { evaluationId, input, result } = await basisNow(lh, userId, leadId, today, deps, basis);
     const inputSha256 = sha256Hex(canonicalJson({ ruleset: result.ruleset, input }));
     return lh.run(async (tx) => {
       const last = await newestDecision(tx, h, userId, leadId);

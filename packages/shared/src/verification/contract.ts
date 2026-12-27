@@ -21,11 +21,11 @@ export const Quote = z.strictObject({
  * stays on record and is not used: it was found by looser rules.
  */
 export const CHECK_RULES = [
-  'board-link/3',
-  'reference-page/3',
+  'board-link/4',
+  'reference-page/4',
   'listed-today/1',
   'employer-board-says/1',
-  'form-fields/3',
+  'form-fields/4',
 ] as const;
 export type CheckRule = (typeof CHECK_RULES)[number];
 export const ruleCounts = (rule: string | undefined): boolean =>
@@ -40,7 +40,7 @@ const common = {
   /** Look again from this day. Some topics expire sooner whatever is entered. */
   expires_on: DayDate,
   note: z.string().trim().max(1000).nullable(),
-  /** The fixed rule that recorded it, such as `board-link/3`. Absent: the owner did. */
+  /** The fixed rule that recorded it, such as `board-link/4`. Absent: the owner did. */
   rule: z
     .string()
     .regex(/^[a-z][a-z-]{1,40}\/\d{1,3}$/)

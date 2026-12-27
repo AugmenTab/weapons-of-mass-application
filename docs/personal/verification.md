@@ -62,11 +62,11 @@ Each names its rule in the list of recorded checks. Only the discovery command c
 |---|---|---|
 | `configured-employer/1` | The organization | Your settings, when the posting names the same employer |
 | `posting-number/2` | The opening and the link to it | Provider, region, board and number together, never the title. Two boards with one number are two openings |
-| `board-link/3` | That the employer uses the board | A careers link to exactly that board on the employer's own site, such as *Open jobs*. Words on the page are never taken for a link. It has to be a link that the page shows, not one that is hidden, crossed out or inside a text field. On a page that warns or disowns anything of the kind, none counts |
-| `reference-page/3` | Identity, or that nothing was found under a principle | Your exact sentence, as a whole paragraph or complete within one, shown on a page you named. A line break does not separate it from what stands before. An unfinished line before it, or words near it such as *false*, *not* or *revoked*, leave it open |
+| `board-link/4` | That the employer uses the board | A careers link to exactly that board on the employer's own site, such as *Open jobs*. Words on the page are never taken for a link. It has to be a link that the page shows, not one that is hidden, crossed out or inside a text field. On a page that warns or disowns anything of the kind, none counts |
+| `reference-page/4` | Identity, or that nothing was found under a principle | Your exact sentence, as a whole paragraph or complete within one, shown on a page you named. A line break does not separate it from what stands before. An unfinished line before it, or words near it such as *false*, *not* or *revoked*, leave it open |
 | `listed-today/1` | Vacancy and where to apply | The board's own interface, in the same run |
 | `employer-board-says/1` | Remote work | The posting on that board |
-| `form-fields/3` | What applying takes | The fields of the one application form of that posting. A required question with free text, a file or a kind of field nobody described stays unclear, and so does one that does not say whether it is required, or a mark such as `*` that cannot be matched to its field. A form that cannot be told for certain is not read |
+| `form-fields/4` | What applying takes | The fields of the one application form of that posting. A required question with free text, a file or a kind of field nobody described stays unclear, and so does one that does not say whether it is required, or a mark such as `*` that cannot be matched to its field. A form that cannot be told for certain is not read |
 
 What an earlier version of a rule recorded stays on record and no longer counts. A rule records nothing once you saved another text of the posting: then the text is for you to compare.
 

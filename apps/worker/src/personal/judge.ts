@@ -18,7 +18,7 @@ import type { Employer, Reference } from './settings';
 const KEEP = 30;
 const AGAIN = 23;
 /** The version of the page reader. What an earlier one kept today is not taken for its answer. */
-const PAGES = 'page3';
+const PAGES = 'page4';
 const addDays = (day: string, n: number) =>
   new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
@@ -181,7 +181,7 @@ class Judge {
       for (const url of e.pages) {
         const page = await this.page(lead, url);
         if (!page || !linksTo(page.text, line)) continue;
-        await this.record(basis, 'board-link/3', page.id, line, KEEP, {
+        await this.record(basis, 'board-link/4', page.id, line, KEEP, {
           topic: 'board',
           organization_id: org,
           tenant,
@@ -189,7 +189,7 @@ class Judge {
         });
         // Its own site sends applicants there. That lets the board collect, whoever described it.
         if (authority)
-          await this.record(basis, 'board-link/3', page.id, line, KEEP, {
+          await this.record(basis, 'board-link/4', page.id, line, KEEP, {
             topic: 'authority',
             source_id: source.id,
             says: 'authorized',
@@ -203,7 +203,7 @@ class Judge {
       const page = await this.page(lead, filled(r.url, e, true));
       const words = filled(r.sentence, e);
       if (page && standsAlone(pageWords(page.text) ?? '', words))
-        await this.record(basis, 'reference-page/3', page.id, words, KEEP, check);
+        await this.record(basis, 'reference-page/4', page.id, words, KEEP, check);
     }
   }
 
@@ -293,7 +293,7 @@ class Judge {
       const page = form && (await this.page(lead, form));
       const asks = page && readFormText(page.text);
       if (page && asks)
-        await this.record(basis, 'form-fields/3', page.id, asks.quote, 14, {
+        await this.record(basis, 'form-fields/4', page.id, asks.quote, 14, {
           topic: 'burden',
           opening_id: opening,
           items: asks.items,
@@ -307,8 +307,7 @@ class Judge {
   async decide(leadId: string, basis: verification.Basis): Promise<string[]> {
     const { handle: h, userId } = this.d;
     await this.go();
-    await verification.stillNewest(h, userId, basis);
-    const d = await verification.verify(h, userId, leadId, this.deps);
+    const d = await verification.verify(h, userId, leadId, this.deps, basis);
     if (d.standing === 'verified') return [];
     const main = d.result.sources.find((s) => s.source_id === d.result.source_id)!;
     return [...new Set(main.findings.filter((f) => f.effect !== 'note').map((f) => f.code))];
@@ -385,9 +384,7 @@ export async function judgeFound(
         continue;
       }
       await leads.readByRules(h, userId, basis.observation_id);
-      const e = await leads.evaluate(h, userId, p.lead_id, judge.today, judge.deps);
-      // Saved in the meantime, another text would be what that answer rests on.
-      await verification.stillNewest(h, userId, basis);
+      const e = await leads.evaluate(h, userId, p.lead_id, judge.today, judge.deps, basis);
       const { action, review } = e.effective;
       if (action === 'reject' || action === 'skipped' || e.result.duplicate?.kind === 'submitted') {
         add(action === 'reject' ? 'rejected' : 'done');

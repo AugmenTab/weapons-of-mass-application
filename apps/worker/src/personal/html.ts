@@ -31,29 +31,33 @@ export function elements(from: T.ParentNode): El[] {
     isEl(n) && !CODE.has(n.tagName) ? [n, ...elements(n)] : [],
   );
 }
-const texts = (from: T.ParentNode): string[] =>
-  from.childNodes.flatMap((n) =>
-    isText(n) ? [n.value] : isEl(n) && !CODE.has(n.tagName) ? texts(n) : [],
-  );
 export const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
 /** The words directly in an element, not those of elements in it. */
-export const ownText = (el: El) =>
-  el.childNodes
-    .filter(isText)
-    .map((n) => n.value)
-    .join(' ');
-/** All words of a part, shown or not. */
-export const allText = (from: T.ParentNode) => flat(texts(from).join(' '));
-
+export const ownText = (el: El) => el.childNodes.filter(isText).map(saidBy).join(' ');
 const BLOCK = new Set(
   'address article aside blockquote body caption center dd details dialog dir div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr html legend li main menu nav ol p pre search section summary table tbody td tfoot th thead tr ul'.split(
     ' ',
   ),
 );
+/** Characters that take no room, so a word goes on across them. */
+const saidBy = (n: T.TextNode) => n.value.replace(/[\u00AD\u200B-\u200F\u2060-\u2064\uFEFF]/g, '');
+const joined = (from: T.ParentNode, between: string): string =>
+  from.childNodes
+    .map((n) => {
+      if (isText(n)) return saidBy(n) + between;
+      if (!isEl(n) || CODE.has(n.tagName)) return '';
+      const inside = joined(n, between);
+      return n.tagName === 'br' || BLOCK.has(n.tagName) ? ` ${inside} ` : inside;
+    })
+    .join('');
+/** All words of a part, shown or not. A word goes on where only its look changes. */
+export const allText = (from: T.ParentNode) => flat(joined(from, ''));
+/** The same, with every piece apart, for pages whose look alone keeps two words apart. */
+export const pieces = (from: T.ParentNode) => flat(joined(from, ' '));
 const HEADING = /^(?:h[1-6]|th|dt|caption|legend|summary)$/;
 /** What they hold is entered, chosen, struck out or drawn, and is not said by the page. */
 const NOT_SAID =
-  /^(?:textarea|select|option|datalist|button|iframe|object|video|audio|canvas|svg|math|del|s|strike|noframes|noembed|title|xmp)$/;
+  /^(?:textarea|select|option|datalist|button|iframe|object|video|audio|canvas|svg|math|meter|progress|rp|del|s|strike|noframes|noembed|title|xmp)$/;
 const HIDING_CLASS =
   /^(?:(?:is-|u-)?hidden|hide|invisible|(?:sr|screen-reader)-only|visually-?hidden|screen-reader(?:-text)?|d-none|display-none|collapsed?)$/i;
 const HIDING_STYLE =
@@ -64,12 +68,8 @@ function shown(el: El): 'yes' | 'no' | 'maybe' {
   const style = (attr(el, 'style') ?? '').replace(/\/\*[\s\S]*?\*\/|\s+/g, '');
   if (attr(el, 'hidden') !== null || /display:none/i.test(style)) return 'no';
   if (el.tagName === 'dialog' && attr(el, 'open') === null) return 'no';
-  const parent = parentOf(el);
-  const folded =
-    parent?.tagName === 'details' && attr(parent, 'open') === null && el.tagName !== 'summary';
   const classes = (attr(el, 'class') ?? '').split(/\s+/);
-  return folded ||
-    NOT_SAID.test(el.tagName) ||
+  return NOT_SAID.test(el.tagName) ||
     attr(el, 'aria-hidden')?.toLowerCase() === 'true' ||
     attr(el, 'popover') !== null ||
     HIDING_STYLE.test(style) ||
@@ -102,10 +102,13 @@ export function shownBlocks(doc: T.ParentNode, link?: (a: El) => string): Block[
     if (t) out.push({ heading, text: t });
     text = '';
   };
+  const mark = (unseen: string) => {
+    if (/[\p{L}\p{N}]/u.test(unseen)) text += ` ${NOT_SHOWN} `;
+  };
   const visit = (n: Node, inHeading: boolean): void => {
     if (isText(n)) {
       heading = inHeading;
-      text += n.value.replace(/\u2028/g, ' ');
+      text += saidBy(n).replace(/\u2028/g, ' ');
       return;
     }
     if (!isEl(n) || CODE.has(n.tagName)) return;
@@ -118,12 +121,20 @@ export function shownBlocks(doc: T.ParentNode, link?: (a: El) => string): Block[
     if (block) end();
     if (seen !== 'yes') {
       // A paragraph that is not on the page leaves nothing. Part of one leaves its mark.
-      if ((seen === 'maybe' || !block) && /[\p{L}\p{N}]/u.test(allText(n)))
-        text += ` ${NOT_SHOWN} `;
+      if (seen === 'maybe' || !block) mark(allText(n));
     } else if (link && n.tagName === 'a') {
       heading = inHeading;
       text += link(n);
-    } else for (const c of n.childNodes) visit(c, inHeading || HEADING.test(n.tagName));
+    } else {
+      // Folded away, only its first summary is seen. Words directly in it are not.
+      const folded = n.tagName === 'details' && attr(n, 'open') === null;
+      const summary = n.childNodes.find((c) => isEl(c) && c.tagName === 'summary');
+      for (const c of n.childNodes) {
+        if (!folded || c === summary) visit(c, inHeading || HEADING.test(n.tagName));
+        else if (isText(c)) mark(saidBy(c));
+        else if (isEl(c) && !CODE.has(c.tagName)) mark(allText(c));
+      }
+    }
     if (block) end();
   };
   for (const n of doc.childNodes) visit(n, false);

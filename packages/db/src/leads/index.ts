@@ -34,6 +34,7 @@ import { LedgerConflictError, LedgerNotFoundError, LedgerValidationError } from 
 import { canonicalJson, sha256Hex } from '../ledger/util';
 import { freezeManifest, loadManifest } from '../owner-profile';
 import { withUserLock } from '../repos/locks';
+import { mustBeNewest, type Basis } from '../verification/by-rule';
 import {
   leadDecisions,
   leadEvaluations,
@@ -720,16 +721,22 @@ async function evaluationView(
 }
 const dayOf = (d: Date) => d.toISOString().slice(0, 10);
 
-/** Freezes a new evaluation from the newest evidence and what is approved now. */
+/**
+ * Freezes a new evaluation from the newest evidence and what is approved now. With a `basis`, only
+ * while that text is the newest: this is checked under the lock that saving a text takes, so nothing
+ * is ever judged by, or recorded from, another one.
+ */
 export async function evaluate(
   h: TenantHandle,
   userId: string,
   leadId: string,
   asOf: string,
   deps: LeadDeps,
+  basis?: Basis,
 ): Promise<EvaluationView> {
   const manifest = await freezeManifest(h, userId, asOf);
   return withUserLock(h, userId, async (lh) => {
+    if (basis) await lh.run((tx) => mustBeNewest(tx, lh, userId, basis));
     const pinned = await lh.run(
       async (tx): Promise<Omit<PinnedInput, 'duplicate'> & { urls: string[] }> => {
         const lead = await own(tx, h, userId, leads, leadId);

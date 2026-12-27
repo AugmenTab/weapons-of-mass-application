@@ -144,9 +144,9 @@ describe('one opening from its board to a verified decision, with nobody’s hel
       (await decision())!.result.organization_id!,
     );
     expect(known.map((c) => [c.topic, c.rule]).sort()).toEqual([
-      ['board', 'board-link/3'],
-      ['conduct', 'reference-page/3'],
-      ['identity', 'reference-page/3'],
+      ['board', 'board-link/4'],
+      ['conduct', 'reference-page/4'],
+      ['identity', 'reference-page/4'],
     ]);
     // Only pages the owner named, and the form. Nothing that says who asks, and nothing sent.
     const pages = asked.filter((a) => !a.url.includes(BOARD));
@@ -300,6 +300,38 @@ describe('what stays open', () => {
       'the register breaks the line of a denial',
       {
         [REGISTER]: html('It is false that<br>Hazel Example is an active registered company.'),
+      },
+    ],
+    [
+      'the register folds the sentence away',
+      {
+        [REGISTER]: html(
+          '<details><summary>Status</summary>Hazel Example is an active registered company.</details>',
+        ),
+      },
+    ],
+    [
+      'the conduct page folds the sentence away',
+      {
+        [CONDUCT]: html(
+          '<details><summary>Status</summary>No entries were found for hazel.example.</details>',
+        ),
+      },
+    ],
+    [
+      'the site warns with a word in two looks',
+      {
+        [SITE]: html(
+          '<p>F<strong>raud</strong> alert</p><a href="https://jobs.lever.co/hazel">Jobs</a>',
+        ),
+      },
+    ],
+    [
+      'the label of an exercise stands outside of the form',
+      {
+        [FORM]: html(
+          '<label for="x">Writing sample *</label><form><input name="name" required><input name="email" required><textarea id="x" name="x"></textarea></form>',
+        ),
       },
     ],
     [
@@ -565,17 +597,50 @@ describe('the owner’s word', () => {
     now = new Date('2026-12-22T14:30:00Z');
     expect((await run()).said).toEqual({ done: 1 });
   });
-  it('does not rule it out when it comes in while the posting is judged', async () => {
-    const real = leads.evaluate;
-    const spy = vi.spyOn(leads, 'evaluate').mockImplementation(async (...a) => {
-      await paste(ONCALL);
-      return real(...a);
-    });
+  /** The lead as the list shows it, and how often it was evaluated. */
+  const shown = async () => {
+    const [l] = await all();
+    return { action: l!.latest?.effective.action ?? null, evaluations: await evaluations() };
+  };
+  /** Saves the text at the last moment before one step, and checks that it came to that. */
+  const justBefore = async (what: 'evaluate' | 'verify') => {
+    const spy =
+      what === 'evaluate'
+        ? vi.spyOn(leads, what).mockImplementationOnce(async (...a) => {
+            spy.mockRestore();
+            await paste(ONCALL);
+            return leads.evaluate(...a);
+          })
+        : vi.spyOn(verification, what).mockImplementationOnce(async (...a) => {
+            spy.mockRestore();
+            await paste(ONCALL);
+            return verification.verify(...a);
+          });
     try {
-      expect((await run()).said).toEqual(held);
+      const { said } = await run();
+      const { source } = await listing();
+      expect(source.observations.at(-1)!.text).toBe(ONCALL);
+      return said;
     } finally {
       spy.mockRestore();
     }
+  };
+  it('leaves no evaluation of it when it comes in just before one', async () => {
+    expect(await justBefore('evaluate')).toEqual(held);
+    expect(await shown()).toEqual({ action: null, evaluations: 0 });
+  });
+  it('leaves the earlier evaluation in place when it comes in on a later day', async () => {
+    await run();
+    const before = await shown();
+    expect(before.action).toBe('continue');
+    now = new Date('2026-12-22T14:30:00Z');
+    expect(await justBefore('evaluate')).toEqual(held);
+    expect(await shown()).toEqual(before);
+  });
+  it('leaves neither an evaluation nor a decision when it comes in just before deciding', async () => {
+    expect(await justBefore('verify')).toEqual(held);
+    expect(await shown()).toEqual({ action: 'continue', evaluations: 1 });
+    expect(await decision()).toBeNull();
   });
   it('stops what a rule was about to record when it comes in between', async () => {
     let pasted = false;
@@ -671,7 +736,7 @@ describe('the owner’s word', () => {
   it('is not joined by a page that an earlier reader kept today', async () => {
     await run();
     const { rows } = await env.owner.query<{ topic: string }>(
-      `update verification_checks set body = jsonb_set(body, '{rule}', to_jsonb(replace(body->>'rule', '/3', '/2'))) where user_id = $1 and body->>'rule' like '%/3' returning topic`,
+      `update verification_checks set body = jsonb_set(body, '{rule}', to_jsonb(replace(body->>'rule', '/4', '/3'))) where user_id = $1 and body->>'rule' like '%/4' returning topic`,
       [o.userId],
     );
     expect(rows.map((x) => x.topic).sort()).toEqual(['board', 'burden', 'conduct', 'identity']);
@@ -680,7 +745,7 @@ describe('the owner’s word', () => {
     expect(again.standing).toBe('review');
     // Later that day the pages are read again, and not taken from what the earlier reader kept.
     await env.owner.query(
-      `update lead_attempts set request_key = replace(request_key, 'page3.', 'page.') where user_id = $1`,
+      `update lead_attempts set request_key = replace(request_key, 'page4.', 'page3.') where user_id = $1`,
       [o.userId],
     );
     now = new Date('2026-12-21T16:30:00Z');
@@ -742,7 +807,7 @@ describe('the owner’s word', () => {
   it('is not faked: a check through the owner’s door names no rule', async () => {
     await expect(
       verification.recordCheck(o.handle, o.userId, {
-        rule: 'board-link/3',
+        rule: 'board-link/4',
         evidence: [{ observation_id: '00000000-0000-4000-8000-000000000001', quote: 'x' }],
         confidence: 'high',
         effective_from: null,

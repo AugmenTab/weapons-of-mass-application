@@ -277,6 +277,44 @@ describe('what a Lever form asks for', () => {
       ['essay unclear'],
     ]),
     ...[
+      '<label>Exercise requi<b>red</b><textarea name="e"></textarea></label>',
+      '<label>Exercise <b>re</b><i>quired</i><textarea name="e"></textarea></label>',
+      '<textarea name="e" aria-describedby="h"></textarea><p id="h">Required</p>',
+    ].map((more): [string, string, string[]] => [
+      `a mark that formatting divides, or a hint: ${more}`,
+      `<form>${usual}${more}</form>`,
+      ['essay unclear'],
+    ]),
+    ...[
+      ['<label for="e">Writing sample *</label>', ''],
+      ['<span id="lab">Exercise (required)</span>', ''],
+      ['<div id="lab"><b>Exercise</b> <i>requi<u>red</u></i></div>', ''],
+      ['', '<label for="e">Writing sample *</label>'],
+      ['<p id="hint">Required</p>', ''],
+    ].map(([before, after]): [string, string, string[]] => [
+      `a label outside of the form: ${before}${after}`,
+      `${before}<form>${usual}<textarea id="e" name="e" aria-labelledby="lab" aria-describedby="hint"></textarea></form>${after}`,
+      ['essay unclear'],
+    ]),
+    ...['<label for="gone">Writing sample *</label>', '<label>Writing sample *</label>'].map(
+      (before): [string, string, string[]] => [
+        `a label outside that could be about it: ${before}`,
+        `${before}<form>${usual}<textarea name="e"></textarea></form>`,
+        ['other unclear'],
+      ],
+    ),
+    ...[
+      '<label for="news">Newsletter *</label><form><input id="news" name="q"></form>',
+      '<form><label>Search *<input name="q"></label></form>',
+      '<p>Haskell is required.</p>',
+      '<div class="required">Two years of Haskell *</div>',
+      '<span id="other">Exercise (required)</span>',
+    ].map((before): [string, string, string[]] => [
+      `words outside that are about something else: ${before}`,
+      `${before}<form>${usual}<textarea id="e" name="e"></textarea></form>`,
+      [],
+    ]),
+    ...[
       '<div><input name="phone"> Exercise *</div><textarea name="e"></textarea>',
       '<div>Phone <b>*</b> Exercise <b>*</b> <input name="phone"></div><textarea name="e"></textarea>',
       '<label for="gone">Exercise *</label><textarea name="e"></textarea>',
@@ -381,6 +419,15 @@ describe('what a page says', () => {
     `<p>These belong to somebody else:</p>${link('Jobs')}`,
     `<p>${link('Jobs')} <span hidden>of a stranger</span></p>`,
     `<div hidden>Beware of scams</div>${link('Jobs')}`,
+    `<p>F<strong>raud</strong> alert</p>${link('Jobs')}`,
+    `<p>Un<strong>authorized</strong> board</p>${link('Jobs')}`,
+    `<p>S<!-- -->c<i><b>a</b></i>ms</p>${link('Jobs')}`,
+    `<p>Fr&shy;au&#8203;d alert</p>${link('Jobs')}`,
+    `<div hidden>F<b>raud</b> alert</div>${link('Jobs')}`,
+    `<p>Please do not<br>apply there.</p>${link('Jobs')}`,
+    `<div>no</div><div>longer in use</div>${link('Jobs')}`,
+    `<span>Beware</span><span>of copies</span><p>${link('Jobs')}</p>`,
+    `<details><summary>More</summary><b>Hidden</b></details><details>${link('Jobs')}</details>`,
     `<img alt="Not our board">${link('Jobs')}`,
     link('Jobs <span hidden>elsewhere</span>'),
   ])('goes by what the page shows: %s', (html) =>
@@ -392,6 +439,8 @@ describe('what a page says', () => {
     `<details open><summary>More</summary>${link('Jobs')}</details>`,
     `<p>We build relays.</p><div hidden>Menu</div>${link('Jobs')}`,
     `<p>See our open</p>${link('Jobs')}`,
+    // Two words of two paragraphs are not one.
+    `<div>Our sc</div><div>ams</div>${link('Jobs')}`,
   ])('reads the real address: %s', (html) => expect(linksTo(pageText(html), LINE)).toBe(true));
   it('does not read a page that is nested without end', async () => {
     expect(readPage('<div>'.repeat(5000) + link('Jobs'))).toBeNull();
@@ -407,6 +456,9 @@ describe('what a page says', () => {
         `<table><tr><th>Status</th><td>${s}</td></tr></table>`,
         `<p>${s.replace(' ', ' <b>').replace(/\.$/, '</b>.')}</p>`,
         `<div hidden>It is false that</div><p>${s}</p>`,
+        `<details open><summary>Status</summary>${s}</details>`,
+        `<details open><summary>Status</summary><p>${s}</p></details>`,
+        `<details><summary>${s}</summary></details>`,
       ])
         expect([html, standsAlone(wordsOf(html), s)]).toEqual([html, true]);
       for (const html of [
@@ -420,6 +472,16 @@ describe('what a page says', () => {
         `<div class="hidden">It is false that</div><p>${s}</p>`,
         `<h2>False claims</h2><p>${s}</p>`,
         `<div hidden>${s}</div>`,
+        `<details><summary>Status</summary>${s}</details>`,
+        `<details><summary>Status</summary><p>${s}</p></details>`,
+        `<details><summary>Status</summary><summary>${s}</summary></details>`,
+        `<details>${s}</details>`,
+        // What is folded away behind it may take it back.
+        `<details><summary>${s}</summary>More</details>`,
+        `<details><details open>${s}</details></details>`,
+        `<meter>${s}</meter>`,
+        `<p>This is fal<b>se</b>.</p><p>${s}</p>`,
+        `<p>This is fal&shy;se.</p><p>${s}</p>`,
         `<div hidden><p>${s}</p></div>`,
         `<p style="visibility: hidden">${s}</p>`,
         `<p style="font-size:0">${s}</p>`,
