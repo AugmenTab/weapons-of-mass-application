@@ -425,7 +425,7 @@ describe('conduct keeps its scope', () => {
     expect(codes(support(u(4)))).toEqual(['role_contribution']);
     expect(codes(support(null))).toEqual(['role_contribution']);
   });
-  it('two whose order nobody knows are asked about where the order would matter, and never reject', () => {
+  it('two whose order nobody knows neither clear nor reject where the order would matter', () => {
     const act = (over: Partial<Parameters<typeof said>[0]> = {}) => said(over);
     const exclude = [p('own_activity'), p('material_support')];
     for (const [a, b] of [
@@ -435,7 +435,7 @@ describe('conduct keeps its scope', () => {
     ] as const)
       for (const list of two(a, b, [9001, 9001])) {
         const d = judge(list, null, { principles: [exclude[0]!] });
-        expect([d.outcome, codes(d).includes('evidence_disagrees')]).toEqual(['review', true]);
+        expect([d.outcome, codes(d)]).toEqual(['review', ['conduct_conflicting']]);
       }
     const helps = (role_contributes: 'yes' | 'no' | 'unknown') =>
       act({ relation: 'material_support', role_contributes });

@@ -142,6 +142,8 @@ class Verifier {
   readonly expiries: string[] = [];
   /** Records that contradict one whose place nobody knows. */
   readonly unordered = new Set<string>();
+  /** For a newest record, the first of those that may as well be the newest. */
+  private readonly group = new Map<string, string>();
   /** Current records whose evidence is damaged, for the source being verified. */
   damaged = new Set<string>();
   constructor(readonly input: VerifyInput) {
@@ -200,6 +202,8 @@ class Verifier {
   newest<T extends Topic>(topic: T, about: (c: Extract<Check, { topic: T }>) => boolean): Of<T>[] {
     const by = new Map<string, Placed<Of<T>>[]>();
     for (const { r, from, at } of this.inEffect(topic, about)) keep(by, from, r, at);
+    for (const group of by.values())
+      for (const { r } of group) this.group.set(r.id, group[0]!.r.id);
     const out = records(by).sort((a, b) => (a.id < b.id ? -1 : 1));
     // Asked of every one, so damage is reported even where the record would have changed nothing.
     for (const r of out) this.intact(r);
@@ -223,6 +227,16 @@ class Verifier {
     const live = fit.filter((r) => this.until(r) > this.input.as_of);
     const values = uniq(live.map(says));
     const ids = all.map((r) => r.id);
+    // Where nobody knows which came last, it must not matter. A weak or expired one may be the last
+    // as well, so this is asked before any of them is put aside.
+    const counts = (r: Of<T>) => (live.includes(r) ? `says ${says(r)}` : 'nothing');
+    const heard = new Map<string, string>();
+    for (const r of all) {
+      const g = this.group.get(r.id) ?? r.id;
+      if ((heard.get(g) ?? counts(r)) !== counts(r))
+        return { state: 'conflicting' as const, value: null, live, ids, doubt: true };
+      heard.set(g, counts(r));
+    }
     if (values.length > 1)
       return { state: 'conflicting' as const, value: null, live, ids, doubt: true };
     // A weak or expired "no" from somebody who can know stays open until something newer clears it.
@@ -273,13 +287,12 @@ class Verifier {
       .digest('hex');
   }
   answer(key: string) {
-    const { as_of, answers } = this.input;
-    const live = answers.filter(
-      (a) =>
-        a.question_key === key && a.decided_on <= as_of && (!a.expires_on || as_of < a.expires_on),
-    );
-    const place = Math.max(...live.map((a) => a.order));
-    const last = live.filter((a) => a.order === place);
+    const { as_of } = this.input;
+    const given = this.input.answers.filter((a) => a.question_key === key && a.decided_on <= as_of);
+    // The last one counts, even if it is over by now: its end brings no earlier answer back.
+    const place = Math.max(...given.map((a) => a.order));
+    const last = given.filter((a) => a.order === place);
+    if (last.some((a) => a.expires_on && a.expires_on <= as_of)) return undefined;
     // Two answers nobody can put in order settle nothing, unless they say the same.
     if (uniq(last.map((a) => a.answer)).length !== 1) return undefined;
     for (const a of last) if (a.expires_on) this.expiries.push(a.expires_on);
@@ -326,11 +339,18 @@ function ask(
 const INCIDENTAL = ['incidental_customer', 'geography'];
 type Conduct = Of<'conduct'>;
 /** Whether it makes a difference which of two records about one unit came last. */
-const orderMatters = ({ check: a }: Conduct, { check: b }: Conduct): boolean =>
-  a.relation === b.relation
-    ? canonical([a.period, a.role_opening_id, a.role_contributes]) !==
-      canonical([b.period, b.role_opening_id, b.role_contributes])
-    : [a, b].some((c) => c.relation === 'none_found' || c.relation === 'unclear');
+const orderMatters = (v: Verifier, a: Conduct, b: Conduct): boolean => {
+  const means = (r: Conduct) => {
+    const { period, role_opening_id, role_contributes, confidence } = r.check;
+    return canonical([
+      [period, role_opening_id, role_contributes, confidence],
+      [v.live(r), v.intact(r)],
+    ]);
+  };
+  return a.check.relation === b.check.relation
+    ? means(a) !== means(b)
+    : [a, b].some((r) => ['none_found', 'unclear'].includes(r.check.relation));
+};
 const sameUnit = (a: string | null, b: string | null) =>
   a !== null && b !== null && nameKey(a) === nameKey(b);
 
@@ -360,12 +380,10 @@ function conductRecords(
           ? [...kept.keys()]
           : [];
     for (const k of replaced) if (kept.get(k)?.every((q) => q.at < at)) kept.delete(k);
+    // Marked for good: what comes later may replace only one of the two.
+    for (const q of [...kept.values()].flat())
+      if (q.at === at && orderMatters(v, q.r, r)) v.unordered.add(q.r.id).add(r.id);
     keep(kept, r.check.relation, r, at);
-  }
-  for (const m of by.values()) {
-    const all = [...m.values()].flat();
-    for (const a of all)
-      if (all.some((b) => a.at === b.at && orderMatters(a.r, b.r))) v.unordered.add(a.r.id);
   }
   const out = [...by.values()].flatMap(records);
   for (const r of out) v.intact(r);
@@ -404,7 +422,9 @@ function conduct(
     const mine = conductRecords(v, org, p.category, solid).filter(
       (r) => !r.check.division || !opening.division || sameUnit(r.check.division, opening.division),
     );
-    const live = mine.filter((r) => v.live(r) && v.intact(r));
+    // Weak and expired ones too: each may be the last word of its source. Only a later one settles it.
+    const unknown = mine.filter((r) => v.unordered.has(r.id));
+    const live = mine.filter((r) => v.live(r) && v.intact(r) && !unknown.includes(r));
     for (const r of live) v.expiries.push(v.until(r));
     const policy = {
       principle: { category: p.category, rules: p.rules, label: p.label },
@@ -441,6 +461,11 @@ function conduct(
         theirs,
       );
     }
+    if (unknown.length) {
+      states.push('conflicting');
+      settled('conduct_conflicting', 'investigate', unknown);
+      if (!live.length) continue;
+    }
     if (!live.length) {
       states.push(mine.length ? 'stale' : 'unverified');
       settled(mine.length ? 'conduct_stale' : 'conduct_not_checked', 'investigate', mine);
@@ -452,6 +477,10 @@ function conduct(
       !r.check.division || sameUnit(r.check.division, opening.division);
     const clean = live.filter((r) => r.check.relation === 'none_found' && solid(r));
     const clears = clean.filter(covers);
+    // One that may be the last word of its source is enough to disagree, and not enough to clear.
+    const mayClear = unknown.some(
+      (r) => r.check.relation === 'none_found' && solid(r) && covers(r),
+    );
     const incidental = (r: Conduct) => INCIDENTAL.includes(r.check.relation);
     // Clearing somebody takes more than a weak impression, or a listing that does not mention it.
     if (found.every(incidental) && ![...clears, ...found].some((r) => solid(r) && covers(r))) {
@@ -500,7 +529,7 @@ function conduct(
       }
       states.push('negative');
       if (relation === 'unclear') question('connection_unclear');
-      else if (clears.length || v.unordered.has(r.id)) question('evidence_disagrees');
+      else if (clears.length || mayClear) question('evidence_disagrees');
       else if (division && !opening.division) question('division_unknown');
       else if (period !== 'current')
         question(period === 'unresolved' ? 'period_unclear' : 'no_longer_current');
@@ -517,7 +546,7 @@ function conduct(
       }
     }
   }
-  const order: CheckState[] = ['negative', 'stale', 'unverified'];
+  const order: CheckState[] = ['negative', 'conflicting', 'stale', 'unverified'];
   return states.length ? (order.find((s) => states.includes(s)) ?? 'verified') : 'not_needed';
 }
 
