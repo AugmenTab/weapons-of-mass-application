@@ -431,13 +431,16 @@ describe('what is stored', () => {
       {
         request_key: key(),
         method: 'manual',
-        text: `We make paper.\npassword="SAMPLE phrase"\nhttps://example.org/?api+key=SAMPLE&next=${nested}\n(See https://example.org/?access_token=one)SAMPLE'phrase, please.)`,
+        text: `We make paper.\npassword="SAMPLE phrase"\nhttps://example.org/?api+key=SAMPLE&next=${nested}\n(See https://example.org/?access_token=one)SAMPLE'phrase, please.)\nOr https://example.org/?access_token=one&#39;-SAMPLE, https://example.org/?access_token=one&apos;.SAMPLE and https://example.org/?access_token=one&#x27;/SAMPLE.`,
       },
       deps,
     );
     // Quoted from what was kept.
     await verification.recordCheck(o.handle, o.userId, {
-      ...base(seen.id, '(See https://example.org/?access_token=[removed], please.)'),
+      ...base(
+        seen.id,
+        'Or https://example.org/?access_token=[removed], https://example.org/?access_token=[removed] and https://example.org/?access_token=[removed].',
+      ),
       topic: 'vacancy',
       opening_id: w.opening,
       says: 'open',

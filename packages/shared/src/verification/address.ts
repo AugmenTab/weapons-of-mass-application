@@ -23,6 +23,8 @@ const decoded = (s: string): string | null => {
 const VENDOR = /(?:^|\.)(?:greenhouse\.io|lever\.co|ashbyhq\.com)$/;
 const BOARDS =
   /^(?:(?:job-)?boards(\.eu)?\.(greenhouse)\.io|jobs(\.eu)?\.(lever)\.co|jobs\.(ashby)hq\.com)$/;
+const JOB_FIELD =
+  /^(?:gh_jid|(?:(?:job|req|requisition|posting|opening|vacancy)[_-]?)?id|job|req)$/i;
 const SLUG = /^[\p{L}\p{N}][\p{L}\p{N} ._&+'-]*$/u;
 
 export interface BoardAddress {
@@ -32,9 +34,13 @@ export interface BoardAddress {
   posting: string | null;
 }
 
+/** The one step a board may add behind a posting: its own application form. */
+const FORM: Record<string, string> = { lever: 'apply', ashby: 'application' };
+
 /**
  * Reads region, host, path and embed parameters together. Null unless all of them agree on one
- * tenant: an address that names two is evidence for neither.
+ * tenant, and at most one posting, and the whole path is one these boards use: an address that
+ * names two is evidence for neither, and what stands behind an unknown path is not known.
  */
 export function boardAddress(url: string): BoardAddress | null {
   const u = parse(url);
@@ -44,27 +50,35 @@ export function boardAddress(url: string): BoardAddress | null {
   const vendor = (shared[2] ?? shared[4] ?? shared[5])!;
   const parts = u.pathname.split('/').filter(Boolean).map(decoded);
   if (parts.some((p) => p === null)) return null;
-  const [first, second, third] = parts as string[];
+  const [first, ...rest] = parts as string[];
+  if (!first) return null;
   const named = u.searchParams.getAll('for');
-  const token = u.searchParams.getAll('token');
-  let slugs: string[];
-  let posting: string | null;
-  if (vendor === 'greenhouse' && first?.toLowerCase() === 'embed') {
+  let slugs = [first, ...named];
+  let posting: string | null = null;
+  if (vendor === 'greenhouse' && first.toLowerCase() === 'embed') {
     // Only the two documented embeds name a tenant, and only through `for`.
-    if (!/^job_(?:app|board)$/.test(second ?? '') || !named.length || token.length > 1) return null;
+    const token = u.searchParams.getAll('token');
+    if (rest.length !== 1 || !/^job_(?:app|board)$/.test(rest[0]!) || token.length > 1) return null;
     slugs = named;
-    posting = second === 'job_app' ? (token[0] ?? null) : null;
+    if (rest[0] === 'job_app') posting = token[0] ?? null;
+  } else if (vendor === 'greenhouse') {
+    // `/acme`, `/acme/jobs` and `/acme/jobs/42`.
+    if (rest.length > 2 || (rest.length && rest[0] !== 'jobs')) return null;
+    posting = rest[1] ?? null;
   } else {
-    if (!first) return null;
-    slugs = [first, ...named];
-    posting = (vendor === 'greenhouse' ? (second === 'jobs' ? third : null) : second) ?? null;
+    // `/acme`, `/acme/<posting>` and the form of that posting.
+    if (rest.length > 2 || (rest.length === 2 && rest[1] !== FORM[vendor])) return null;
+    posting = rest[0] ?? null;
   }
+  if (posting !== null && !(vendor === 'greenhouse' ? /^\d+$/ : /^[\w-]+$/).test(posting))
+    return null;
   const tenants = new Set(slugs.map((s) => s.toLowerCase()));
   const [slug] = tenants;
   if (tenants.size !== 1 || !slug || !SLUG.test(slug)) return null;
   // A number in the query that is not the posting of the path names a second one.
-  const numbered = u.searchParams.getAll('gh_jid');
-  if (vendor === 'greenhouse' && numbered.some((n) => n !== (posting ?? numbered[0]))) return null;
+  const numbers = new Set(posting === null ? [] : [posting.toLowerCase()]);
+  for (const [k, v] of u.searchParams) if (v && JOB_FIELD.test(k)) numbers.add(v.toLowerCase());
+  if (numbers.size > 1) return null;
   const eu = shared[1] || shared[3] ? '-eu' : '';
   return { tenant: `${vendor}${eu}:${slug}`, posting: posting?.toLowerCase() ?? null };
 }
@@ -104,8 +118,6 @@ export function samePage(asked: string, answered: string): boolean {
   return key !== null && key === pageKey(answered);
 }
 
-const JOB_FIELD =
-  /^(?:gh_jid|(?:(?:job|req|requisition|posting|opening|vacancy)[_-]?)?id|job|req)$/i;
 /**
  * The posting numbers an address carries, by the numbering they belong to: a board's, Greenhouse's
  * wherever it is carried, or a host's own, in its path or in one field of its query.
@@ -249,23 +261,115 @@ export function cleanUrl(raw: string): string | null {
 }
 
 const GONE = '[removed]';
+/** Quotes as HTML writes them, escaped once or more. */
+const QUOTE = String.raw`&(?:amp;)*(?:quot|apos|#34|#39|#x22|#x27);`;
+const FIELD = String.raw`(?:[\w-]*[_-])?(?:password|passphrase|passcode|passwd|pwd|api[ _-]?key|(?:secret|private)[ _-]?(?:access[ _-]?)?key|access[ _-]?key(?:[ _-]?id)?|client[ _-]?secret|(?:access|refresh|auth|session|id)[ _-]?token)`;
+const IS = String.raw`(?:["']|${QUOTE})?\s*[:=]\s*`;
+const NOT_GONE = String.raw`(?!(?:["'\u0060“‘]|${QUOTE})?\[removed\])`;
 /** A quoted value ends at its quote and not at a space, whatever sign stands before it. */
-const QUOTED =
-  /\b((?:[\w-]*[_-])?(?:password|passphrase|passcode|passwd|pwd|api[ _-]?key|(?:secret|private)[ _-]?(?:access[ _-]?)?key|access[ _-]?key(?:[ _-]?id)?|client[ _-]?secret|(?:(?:access|refresh|auth|session|id)[ _-]?)?token)["']?\s*[:=]\s*)(?:(["'`])(?!\[removed\])(?:\\.?|(?!\2)[^\r\n\\])+|(“)(?!\[removed\])[^\r\n”]+|(‘)(?!\[removed\])[^\r\n]+)/gi;
+const QUOTED = new RegExp(
+  String.raw`\b((?:${FIELD}|token)${IS})${NOT_GONE}(?:(["'\u0060])(?:\\.?|(?!\2)[^\r\n\\])+|(“)[^\r\n”]+|(‘)[^\r\n]+|(${QUOTE})(?:(?!\5)[^\r\n])+)`,
+  'gi',
+);
+/** Without quotes it ends at a space, or at a sign that no more of it follows. */
+const BARE = String.raw`(?:&(?:amp;)*(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z]{2,8});|[^\s"',;]|(?!,["'])["',;]+(?=[^\s"',;)\]}>]))+`;
+const UNQUOTED = new RegExp(String.raw`\b(${FIELD}${IS}["']?)${NOT_GONE}${BARE}`, 'gi');
+const TOKEN = new RegExp(
+  String.raw`((?:^[ \t]*|["']|${QUOTE})token${IS}["']?)${NOT_GONE}${BARE}`,
+  'gim',
+);
+
 const PARAMETER = /(?:[?&#;]|&amp;)([^\s=&#;?"'<>]+)=/gi;
-/**
- * A value inside pasted text, up to where the address can only have ended. Brackets and quotes can
- * be part of it, so one ends it only when nothing of a word follows, or a tag begins.
- */
-const VALUE =
-  /(?:[^\s&"<>]|"(?=\w)|<(?!\/?[a-z][^<>]*>)|>(?=\w)|&(?:#39|#x27|#34|#x22|apos|quot);(?=\w))+/iy;
+const NAMED: Record<string, string> = {
+  quot: '"',
+  apos: "'",
+  lt: '<',
+  gt: '>',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+  lpar: '(',
+  rpar: ')',
+  lsqb: '[',
+  rsqb: ']',
+  lbrack: '[',
+  rbrack: ']',
+  lcub: '{',
+  rcub: '}',
+  comma: ',',
+  period: '.',
+  colon: ':',
+  semi: ';',
+  excl: '!',
+  quest: '?',
+  sol: '/',
+  bsol: '\\',
+  num: '#',
+  dollar: '$',
+  percnt: '%',
+  ast: '*',
+  plus: '+',
+  equals: '=',
+  commat: '@',
+  lowbar: '_',
+  hyphen: '-',
+  dash: '-',
+  ndash: '–',
+  mdash: '—',
+  hellip: '…',
+  grave: '`',
+  nbsp: ' ',
+};
+const ENTITY = new RegExp(
+  `&(?:amp;)*(?:#(\\d{1,7})|#x([\\da-f]{1,6})|(${Object.keys(NAMED).join('|')}));`,
+  'iy',
+);
+const at = (pattern: RegExp, text: string, i: number): RegExpExecArray | null => {
+  pattern.lastIndex = i;
+  return pattern.exec(text);
+};
+/** The sign at `i`, read as HTML would show it. Null for an `&` that begins another parameter. */
+function signAt(text: string, i: number): { sign: string; next: number; escaped: boolean } | null {
+  if (text[i] !== '&') return { sign: text[i]!, next: i + 1, escaped: false };
+  const m = at(ENTITY, text, i);
+  if (!m) return null;
+  const code = m[1] ? Number(m[1]) : m[2] ? parseInt(m[2], 16) : null;
+  const sign = code === null ? NAMED[m[3]!.toLowerCase()]! : String.fromCodePoint(code % 0x110000);
+  return sign === '&' ? null : { sign, next: i + m[0].length, escaped: true };
+}
+const TAG = /\/?[a-z][^<>]{0,200}>|!--/iy;
+const ESCAPED_TAG = /\/?[a-z](?:(?!&(?:amp;)*[lg]t;)[^<>]){0,200}&(?:amp;)*gt;/iy;
+const TAG_END = /\/?(?:>|&(?:amp;)*gt;)/iy;
+const NEXT_ITEM = new RegExp(`[,:}\\]]{1,6}(?:["'{[]|${QUOTE})`, 'iy');
+const OPENED = new RegExp(`(?:(["'])|(${QUOTE}))(?:(?!${QUOTE})[^\\s"'<>])*$`, 'i');
 /** Signs of the sentence around an address, not of the address. */
 const PROSE = new Set(`)]}'"’”.,;:!?\`*>`);
-const trimmed = (value: string): string => {
-  let end = value.length;
-  while (end > 0 && PROSE.has(value[end - 1]!)) end -= 1;
-  return value.slice(0, end);
-};
+
+/**
+ * Where the value of a parameter ends inside pasted text. Any sign can be part of it, written out
+ * or escaped, so it ends only at a space, the next parameter, a tag, or a quote that visibly
+ * closes something. Signs at the very end belong to the sentence.
+ */
+function valueEnd(text: string, start: number): number {
+  let end = start;
+  for (let i = start; i < text.length;) {
+    const s = signAt(text, i);
+    if (!s || /\s/.test(s.sign)) break;
+    if (s.sign === '<' && at(s.escaped ? ESCAPED_TAG : TAG, text, s.next)) break;
+    if (s.sign === '"' || s.sign === "'") {
+      const item = at(NEXT_ITEM, text, s.next);
+      if (item && s.sign === '"') break;
+      if (item || at(TAG_END, text, s.next)) {
+        const o = OPENED.exec(text.slice(Math.max(0, start - 2000), start));
+        if (o && (o[1] ?? signAt(o[2]!, 0)!.sign) === s.sign) break;
+      }
+    }
+    i = s.next;
+    if (!PROSE.has(s.sign)) end = i;
+  }
+  return end;
+}
 
 /** Cuts credentials and tracking from the parameters of every address in a text. */
 function cutParameters(text: string, onCut: () => void): string {
@@ -273,20 +377,23 @@ function cutParameters(text: string, onCut: () => void): string {
   let done = 0;
   PARAMETER.lastIndex = 0;
   for (let m = PARAMETER.exec(text); m; m = PARAMETER.exec(text)) {
-    const at = PARAMETER.lastIndex;
-    VALUE.lastIndex = at;
-    const value = trimmed(VALUE.exec(text)?.[0] ?? '');
-    if (!value || text.startsWith(GONE, at)) continue;
+    const start = PARAMETER.lastIndex;
+    if (text.startsWith(GONE, start)) continue;
+    const end = valueEnd(text, start);
+    const value = text.slice(start, end);
+    if (!value) continue;
     if (!dropped(m[1]!) && !carriesSecret(value)) {
       // Whatever parameters stand inside it were looked at with it. Never read twice.
-      PARAMETER.lastIndex = at + value.length;
+      PARAMETER.lastIndex = end;
       continue;
     }
-    const before = /https?:\/\/[^\s"'<>]*$/i.exec(text.slice(Math.max(0, at - 2000), at))?.[0];
+    const before = /https?:\/\/[^\s"'<>]*$/i.exec(
+      text.slice(Math.max(0, start - 2000), start),
+    )?.[0];
     if (before && postingToken(before, m[1]!, value)) continue;
-    out += text.slice(done, at) + GONE;
-    done = at + value.length;
-    PARAMETER.lastIndex = done;
+    out += text.slice(done, start) + GONE;
+    done = end;
+    PARAMETER.lastIndex = end;
     onCut();
   }
   return out + text.slice(done);
@@ -302,8 +409,9 @@ export function redact(text: string): { text: string; removed: number } {
     removed += 1;
     return `${keep}${GONE}`;
   };
-  const logins = text.replace(/(https?:\/\/)(?!\[removed\]@)[^\s/?#]+(?=@)/gi, (_m, a: string) =>
-    cut(a),
+  const logins = text.replace(
+    /(https?:\/\/)(?!\[removed\]@)(?:&(?:amp;)*#x?[\da-f]+;|[^\s/?#])+(?=@)/gi,
+    (_m, a: string) => cut(a),
   );
   const out = cutParameters(logins, () => (removed += 1))
     .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, (_m, a: string) => cut(a))
@@ -313,21 +421,18 @@ export function redact(text: string): { text: string; removed: number } {
       (_m, a: string) => cut(a),
     )
     .replace(NESTED_LOGIN, (_m, a: string, at: string) => cut(a) + at)
-    .replace(QUOTED, (_m, a: string, q?: string, r?: string, s?: string) =>
-      cut(a + (q ?? r ?? s ?? '')),
+    .replace(QUOTED, (_m, a: string, q?: string, r?: string, s?: string, e?: string) =>
+      cut(a + (q ?? r ?? s ?? e ?? '')),
     )
-    // A password can have spaces: all of the quoted words, or the rest of the line.
+    // Without quotes a password can still have spaces: the rest of the line.
     .replace(
-      /\b((?:[\w-]*[_-])?(?:password|passphrase|passcode|passwd|pwd)["']?\s*:[ \t]*)(?!["'`“‘]?\[removed\])(?:(["'])(?:(?!\2)[^\r\n])+|[^\s"'][^\r\n]*)/gi,
-      (_m, a: string, q?: string) => cut(a + (q ?? '')),
-    )
-    .replace(
-      /\b((?:[\w-]*[_-])?(?:password|passphrase|passcode|passwd|pwd|api[ _-]?key|(?:secret|private)[ _-]?(?:access[ _-]?)?key|access[ _-]?key(?:[ _-]?id)?|client[ _-]?secret|(?:access|refresh|auth|session|id)[ _-]?token)["']?\s*[:=]\s*["']?)(?![`“‘]?\[removed\])(?:[^\s"',;]|["',;](?=\w))+/gi,
+      new RegExp(
+        String.raw`\b((?:[\w-]*[_-])?(?:password|passphrase|passcode|passwd|pwd)(?:["']|${QUOTE})?\s*:[ \t]*)${NOT_GONE}[^\s"'][^\r\n]*`,
+        'gi',
+      ),
       (_m, a: string) => cut(a),
     )
-    .replace(
-      /((?:^[ \t]*|["'])token["']?\s*[:=]\s*["']?)(?![`“‘]?\[removed\])(?:[^\s"',;]|["',;](?=\w))+/gim,
-      (_m, a: string) => cut(a),
-    );
+    .replace(UNQUOTED, (_m, a: string) => cut(a))
+    .replace(TOKEN, (_m, a: string) => cut(a));
   return { text: out, removed };
 }

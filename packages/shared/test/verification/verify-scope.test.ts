@@ -174,6 +174,37 @@ describe('identity and boards', () => {
     const embed = 'https://boards.greenhouse.io/embed/job_app?for=juniper&token=42';
     expect(run([...without('route'), route('available', embed)]).destination).toBe(embed);
   });
+  it.each([
+    `${BOARD}/jobs/43`,
+    `${BOARD}/43`,
+    `${BOARD}/about`,
+    `${BOARD}%2Fjobs%2F43`,
+    `${BOARD}x`,
+    `${BOARD}?job_id=43`,
+    'https://boards.greenhouse.io/juniper/other/42',
+    'https://boards.greenhouse.io/embed/job_app/43?for=juniper&token=42',
+    `https://jobs.lever.co/juniper/${id}/other`,
+    `https://jobs.lever.co/juniper/${id}/apply/${id}`,
+    `https://jobs.lever.co/juniper/${id}/application`,
+    `https://jobs.ashbyhq.com/juniper/${id}/apply`,
+  ])('an unknown path of a board is no posting of it: %s', (url) => {
+    expect([boardAddress(url), tenantOf(url)]).toEqual([null, null]);
+    const known = url.includes('greenhouse') ? BOARD : url.split('/').slice(0, 5).join('/');
+    expect([samePage(known, url), samePage(url, known), samePage(url, url)]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    const d = run([...without('route'), route('available', url)]);
+    expect([d.outcome, d.destination]).toEqual(['review', null]);
+  });
+  it('the form of a posting is that posting', () => {
+    const lever = `https://jobs.lever.co/juniper/${id}`;
+    const ashby = `https://jobs.ashbyhq.com/juniper/${id}`;
+    expect(samePage(lever, `${lever}/apply`)).toBe(true);
+    expect(samePage(ashby, `${ashby}/application/`)).toBe(true);
+    expect(samePage(BOARD, `${BOARD}/?gh_jid=42`)).toBe(true);
+  });
   it('a redirect is the same page only for the same tenant and posting', () => {
     expect(samePage(BOARD, 'https://job-boards.greenhouse.io/juniper/jobs/42')).toBe(true);
     expect(samePage(BOARD, 'https://boards.greenhouse.io/juniper?error=true')).toBe(false);
@@ -458,7 +489,7 @@ describe('a decision ends with the next scheduled change', () => {
     const d = verifyLead(w);
     expect(d.valid_until).toBe('2026-12-22');
     expect(standing(d, '2026-12-21', true)).toBe('recheck');
-    for (const ruleset of ['verification/1', 'verification/2', 'verification/3'])
+    for (const ruleset of ['verification/1', 'verification/2', 'verification/3', 'verification/4'])
       expect(standing({ ...d, ruleset: ruleset as never }, '2026-12-21')).toBe('recheck');
   });
 });
@@ -719,6 +750,32 @@ describe('addresses and text lose the same things', () => {
     'https://x.example/?next=https%3A%2F%2Fuser%3Aone%40SECRET%40y.example',
     'client_secret=one,SECRET',
     "access_token: one'SECRET",
+    ...[
+      '&#39;',
+      '&apos;',
+      '&#x27;',
+      '&quot;',
+      '&#34;',
+      '&#X22;',
+      '&rsquo;',
+      '&#8217;',
+      '&gt;',
+      '&lt;',
+      '&rpar;',
+      '&#41;',
+      '&amp;#39;',
+      '"',
+      "'",
+      '>',
+      ')',
+    ].flatMap((e) =>
+      ['-', '.', '/', ')', ',-', ';', '', `${e}-`].map(
+        (then) => `https://x.example/?access_token=one${e}${then}SECRET`,
+      ),
+    ),
+    'https://user:one&#39;-SECRET@y.example/',
+    'client_secret=one&#39;-SECRET',
+    "client_secret=one',-SECRET",
   ])('to the end of the value: %s', (text) => {
     for (const [before, after] of [
       ['See ', ' now'],
@@ -734,18 +791,29 @@ describe('addresses and text lose the same things', () => {
         expect([r.text.startsWith(before), r.text.endsWith(after)]).toEqual([true, true]);
       expect(redact(r.text)).toEqual({ text: r.text, removed: 0 });
     }
-    if (text.startsWith('http')) expect(cleanUrl(text)).not.toContain('SECRET');
+    if (text.startsWith('http')) expect(cleanUrl(text) ?? '').not.toContain('SECRET');
   });
   it.each([
     ['parameters', '?a=b'.repeat(50_000)],
     ['brackets', `https://x.example/?token=${')'.repeat(200_000)}x`],
     ['tags', `https://x.example/?q=${'<a'.repeat(50_000)}`],
+    ['entities', `https://x.example/?q=${'&#39;'.repeat(50_000)}`],
+    ['quotes', `https://x.example/?token=${'">'.repeat(50_000)}x`],
+    ['fields', 'password='.repeat(30_000)],
     ['nested sign-ins', `https%3A%2F%2F${'a%40'.repeat(50_000)}`],
   ])('takes no long time over many %s', (_n, text) => {
     const start = performance.now();
     redact(text);
     expect(performance.now() - start).toBeLessThan(2000);
   });
+  it.each([`one'>SECRET`, 'one">SECRET', 'one&#39;&gt;SECRET', 'one&quot;&gt;SECRET'])(
+    'a quote that nothing opened closes nothing: %s',
+    (value) => {
+      expect(redact(`See https://x.example/?token=${value} now`).text).toBe(
+        'See https://x.example/?token=[removed] now',
+      );
+    },
+  );
   it('ends at the markup around an address', () => {
     const at = 'https://x.example/?token=SECRET';
     for (const [before, after] of [
@@ -753,6 +821,16 @@ describe('addresses and text lose the same things', () => {
       ['<b>', '</b> and more'],
       ['<', '> and more'],
       ['{"url":"', '","n":1}'],
+      ['{"note":"See ', '","title":"Engineer"}'],
+      ["<a href='", "'>Apply here</a>"],
+      ['<a href="', '"/>Apply here'],
+      ['&lt;a href=&quot;', '&quot;&gt;Apply here&lt;/a&gt;'],
+      ['{&quot;url&quot;:&quot;', '&quot;,&quot;n&quot;:1}'],
+      ['&lt;b&gt;', '&lt;/b&gt; and more'],
+      ['See ', '&nbsp;and more'],
+      ['&ldquo;', '&rdquo;, they say'],
+      ['', '&amp;id=2'],
+      ['', '&id=2'],
     ] as const)
       expect(redact(before + at + after).text).toBe(
         `${before}https://x.example/?token=[removed]${after}`,
@@ -772,6 +850,9 @@ describe('addresses and text lose the same things', () => {
     'password=“it’s my SECRET phrase”',
     'client_secret="my SECRET phrase"',
     'api key: `my SECRET phrase`',
+    'password=&quot;my SECRET phrase&quot;',
+    '{&quot;access_token&quot;:&quot;my SECRET&quot;,&quot;n&quot;:1}',
+    'password=&#39;my &quot;SECRET&quot; phrase&#39;',
   ])('%s', (text) => {
     const r = redact(text);
     expect([r.text.includes('SECRET'), r.removed]).toEqual([false, 1]);

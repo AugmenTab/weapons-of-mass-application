@@ -6,9 +6,10 @@ export const DECISION_SCHEMA = 'woma.decision/1';
  * 2: one lead-wide eligibility, scoped corrections and exact tenants. 3: a route agrees with every
  * official copy, contribution keeps its unit, and the evaluation's basis is part of the input.
  * 4: listings of one opening agree with each other, and only current acts make a role contribute.
+ * 5: a board address counts only when its whole path is one the board uses.
  * Earlier decisions are shown as they were made. They are not computed again.
  */
-export const DECISION_RULESET = 'verification/4';
+export const DECISION_RULESET = 'verification/5';
 
 /**
  * `verified`: eligible, and every check stands for now. `hold`: the same, but the way to apply is

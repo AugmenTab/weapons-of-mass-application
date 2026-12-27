@@ -29,7 +29,7 @@ A reason against the job on one listing, an open question about the job, or your
 - No listing can confirm its employer, including one on the employer's own site. It takes a page somebody else put up: its own site and its boards are its own word.
 - A "no" from the employer counts even when the same record quotes other pages, and an expired or weak one stays open until something newer clears it.
 - What the employer says about remote work counts for the opening, whoever lists it. A direct listing needs no second confirmation, but a contradiction reopens it.
-- A job board counts once the employer's own site links to exactly that board. A similar name on the same service is a different board, and an address that names two boards counts for neither.
+- A job board counts once the employer's own site links to exactly that board. A similar name on the same service is a different board, and an address that names two boards counts for neither. So does one whose path is not a known page of that board.
 - An agency or another site may take applications only if the employer's own site says so. Until then the original stays usable and the agency does not.
 - An application address must belong to the employer or a board it uses. It must also agree with the posting number of every listing of the opening on those pages. An address with two numbers counts for none, and listings of one opening whose numbers contradict each other leave it in review, whatever the route.
 - For paid work, who pays needs evidence apart from the listing and any broker, and each material term needs the client's own words or an explicit *does not apply*. A broker's account of them settles nothing.
