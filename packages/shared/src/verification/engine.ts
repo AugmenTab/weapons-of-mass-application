@@ -270,7 +270,8 @@ class Verifier {
     return { state, value: null, live, ids, doubt: false };
   }
   questionKey(of: Record<string, unknown>, records: RecordedCheck[]): string {
-    const evidence = records
+    // Every version that may be the newest belongs to the question. The same recorded twice is one.
+    const versions = records
       .map((r) => ({
         check: {
           ...r.check,
@@ -282,6 +283,7 @@ class Verifier {
       }))
       .map(canonical)
       .sort();
+    const evidence = uniq(versions);
     return createHash('sha256')
       .update(canonical({ ...of, evidence }))
       .digest('hex');
@@ -446,6 +448,12 @@ function conduct(
         (q) => !['none_found', ...INCIDENTAL].includes(q.check.relation),
       );
       if (!theirs.length) continue;
+      const open = theirs.filter((q) => v.unordered.has(q.id));
+      if (open.length) {
+        states.push('conflicting');
+        settled('conduct_conflicting', 'investigate', open);
+        continue;
+      }
       const over = r.ends !== null && (r.ends === 'unknown' || r.ends <= input.as_of);
       if (!over && r.ends !== null) v.expiries.push(`${r.ends}-01-01`.slice(0, 10));
       states.push('unverified');
@@ -471,6 +479,8 @@ function conduct(
       settled(mine.length ? 'conduct_stale' : 'conduct_not_checked', 'investigate', mine);
       continue;
     }
+    // An answer is about all that may be the last word, not only about what is certain.
+    const asked = [...live, ...unknown];
     const found = live.filter((r) => r.check.relation !== 'none_found');
     // A clean look at one unit clears that unit. It says nothing about the rest, or an unknown one.
     const covers = (r: Conduct) =>
@@ -516,8 +526,13 @@ function conduct(
         words.length > 0 &&
         words.every((q) => q.check.role_contributes === 'yes' && !v.unordered.has(q.id));
       const stance = p.rules.find((q) => q.relation === relation)?.stance;
-      const question = (code: string, records: Conduct[] = live) =>
-        ask(v, out, { ...base, code, check_ids: records.map((q) => q.id) }, policy, records);
+      const question = (code: string, records: Conduct[] = asked) => {
+        // The same records in a known order are another question.
+        const scope = records.some((q) => v.unordered.has(q.id))
+          ? { ...policy, order: 'unknown' }
+          : policy;
+        ask(v, out, { ...base, code, check_ids: records.map((q) => q.id) }, scope, records);
+      };
       if (
         relation === 'geography' ||
         (relation === 'incidental_customer' && stance !== 'exclude')
@@ -539,7 +554,7 @@ function conduct(
         question('needs_independent_evidence');
       else if (INCIDENTAL.includes(relation)) question('incidental_but_excluded');
       else if (relation === 'own_activity') settled('excluded_by_rule', 'reject', [r]);
-      else if (!contributes) question('role_contribution', uniq([...live, ...words]));
+      else if (!contributes) question('role_contribution', uniq([...asked, ...words]));
       else {
         for (const q of words) v.expiries.push(v.until(q));
         settled('excluded_by_rule', 'reject', uniq([r, ...words]));
@@ -828,12 +843,15 @@ function verifySource(
   states.burden = b.state;
   if (b.state !== 'verified')
     add('burden', `burden_${b.state}`, 'investigate', { check_ids: b.ids });
-  for (const r of b.state === 'verified' ? b.live.slice(0, 1) : []) {
+  // They agree on what is asked for, but each in its own words, so an answer has to cover them all.
+  const agreed = b.state === 'verified' ? b.live : [];
+  const check_ids = agreed.map((r) => r.id);
+  for (const r of agreed.slice(0, 1)) {
     for (const i of r.check.items) {
       const more = {
         topic: 'burden' as const,
         subject: i.what,
-        check_ids: [r.id],
+        check_ids,
         profile_ids: [],
       };
       const scope = { opening: opening.id, item: i };
@@ -844,12 +862,12 @@ function verifySource(
           findings,
           { ...more, code: i.minutes === null ? 'unbounded_unpaid_test' : 'unpaid_test' },
           scope,
-          [r],
+          agreed,
         );
       } else if (i.obligation === 'required') add('burden', 'required_item', 'note', more);
     }
     if (r.check.later_stages === 'unknown')
-      add('burden', 'later_stages_unknown', 'note', { check_ids: [r.id] });
+      add('burden', 'later_stages_unknown', 'note', { check_ids });
   }
 
   if (input.evaluation.strategy !== 'primary' && input.evaluation.strategy !== 'supplemental') {

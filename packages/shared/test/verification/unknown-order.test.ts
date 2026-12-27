@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { PrincipleItem } from '../../src/owner-profile';
 import type { Check } from '../../src/verification';
 import { verifyLead, type RecordedCheck, type VerifyInput } from '../../src/verification/engine';
-import { BOARD, burden, FULL, listing, OPEN, ORG, rec, repost, world } from './world';
+import { BOARD, burden, FULL, listing, OPEN, ORG, OTHER, rec, repost, world } from './world';
 
 // Two records of one source from one moment: either may be the last word. So whatever is decided
 // without a new look has to come out the same with the one last and with the other last.
@@ -180,6 +180,23 @@ const CASES: [string, Case][] = [
     },
   ]),
   [
+    'conduct of a former parent',
+    {
+      topic: 'conduct',
+      from: 'press',
+      other: 'register',
+      bodies: CONDUCT,
+      make: (body, from, mod) => conduct({ organization_id: OTHER, ...body }, from, mod),
+      more: () => [conduct({ relation: 'none_found' }, 'register', {})],
+      over: {
+        principles: [principle('exclude')],
+        relations: [
+          { from_id: OTHER, to_id: ORG, kind: 'spun_off', starts: '2019', ends: 'unknown' },
+        ],
+      },
+    },
+  ],
+  [
     'payer',
     {
       topic: 'payer',
@@ -218,19 +235,25 @@ const CASES: [string, Case][] = [
   ],
 ];
 
+const decider = (c: Case) => {
+  const rest = [...FULL().filter((r) => r.check.topic !== c.topic), ...(c.more?.() ?? [])];
+  return (checks: RecordedCheck[], as_of: string, answers: VerifyInput['answers'] = []) => {
+    const w = world([...rest, ...checks], { sources: [listing()], ...c.over, as_of, answers });
+    const d = verifyLead({
+      ...w,
+      evaluation: { ...w.evaluation, strategy: c.strategy ?? 'primary' },
+    });
+    return { said: [d.outcome, d.destination], d };
+  };
+};
+const asked = (d: ReturnType<typeof verifyLead>) =>
+  d.sources.flatMap((s) => s.findings.flatMap((f) => (f.question_key ? [f.question_key] : [])));
+
 describe('two records nobody can put in order', () => {
   it.each(CASES)(
     'decide nothing that depends on which came last: %s',
     (_name, c) => {
-      const rest = [...FULL().filter((r) => r.check.topic !== c.topic), ...(c.more?.() ?? [])];
-      const decide = (checks: RecordedCheck[], as_of: string) => {
-        const w = world([...rest, ...checks], { sources: [listing()], ...c.over, as_of });
-        const d = verifyLead({
-          ...w,
-          evaluation: { ...w.evaluation, strategy: c.strategy ?? 'primary' },
-        });
-        return { said: [d.outcome, d.destination], d };
-      };
+      const decide = decider(c);
       const variants: Make[] = c.bodies.flatMap((body) =>
         [FRESH, ...WEAK].map((mod) => () => c.make(body, c.from, mod)),
       );
@@ -275,6 +298,114 @@ describe('two records nobody can put in order', () => {
     },
     30_000,
   );
+
+  // The same again with what the owner answered, and with other words for the same thing. An answer
+  // belongs to the evidence it was given for, and here nobody knows which evidence is the last.
+  it.each(CASES)(
+    'take no answer that was given for only one of them: %s',
+    (_name, c) => {
+      const decide = decider(c);
+      const day = '2026-12-21';
+      const variants: Make[] = c.bodies.flatMap((body) =>
+        [FRESH, { quote: 'Other words.' }, ...WEAK.slice(0, 2)].map(
+          (mod) => () => c.make(body, c.from, mod),
+        ),
+      );
+      const beside: (() => RecordedCheck[])[] = [
+        () => [],
+        ...(c.other === c.from
+          ? []
+          : c.bodies.map((body) => () => [{ ...c.make(body, c.other, FRESH), order: 1 }])),
+      ];
+      for (const [i, x] of variants.entries())
+        for (const y of variants.slice(i))
+          for (const more of beside) {
+            const [a, b, m] = [x(), y(), more()];
+            const placed = (p: number, q: number, answers: VerifyInput['answers'] = []) =>
+              decide([...m, { ...a, order: p }, { ...b, order: q }], day, answers);
+            const keys = new Set(
+              [placed(9000, 9001), placed(9001, 9000), decide(m, day)].flatMap(({ d }) => asked(d)),
+            );
+            for (const question_key of keys)
+              for (const answer of ['accept', 'exclude'] as const) {
+                const answers = [
+                  { question_key, answer, order: 1, decided_on: day, expires_on: null },
+                ];
+                const tied = placed(9000, 9000, answers).said.join();
+                if (tied.startsWith('review')) continue;
+                for (const [p, q] of [
+                  [9000, 9001],
+                  [9001, 9000],
+                ] as const) {
+                  const said = placed(p, q, answers).said.join();
+                  if (said !== tied)
+                    expect.fail(
+                      `${tied} when tied, ${said} in order ${p}, ${q}, after ${answer}: ` +
+                        JSON.stringify([a.check, b.check, m.map((r) => r.check)]),
+                    );
+                }
+              }
+          }
+    },
+    30_000,
+  );
+
+  it('an accepted unpaid test is accepted in the words the owner saw', () => {
+    const test = (quote: string) =>
+      rec(
+        'burden',
+        'listing',
+        { opening_id: OPEN, items: [TEST], later_stages: 'known' },
+        { quote },
+      );
+    const FIRST = 'Complete an unpaid test.';
+    const go = (checks: RecordedCheck[], answers: VerifyInput['answers'] = []) =>
+      verifyLead(world([...FULL().slice(0, 4), ...checks], { answers }));
+    const accept = (checks: RecordedCheck[]) =>
+      asked(go(checks)).map((question_key) => ({
+        question_key,
+        answer: 'accept' as const,
+        order: 1,
+        decided_on: '2026-12-21',
+        expires_on: null,
+      }));
+    const yes = accept([test(FIRST)]);
+    expect(yes).toHaveLength(1);
+    const [x, y] = [test(FIRST), test('Complete a take-home project without compensation.')];
+    // Whichever of the two has the lower id, and whichever is listed first.
+    for (const [a, b] of [
+      [x, y],
+      [
+        { ...x, id: y.id },
+        { ...y, id: x.id },
+      ],
+    ] as const) {
+      const at = (p: number, q: number) => [
+        { ...a, order: p },
+        { ...b, order: q },
+      ];
+      for (const turn of [(l: RecordedCheck[]) => l, (l: RecordedCheck[]) => [...l].reverse()]) {
+        expect(go(turn(at(9001, 9000)), yes).outcome).toBe('verified');
+        expect(go(turn(at(9000, 9001)), yes).outcome).toBe('review');
+        const tied = turn(at(9000, 9000));
+        const open = go(tied, yes);
+        expect([open.outcome, open.sources[0]!.findings.map((f) => f.code)]).toEqual([
+          'review',
+          ['unbounded_unpaid_test'],
+        ]);
+        // It asks about both, and one answer to that is enough.
+        expect(open.sources[0]!.findings[0]!.check_ids).toHaveLength(2);
+        expect(go(tied, accept(tied)).outcome).toBe('verified');
+        // So does a later look: the accepted words count again, and others are a new question.
+        expect(go([...tied, { ...test(FIRST), order: 9002 }], yes).outcome).toBe('verified');
+        expect(go([...tied, { ...test('Do a test.'), order: 9002 }], yes).outcome).toBe('review');
+        expect(go([...tied, { ...burden(), order: 9002 }]).outcome).toBe('verified');
+      }
+    }
+    // The same evidence recorded twice is still the same question.
+    const twice = [test(FIRST), test(FIRST)].map((r) => ({ ...r, order: 9000 }));
+    expect(go(twice, yes).outcome).toBe('verified');
+  });
 
   it('a weak or expired unpaid test is not lost beside a listing without one', () => {
     const none = { ...burden(), order: 9000 };
