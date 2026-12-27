@@ -11,6 +11,8 @@ import {
   effective,
   EMPTY_READING,
   Extraction,
+  readByForms,
+  readForms,
   LeadContext,
   canWaive,
   OwnerDecision,
@@ -32,6 +34,7 @@ import { LedgerConflictError, LedgerNotFoundError, LedgerValidationError } from 
 import { canonicalJson, sha256Hex } from '../ledger/util';
 import { freezeManifest, loadManifest } from '../owner-profile';
 import { withUserLock } from '../repos/locks';
+import { mustBeNewest, type Basis } from '../verification/by-rule';
 import {
   leadDecisions,
   leadEvaluations,
@@ -459,6 +462,39 @@ export async function saveExtraction(
   );
 }
 
+/**
+ * Reads a text from an interface by fixed rules and keeps that beside it, marked as what it is. It
+ * never follows anything the owner recorded, and leaves pasted text and pages to the owner.
+ */
+export async function readByRules(
+  h: TenantHandle,
+  userId: string,
+  observationId: string,
+): Promise<Extraction | null> {
+  return withUserLock(h, userId, (lh) =>
+    lh.run(async (tx) => {
+      const o = await own(tx, h, userId, leadObservations, observationId);
+      if (o.body === null || o.method !== 'api' || sha256Hex(o.body) !== o.sha256) return null;
+      const last = await newestReading(tx, h, userId, observationId);
+      if (last && !readByForms((last.body as Extraction).producer)) return null;
+      if (last && (last.body as Extraction).reviewed) return null;
+      const x = readForms(o.body);
+      const sha256 = sha256Hex(canonicalJson(x));
+      if (last?.sha256 !== sha256) {
+        await tx.insert(leadExtractions).values({
+          tenantId: h.tenantId,
+          userId,
+          observationId,
+          revision: (last?.revision ?? 0) + 1,
+          body: x,
+          sha256,
+        });
+      }
+      return x;
+    }),
+  );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Evaluation
 // ---------------------------------------------------------------------------------------------
@@ -470,9 +506,9 @@ export interface PinnedInput {
   as_of: string;
   manifest_id: string;
   sources: { source_id: string; role: SourceRole; observation_ids: string[] }[];
-  /** Extraction used, by observation: the newest one the owner checked, or else the newest. */
+  /** Extraction used, by observation: the owner's, else the one by rules, else the newest. */
   extractions: Record<string, string>;
-  /** Newer extractions nobody has checked, by observation. Absent when there are none. */
+  /** Newer drafts, by observation. Absent when there are none. */
   drafts?: Record<string, string>;
   duplicate: EvaluationResult['duplicate'];
 }
@@ -685,16 +721,22 @@ async function evaluationView(
 }
 const dayOf = (d: Date) => d.toISOString().slice(0, 10);
 
-/** Freezes a new evaluation from the newest evidence and what is approved now. */
+/**
+ * Freezes a new evaluation from the newest evidence and what is approved now. With a `basis`, only
+ * while that text is the newest: this is checked under the lock that saving a text takes, so nothing
+ * is ever judged by, or recorded from, another one.
+ */
 export async function evaluate(
   h: TenantHandle,
   userId: string,
   leadId: string,
   asOf: string,
   deps: LeadDeps,
+  basis?: Basis,
 ): Promise<EvaluationView> {
   const manifest = await freezeManifest(h, userId, asOf);
   return withUserLock(h, userId, async (lh) => {
+    if (basis) await lh.run((tx) => mustBeNewest(tx, lh, userId, basis));
     const pinned = await lh.run(
       async (tx): Promise<Omit<PinnedInput, 'duplicate'> & { urls: string[] }> => {
         const lead = await own(tx, h, userId, leads, leadId);
@@ -726,6 +768,7 @@ export async function evaluate(
                 id: leadExtractions.id,
                 observationId: leadExtractions.observationId,
                 reviewed: sql<boolean>`(${leadExtractions.body}->>'reviewed')::boolean`,
+                byRules: sql<boolean>`coalesce(${leadExtractions.body}->>'producer' like 'posting-forms/%', false)`,
               })
               .from(leadExtractions)
               .where(
@@ -757,11 +800,16 @@ export async function evaluate(
         // later draft until that is checked too.
         const extractions: Record<string, string> = {};
         const drafts: Record<string, string> = {};
-        const checked = new Set(xs.flatMap((x) => (x.reviewed ? [x.observationId] : [])));
+        // The same goes for what the rules read, which only the owner's own check replaces.
+        const rank = (x: (typeof xs)[number]) => (x.reviewed ? 2 : x.byRules ? 1 : 0);
+        const best = new Map<string, number>();
+        for (const x of xs)
+          best.set(x.observationId, Math.max(rank(x), best.get(x.observationId) ?? 0));
         for (const x of xs) {
-          if (x.reviewed || !checked.has(x.observationId)) extractions[x.observationId] = x.id;
-          if (x.reviewed) delete drafts[x.observationId];
-          else if (checked.has(x.observationId)) drafts[x.observationId] = x.id;
+          if (rank(x) === best.get(x.observationId)) {
+            extractions[x.observationId] = x.id;
+            delete drafts[x.observationId];
+          } else if (rank(x) === 0) drafts[x.observationId] = x.id;
         }
         return {
           lead_id: leadId,

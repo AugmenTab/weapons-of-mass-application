@@ -20,11 +20,11 @@ import {
   type Observation,
 } from './api';
 import { EvaluationPanel } from './EvaluationPanel';
-import { OUTCOME } from './explain';
 import { FactEditor } from './FactEditor';
 import { FoundPanel } from './FoundPanel';
 import { explain, explainAll, Problem } from './shared';
 import { VerificationPanel } from './VerificationPanel';
+import { whereItStands } from './verification';
 
 const today = () => new Date().toLocaleDateString('en-CA');
 const ROLES = [
@@ -58,7 +58,7 @@ export function LeadListPage() {
         </Link>
         <Link to="/leads/pilot">Pilot calculator</Link>
       </div>
-      <FoundPanel />
+      <FoundPanel leads={leads} />
       <Problem text={error} />
       {!leads && !error && <Loading />}
       {leads && !leads.length && <p>No leads yet.</p>}
@@ -80,7 +80,7 @@ export function LeadListPage() {
                 </td>
                 <td>{words(l.context.type)}</td>
                 <td>
-                  {l.latest ? OUTCOME(l.latest.effective) : 'Not evaluated'}
+                  {whereItStands(l)}
                   {l.latest?.duplicate && ' (repeat)'}
                 </td>
                 <td>

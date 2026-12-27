@@ -2176,6 +2176,8 @@ export const organizations = pgTable(
     /** Its own web domain. */
     domain: text('domain'),
     version: integer('version').notNull().default(1),
+    /** The fixed rule that made it. Null: the owner did. */
+    rule: text('rule'),
     createdAt: createdAt(),
   },
   (t) => [userRef(t), unique('organizations_tenant_id_key').on(t.tenantId, t.id)],
@@ -2233,6 +2235,8 @@ export const openings = pgTable(
     title: text('title').notNull(),
     requisition: text('requisition'),
     division: text('division'),
+    /** The fixed rule that made it. Null: the owner did. */
+    rule: text('rule'),
     createdAt: createdAt(),
   },
   (t) => [
@@ -2260,6 +2264,8 @@ export const openingLinks = pgTable(
     /** Null: no longer linked. */
     openingId: uuid('opening_id'),
     reason: text('reason').notNull(),
+    /** The fixed rule that made it. Null: the owner did. */
+    rule: text('rule'),
     createdAt: createdAt(),
   },
   (t) => [

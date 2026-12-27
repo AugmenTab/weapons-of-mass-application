@@ -225,6 +225,13 @@
       "when": 1798349161062,
       "tag": "0031_discovery",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798352583530,
+      "tag": "0032_by_rule",
+      "breakpoints": true
     }
   ]
 }

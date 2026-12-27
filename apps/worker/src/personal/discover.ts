@@ -15,6 +15,7 @@ import { leverAdapter } from '../discovery/adapters/lever';
 import { postingUrl, readAlertFolder } from '../discovery/alerts';
 import { counted, hasWords } from '../discovery/text';
 import type { SourceContext } from '../discovery/types';
+import { judgeFound, type Seen } from './judge';
 import { boardKeys, type Settings } from './settings';
 
 /** The only hosts a run talks to. An address found in a feed or a message is never opened. */
@@ -47,6 +48,9 @@ export interface DiscoverDeps {
   handle: TenantHandle;
   userId: string;
   http: Http;
+  /** For the single pages the owner named. Held to those hosts by its reader. */
+  pages: typeof fetch;
+  sleep: (ms: number) => Promise<void>;
   settings: Settings;
   now: () => Date;
   /** Boards read in one run. The others are first in line for the next one. */
@@ -76,6 +80,7 @@ function textOf(c: Candidate): string {
         : '';
   return [
     c.title,
+    typeof raw.company === 'string' && `Company: ${raw.company}`,
     c.location && `Location: ${c.location}`,
     typeof raw.workplaceType === 'string' && `Workplace type: ${raw.workplaceType}`,
     raw.isRemote === true && 'Remote: yes',
@@ -88,7 +93,7 @@ function textOf(c: Candidate): string {
 
 /**
  * One run over every configured source. Each is saved by itself, so one that fails costs nothing
- * but itself. It reads and keeps leads. It evaluates nothing, calls no model and contacts nobody.
+ * but itself. What was found is then judged by fixed rules. It calls no model and contacts nobody.
  */
 export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promise<DiscoverResult> {
   const { handle: h, userId, settings, http } = d;
@@ -98,6 +103,8 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
   if (!claim.run) return { run: null, status: claim.because, sources: [] };
   const run = claim.run;
   const sources: DiscoverResult['sources'] = [];
+  /** Postings whose own source gave their text in this run, with the saved text that is the same. */
+  const seen: Seen = new Map();
   const go = () => {
     if (d.stopped()) throw new Stopped();
   };
@@ -113,6 +120,7 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
       done = { source: r.source, status: 'failed', detail: 'could not be saved', sightings: [] };
       saved = await discovery.saveReport(h, userId, run, done, deps);
     }
+    for (const [key, basis] of saved.current) seen.set(key, basis);
     sources.push({ source: done.source, status: done.status, counts: saved.counts });
   };
   const wanted = (title: string) =>
@@ -364,6 +372,19 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
       await save({ source: 'boards', status: 'partial', detail, sightings: [] });
     }
     for (const step of later) await step();
+    const { counts, items, detail } = await judgeFound(
+      d,
+      seen,
+      async () => {
+        go();
+        await discovery.keepRun(h, userId, run, deps);
+      },
+      (e) => e instanceof Stopped || e instanceof discovery.RunLostError,
+    );
+    if (Object.values(counts).some((n) => n > 0)) {
+      const status = counts.not_judged ? 'partial' : 'ok';
+      await save({ source: 'judged', status, detail, sightings: [], extra: counts, items });
+    }
     const status = sources.every((s) => s.status === 'ok') ? 'finished' : 'partial';
     await end(status);
     return { run: run.id, status, sources };

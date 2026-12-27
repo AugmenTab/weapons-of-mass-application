@@ -27,6 +27,7 @@ export const REASON: Record<string, string> = {
   vacancy_closed: 'The listing says it is closed',
   kind_of_work_unclear: 'Choose what kind of work this is',
   not_checked_by_owner: 'You have not checked the recorded facts',
+  read_by_rules: 'Read by fixed rules, not by you',
   only_a_summary: 'This is a summary, not the listing itself, so it decides nothing',
   text_incomplete: 'The text is marked incomplete',
   text_looks_cut: 'The text looks cut off',

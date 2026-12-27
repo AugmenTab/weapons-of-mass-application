@@ -1,11 +1,11 @@
 # Judging leads
 
-Leads are openings you supply yourself. WoMA keeps the text, helps you record what it says, and compares that with your approved profile. It happens on this machine. WoMA never opens the address, calls a model, contacts anyone or adds an activity to your history.
+Leads are openings you supply yourself or that [discovery.md](discovery.md) found. WoMA keeps the text, helps you record what it says, and compares that with your approved profile. It happens on this machine. WoMA never opens the address, calls a model, contacts anyone or adds an activity to your history.
 
 ## Use it
 
 1. **Leads → Add a lead.** Choose the kind of work and paste the full text. You can save an address alone, but it cannot be judged. Sign-in details and tokens are removed from the address.
-2. **Record what it says.** WoMA does not read the posting for you.
+2. **Record what it says.** WoMA does not read a pasted posting for you. A posting that discovery took from a job board's interface is read by fixed rules first; see *Postings read by rules* below.
    - Select words with the mouse, or with Shift and the arrow keys, choose *Record a fact* and say what they state. One passage can hold several facts. *Undo* takes back one step at a time.
    - *Work line by line* offers the same without selecting anything.
    - *Import a draft* takes facts you already have in the format below. Each claim is shown beside its words, compared with what you recorded, and added only if you choose it. If a draft would join or separate requirements you already recorded, it shows how they belong together now and afterwards, and is not ticked for you. After any edit the draft has to be checked again.
@@ -34,9 +34,23 @@ Leads are openings you supply yourself. WoMA keeps the text, helps you record wh
 - What you checked stands. If you checked a reason to reject in one text, a later text lifts it only when that text is complete, fully read, checked and not cut off. Drafts, partial copies and failed looks never do. The early screen goes by the same rule. Correcting the facts of the text it stands in lifts it too: *Open its facts* beside the reason opens that text, and *Text to read* moves between the texts of a source. Unsaved work on each stays until you leave the page. It does hold back a lead that was clear.
 - Several listings of one job are judged one by one. A reason found on one never clears or silently rejects another. Waiving a point does not clear a lead while another listing proves a reason to reject the job. Only a waived technology point also counts on the other listings.
 
+## Postings read by rules
+
+After a discovery run, `posting-forms/2` (`packages/shared/src/evaluation/forms.ts`) reads lines that say one thing in a fixed form, such as `Company: Example`, `Fully remote. Open to residents of any state.`, `No on-call` or `At least 3 years of Haskell`. A line counts only as a whole. A word inside another sentence proves nothing, and nothing is read under a heading the rules do not know. A title is read in its parts: words that name a role, and conditions in the same fixed forms, such as `(On-site only)`. Any other word in it stays unread. What the rules do not read stays unread, and an unread passage keeps the lead in review.
+
+Facts have three kinds of standing, and the screen says which:
+
+| Standing | Counts |
+|---|---|
+| Checked by you | Yes, and before the others |
+| Read by rules | Only while the same rules give exactly the same facts again for the saved text |
+| Draft, whoever wrote it | No |
+
+What rules read is never marked as checked by you. It cannot lift a reason you checked, and saving your own facts replaces it. Most real postings contain sentences no rule reads, so expect most of them to wait for you. How many do on real boards is **unmeasured**.
+
 ## What is kept
 
-Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/3`) stay readable and still compute to the same result with those rules. New ones use `evaluation/4`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
+Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/5`) stay readable and still compute to the same result with those rules. New ones use `evaluation/6`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
 
 All of it is in the database, so your encrypted backup includes it.
 

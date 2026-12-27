@@ -16,6 +16,15 @@ codex-cli 0.157.0's help or the documentation read on December 23, 2026 offers a
 credits, or reports which of the two a run used. The included-usage rule cannot be proven, so
 nothing is sent.
 
+On December 26, 2026 the pages at learn.chatgpt.com/docs on pricing, sign-in, non-interactive use and
+configuration were read again. They describe no setting that makes a ChatGPT-plan run refuse before it
+uses credits, and no field in the JSON events that says it did. The CLI page and help.openai.com were
+not read that day. The gate stays.
+
+**What that stops:** reading free text in postings, and nothing else. Discovery, reading by rules,
+judging and verification run without a model. Postings with passages no rule reads wait for you, and each
+run says how many under *What the rules could not settle*.
+
 To activate live calls later, all of these are needed:
 
 1. A documented Codex control that refuses paid usage, or reports it before content is sent.

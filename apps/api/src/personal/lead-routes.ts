@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { leads } from '@wma/db';
+import { leads, verification } from '@wma/db';
 import {
   LeadContext,
   MAX_DRAFT,
@@ -56,7 +56,11 @@ export function leadRoutes(): Hono<PersonalEnv> {
 
   r.get('/', async (c) => {
     const { handle, userId } = who(c);
-    return c.json({ leads: await leads.listLeads(handle, userId, deps(c)) });
+    const all = await leads.listLeads(handle, userId, deps(c));
+    // Only a lead that suits the owner goes on to be verified, so only there it says more.
+    const suited = all.filter((l) => l.latest?.effective.action === 'continue').map((l) => l.id);
+    const now = await verification.standings(handle, userId, suited, deps(c));
+    return c.json({ leads: all.map((l) => ({ ...l, verification: now.get(l.id) ?? null })) });
   });
   r.post('/', async (c) => {
     const { handle, userId } = who(c);

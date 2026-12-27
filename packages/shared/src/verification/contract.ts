@@ -16,6 +16,21 @@ export const Quote = z.strictObject({
   /** Exact words, found once in that text. */
   quote: z.string().min(3).max(2000),
 });
+/**
+ * The rules that may record a check, in the version that counts. What an earlier version recorded
+ * stays on record and is not used: it was found by looser rules.
+ */
+export const CHECK_RULES = [
+  'board-link/6',
+  'reference-page/6',
+  'listed-today/1',
+  'employer-board-says/1',
+  'form-fields/6',
+] as const;
+export type CheckRule = (typeof CHECK_RULES)[number];
+export const ruleCounts = (rule: string | undefined): boolean =>
+  rule === undefined || (CHECK_RULES as readonly string[]).includes(rule);
+
 const common = {
   evidence: z.array(Quote).min(1).max(10),
   confidence: z.enum(['low', 'medium', 'high']),
@@ -25,6 +40,11 @@ const common = {
   /** Look again from this day. Some topics expire sooner whatever is entered. */
   expires_on: DayDate,
   note: z.string().trim().max(1000).nullable(),
+  /** The fixed rule that recorded it, such as `board-link/6`. Absent: the owner did. */
+  rule: z
+    .string()
+    .regex(/^[a-z][a-z-]{1,40}\/\d{1,3}$/)
+    .optional(),
 };
 
 export const TermTopic = z.enum([

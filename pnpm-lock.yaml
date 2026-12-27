@@ -193,6 +193,9 @@ importers:
       dotenv:
         specifier: ^16.0.0
         version: 16.6.1
+      parse5:
+        specifier: ^8.1.0
+        version: 8.1.0
       pdf-parse:
         specifier: ^2.4.5
         version: 2.4.5

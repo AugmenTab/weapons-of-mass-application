@@ -9,6 +9,8 @@ import type { SectionItems } from '@wma/shared/owner-profile';
 import {
   AnswerInput,
   Check,
+  ruleCounts,
+  type CheckRule,
   DECISION_RULESET,
   OpeningInput,
   OrganizationInput,
@@ -43,7 +45,10 @@ import {
   verificationDecisions,
 } from '../schema';
 
+import { mustBeNewest, type Basis } from './by-rule';
+
 export * from './acquire';
+export * from './by-rule';
 
 type Table =
   | typeof leads
@@ -182,7 +187,7 @@ const newestLink = (tx: Tx, h: TenantHandle, userId: string, sourceIds: string[]
         .orderBy(openingLinks.sourceId, desc(openingLinks.sequence))
     : Promise.resolve([]);
 
-/** Says which opening a listing is about, or takes that back. Always the owner's own act. */
+/** Says which opening a listing is about, or takes that back. The owner's own act. */
 export async function linkSource(
   h: TenantHandle,
   userId: string,
@@ -267,11 +272,31 @@ async function checkQuotes(
 }
 
 export async function recordCheck(h: TenantHandle, userId: string, input: unknown) {
-  let check = Check.parse(input);
+  const check = Check.parse(input);
+  // What the owner records is theirs. Only `recordByRule` may name a rule.
+  if (check.rule) throw invalid('rule', 'not_a_rule', 'A record of yours names no rule.');
+  return insertCheck(h, userId, check);
+}
+
+/** Records what a fixed rule found in a saved text, once. The words are checked like any others. */
+export async function recordByRule(
+  h: TenantHandle,
+  userId: string,
+  rule: CheckRule,
+  input: Record<string, unknown>,
+  /** The text that made the rule look. Nothing is recorded once another one is the newest. */
+  basis?: Basis,
+) {
+  return insertCheck(h, userId, Check.parse({ ...input, rule }), basis);
+}
+
+async function insertCheck(h: TenantHandle, userId: string, given: Check, basis?: Basis) {
+  let check = given;
   if (check.topic === 'route') check = { ...check, url: cleanAddress(check.url) };
   if (check.note) check = { ...check, note: redact(check.note).text };
   return withUserLock(h, userId, (lh) =>
     lh.run(async (tx) => {
+      if (basis) await mustBeNewest(tx, h, userId, basis);
       const scope = {
         organizationId: 'organization_id' in check ? check.organization_id : null,
         openingId: 'opening_id' in check ? check.opening_id : null,
@@ -283,6 +308,20 @@ export async function recordCheck(h: TenantHandle, userId: string, input: unknow
       if (check.topic === 'conduct' && check.role_opening_id)
         await mustOwn(tx, h, userId, openings, check.role_opening_id);
       await checkQuotes(tx, h, userId, check.evidence);
+      if (check.rule) {
+        const before = await tx
+          .select()
+          .from(verificationChecks)
+          .where(
+            and(
+              mine(verificationChecks, h, userId),
+              eq(verificationChecks.topic, check.topic),
+              sql`${verificationChecks.body}->>'rule' = ${check.rule}`,
+            ),
+          );
+        const same = before.find((c) => canonicalJson(c.body) === canonicalJson(check));
+        if (same) return { id: same.id };
+      }
       const [row] = await tx
         .insert(verificationChecks)
         .values({ tenantId: h.tenantId, userId, topic: check.topic, ...scope, body: check })
@@ -426,12 +465,14 @@ async function gather(
       .from(verificationChecks)
       .where(and(mine(verificationChecks, h, userId), or(...about)))
       .orderBy(...inOrder(verificationChecks))
-  ).map(({ c, order }): RecordedCheck => ({
-    id: c.id,
-    recorded_at: c.createdAt.toISOString(),
-    order,
-    check: c.body as Check,
-  }));
+  )
+    .map(({ c, order }): RecordedCheck => ({
+      id: c.id,
+      recorded_at: c.createdAt.toISOString(),
+      order,
+      check: c.body as Check,
+    }))
+    .filter((c) => ruleCounts(c.check.rule));
   const quoted = [...new Set(checks.flatMap((c) => c.check.evidence.map((q) => q.observation_id)))];
   const docs = quoted.length
     ? await tx
@@ -583,8 +624,9 @@ async function basisNow(
   leadId: string,
   asOf: string,
   deps: LeadDeps,
+  basis?: Basis,
 ): Promise<{ evaluationId: string; input: VerifyInput; result: Decision }> {
-  const e = await evaluate(lh, userId, leadId, asOf, deps);
+  const e = await evaluate(lh, userId, leadId, asOf, deps, basis);
   const { items, revisions } = await loadManifest(lh, userId, e.manifest_id);
   const principles = revisions.principles ? items.principles : null;
   const input = await lh.run((tx) => gather(tx, lh, userId, e, principles, items.employers));
@@ -604,15 +646,22 @@ async function basisNow(
   return { evaluationId: e.id, input, result };
 }
 
-async function newestDecision(tx: Tx, h: TenantHandle, userId: string, leadId: string) {
-  const [last] = await tx
-    .select()
+type DecisionRow = typeof verificationDecisions.$inferSelect;
+/** The newest decision of each of these leads, in one query. */
+function newestDecisions(tx: Tx, h: TenantHandle, userId: string, leadIds: readonly string[]) {
+  return tx
+    .selectDistinctOn([verificationDecisions.leadId])
     .from(verificationDecisions)
-    .where(and(mine(verificationDecisions, h, userId), eq(verificationDecisions.leadId, leadId)))
-    .orderBy(desc(verificationDecisions.number))
-    .limit(1);
-  return last;
+    .where(
+      and(
+        mine(verificationDecisions, h, userId),
+        inArray(verificationDecisions.leadId, [...leadIds]),
+      ),
+    )
+    .orderBy(verificationDecisions.leadId, desc(verificationDecisions.number));
 }
+const newestDecision = async (tx: Tx, h: TenantHandle, userId: string, leadId: string) =>
+  (await newestDecisions(tx, h, userId, [leadId]))[0];
 
 /**
  * Judges the lead again from its newest text, then verifies it, all under one lock, so nothing can
@@ -624,10 +673,12 @@ export async function verify(
   userId: string,
   leadId: string,
   deps: LeadDeps,
+  /** The text a run read. Another one saved since is not judged. */
+  basis?: Basis,
 ): Promise<DecisionView> {
   const today = dayOf(deps.now());
   return withUserLock(h, userId, async (lh) => {
-    const { evaluationId, input, result } = await basisNow(lh, userId, leadId, today, deps);
+    const { evaluationId, input, result } = await basisNow(lh, userId, leadId, today, deps, basis);
     const inputSha256 = sha256Hex(canonicalJson({ ruleset: result.ruleset, input }));
     return lh.run(async (tx) => {
       const last = await newestDecision(tx, h, userId, leadId);
@@ -664,15 +715,22 @@ export async function currentDecision(
   leadId: string,
   deps: LeadDeps,
 ): Promise<DecisionView | null> {
-  const today = dayOf(deps.now());
   const last = await h.run((tx) => newestDecision(tx, h, userId, leadId));
-  if (!last) return null;
+  return last ? worthNow(h, userId, last, deps) : null;
+}
+async function worthNow(
+  h: TenantHandle,
+  userId: string,
+  last: DecisionRow,
+  deps: LeadDeps,
+): Promise<DecisionView> {
+  const today = dayOf(deps.now());
   const dated = decisionView(last, today, false);
   if (dated.standing === 'recheck') return dated;
   let now = '';
   try {
     await withUserLock(h, userId, async (lh) => {
-      const { result, input } = await basisNow(lh, userId, leadId, dated.result.as_of, deps);
+      const { result, input } = await basisNow(lh, userId, last.leadId, dated.result.as_of, deps);
       now = sha256Hex(canonicalJson({ ruleset: result.ruleset, input }));
       throw new Undo();
     });
@@ -681,6 +739,23 @@ export async function currentDecision(
     if (!(e instanceof Undo) && !(e instanceof LedgerValidationError)) throw e;
   }
   return decisionView(last, today, now !== last.inputSha256);
+}
+
+/**
+ * What the newest decision about each of these leads is worth now. Without one, a lead is left out.
+ * One after another: each is worked out again under the same lock, so side by side they would wait.
+ */
+export async function standings(
+  h: TenantHandle,
+  userId: string,
+  leadIds: readonly string[],
+  deps: LeadDeps,
+): Promise<Map<string, DecisionView['standing']>> {
+  const out = new Map<string, DecisionView['standing']>();
+  if (!leadIds.length) return out;
+  const newest = await h.run((tx) => newestDecisions(tx, h, userId, leadIds));
+  for (const d of newest) out.set(d.leadId, (await worthNow(h, userId, d, deps)).standing);
+  return out;
 }
 
 /**
@@ -880,6 +955,7 @@ export async function leadVerification(
     return {
       organizations: orgs.map((o) => ({
         id: o.id,
+        rule: o.rule,
         name: o.name,
         domain: o.domain,
         version: o.version,
@@ -901,6 +977,7 @@ export async function leadVerification(
         source_id: l.sourceId,
         opening_id: l.openingId,
         reason: l.reason,
+        rule: l.rule,
         at: l.createdAt.toISOString(),
       })),
       suggestions: await suggestions(tx, h, userId, leadId),

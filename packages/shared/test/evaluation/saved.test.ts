@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { checkExtraction, Extraction, type EvaluationResult } from '../../src/evaluation';
 import { toCapture } from '../../src/evaluation/capture';
-import { evaluateLead } from '../../src/evaluation/engine';
+import { evaluateLead, type EvaluateInput } from '../../src/evaluation/engine';
 import { build, input } from './post';
 import { withFloor } from './floor';
 
@@ -33,6 +33,22 @@ const again = (s: Saved, ruleset?: 'evaluation/1') => {
   return evaluateLead(made, ruleset);
 };
 
+describe('evaluations that rest on the first version of the fixed rules', () => {
+  const rows = readFileSync(new URL('./saved/evaluation-5.jsonl', import.meta.url), 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l) as { name: string; input: EvaluateInput; result: EvaluationResult });
+  it.each(rows.map((s) => [s.name, s] as const))('compute again exactly: %s', (_n, s) => {
+    expect(JSON.parse(JSON.stringify(evaluateLead(s.input, 'evaluation/5')))).toEqual(s.result);
+  });
+  it('count for nothing when judged anew, until the text is read again', () => {
+    for (const s of rows) {
+      expect(s.result.action).toBe('continue');
+      expect(evaluateLead(s.input).action).toBe('review');
+    }
+  });
+});
+
 describe('evaluations saved by the earlier rules', () => {
   it.each(saved.map((s) => [s.name, s] as const))('compute again exactly: %s', (_n, s) => {
     expect(JSON.parse(JSON.stringify(Extraction.parse(s.extraction)))).toEqual(s.extraction);
@@ -47,7 +63,7 @@ describe('evaluations saved by the earlier rules', () => {
       const r = again(s);
       expect([s.extraction.producer, r.ruleset, r.action]).toEqual([
         'plain-rules/1',
-        'evaluation/4',
+        'evaluation/6',
         'review',
       ]);
       expect(r.sources[0]!.findings.map((f) => f.code)).toContain('not_checked_by_owner');

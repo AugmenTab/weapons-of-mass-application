@@ -29,6 +29,8 @@ function run(
       handle: o.handle,
       userId: o.userId,
       http: publicHttp({ fetch: w.fetch, sleep: async () => {} }),
+      pages: w.fetch,
+      sleep: async () => {},
       settings: settings(box),
       now: () => new Date(DAYS[day]),
       stopped: () => false,
@@ -62,6 +64,9 @@ describe('two daily runs over every source, starting with no lead', () => {
         'hn-jobs': 'ok, 1 new, 1 passed_over',
         // Two addresses of one listing are one job, and it is the one the board already gave.
         alerts: 'ok, 1 unchanged, 1 unresolved, 1 messages',
+        // Without approved preferences nothing is cleared or ruled out.
+        judged:
+          'ok, 6 open, 5 needs.passages_not_read, 6 needs.preferences_not_approved, 5 needs.text_incomplete',
       },
     ]);
     const labels = [...(await list()).keys()].sort();
@@ -97,6 +102,8 @@ describe('two daily runs over every source, starting with no lead', () => {
         'hn-thread': 'ok, 1 unchanged',
         'hn-jobs': 'ok, 1 unchanged, 1 passed_over',
         alerts: 'ok, 1 unresolved, 1 messages, 1 read_before, 1 links_without_a_job',
+        judged:
+          'ok, 4 open, 1 not_read, 4 needs.passages_not_read, 4 needs.preferences_not_approved, 4 needs.text_incomplete',
       },
     ]);
     expect([...(await list()).keys()].sort()).toEqual(labels);
@@ -363,6 +370,7 @@ describe('boards that nobody configured', () => {
     expect(summary(r)).toEqual({
       'hn-thread': 'ok, 1 links_without_a_job',
       'hn-jobs': 'ok, 1 new, 1 passed_over, 1 links_without_a_job',
+      judged: expect.stringMatching(/^ok, 1 open/) as string,
     });
     expect(w.asked.filter((u) => u.includes('greenhouse'))).toEqual([]);
   });

@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'rea
 import {
   Annotation,
   detach,
+  FORMS_READER,
   mergeDraft,
   Strength,
   uncoveredPassages,
@@ -559,7 +560,11 @@ export function FactEditor({
             Save facts
           </button>
           {!x.reviewed && (
-            <span className="muted small">Facts you have not checked never decide anything.</span>
+            <span className="muted small">
+              {!dirty && x.producer === FORMS_READER
+                ? 'Read by fixed rules, not checked by you. These facts count until you save your own.'
+                : 'Facts you have not checked never decide anything.'}
+            </span>
           )}
         </div>
       </section>

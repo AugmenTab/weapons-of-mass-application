@@ -28,6 +28,8 @@ export interface TestTenant {
 }
 
 export interface TestEnv {
+  /** Past the app's own rules, to put rows into a state that only earlier code left. */
+  owner: pg.Pool;
   db: Db;
   makeTenant(): Promise<TestTenant>;
   cleanup(): Promise<void>;
@@ -38,6 +40,7 @@ export async function setupEnv(): Promise<TestEnv> {
   const db = createDb(appUrl);
   const ids: string[] = [];
   return {
+    owner,
     db,
     async makeTenant() {
       const id = await db.createTenant();

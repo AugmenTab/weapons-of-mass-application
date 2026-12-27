@@ -202,6 +202,7 @@ describe('upgrade of an instance already in use', () => {
       ['discovery_runs', 'discovery_aliases'],
     ],
     ['before phase 06', '0030_verification_order', ['discovery_runs', 'discovery_aliases']],
+    ['before phase 06b', '0031_discovery', []],
   ])(
     '%s: adds tables only, and every earlier row keeps every byte',
     async (_n, tag, expected) => {
@@ -278,6 +279,10 @@ describe('upgrade of an instance already in use', () => {
           organization_relations: { seq: null },
           verification_checks: { seq: null },
           verification_answers: { seq: null },
+          // Rules recorded nothing before they existed.
+          organizations: { rule: null },
+          openings: { rule: null },
+          opening_links: { rule: null },
         };
         for (const [t, rows] of Object.entries(before)) {
           const parse = (list: string[], extra = {}) =>

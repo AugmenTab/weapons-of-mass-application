@@ -387,6 +387,7 @@ function Links({
                     ? `linked to ${v.openings.find((o) => o.id === l.opening_id)?.title}`
                     : 'unlinked'}
                   . {l.reason}
+                  {l.rule && ` (rule ${l.rule})`}
                 </li>
               ))}
             </ul>
@@ -796,6 +797,7 @@ function Records({ lead, v }: { lead: Lead; v: Verification }) {
             <th>Check</th>
             <th>It shows</th>
             <th>Words and source</th>
+            <th>Recorded by</th>
             <th>Until</th>
           </tr>
         </thead>
@@ -805,7 +807,13 @@ function Records({ lead, v }: { lead: Lead; v: Verification }) {
               <td>{TOPICS[c.topic].label}</td>
               <td>
                 {words(
-                  'says' in c ? c.says : 'relation' in c ? c.relation : `${c.items.length} items`,
+                  'says' in c
+                    ? c.says
+                    : 'relation' in c
+                      ? c.relation
+                      : c.items.length === 1
+                        ? '1 item'
+                        : `${c.items.length} items`,
                 )}
               </td>
               <td>
@@ -819,6 +827,7 @@ function Records({ lead, v }: { lead: Lead; v: Verification }) {
                   </div>
                 ))}
               </td>
+              <td>{c.rule ? `Rule ${c.rule}` : 'You'}</td>
               <td>{c.expires_on}</td>
             </tr>
           ))}
