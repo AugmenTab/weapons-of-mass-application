@@ -22,17 +22,15 @@ export const greenhouseAdapter: SourceAdapter = {
       const body = await ctx.http.json<{ jobs?: unknown } | null>(
         boardApiUrl('greenhouse', board.boardSlug, { full: true, region: board.region }),
       );
-      return readRows<GreenhouseJob>(body?.jobs, (j) => {
+      return readRows<GreenhouseJob>(board, body?.jobs, (j) => {
         if (!j.title || j.id == null) throw new Error('unreadable listing');
         const id = String(j.id);
         // A company-hosted careers page is not the hosted form; use the board URL for those.
-        const named = j.absolute_url ? parseAtsJobUrl(j.absolute_url) : null;
-        if (named && named.atsJobId !== id) throw new Error('two numbers');
         const url =
-          named && j.absolute_url
+          j.absolute_url && parseAtsJobUrl(j.absolute_url)
             ? j.absolute_url
             : `${board.region === 'eu' ? 'https://job-boards.eu.greenhouse.io' : 'https://job-boards.greenhouse.io'}/${board.boardSlug}/jobs/${id}`;
-        return Candidate.parse({
+        const candidate = Candidate.parse({
           source: 'greenhouse',
           title: j.title,
           companyName: board.companyName,
@@ -45,6 +43,7 @@ export const greenhouseAdapter: SourceAdapter = {
           postedAt: toIso(j.first_published ?? j.updated_at),
           raw: { departments: (j.departments ?? []).map((d) => d.name).filter(Boolean) },
         });
+        return { candidate, hosted: j.absolute_url };
       });
     }),
 };

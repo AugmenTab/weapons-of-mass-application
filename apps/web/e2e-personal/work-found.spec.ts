@@ -4,14 +4,14 @@ import { dirname, join, resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { evidence, guardEgress, signIn } from './support';
 
-// Two daily runs over made-up sources (apps/worker/test/personal/world.ts), seen in the app.
+// Two daily runs and one more look over made-up sources (apps/worker/test/personal/world.ts), seen in the app.
 const HOME = process.env.WMA_E2E_HOME!;
 const WORKER = resolve(import.meta.dirname, '../../worker');
 
 test('06-A: what two daily runs found, without a lead entered by hand', async ({ page }) => {
   const done = guardEgress(page);
   const folder = mkdtempSync(join(dirname(HOME), 'alerts-'));
-  const cycle = (n: 1 | 2) => {
+  const cycle = (n: 1 | 2 | 3) => {
     const r = spawnSync(
       process.execPath,
       ['--import', 'tsx', 'test/personal/cycle.ts', folder, String(n)],
@@ -51,5 +51,17 @@ test('06-A: what two daily runs found, without a lead entered by hand', async ({
   await expect(page.getByRole('heading', { level: 1 })).toContainText('Tools Engineer (juniper)');
   await expect(page.getByText('Now with on-call.').first()).toBeVisible();
   await page.screenshot({ path: evidence('06-found-3-lead.png'), fullPage: true });
+
+  // A board that is read only in part, and a link that names two jobs.
+  cycle(3);
+  await page.goto('/leads');
+  await expect(found.getByRole('row', { name: /juniper \(Greenhouse\)/ })).toContainText(
+    '1 not compared, read only in part, 1 unchanged',
+  );
+  await expect(found.getByRole('row', { name: /hiring thread/ })).toContainText(
+    '1 links that name no job clearly',
+  );
+  await page.screenshot({ path: evidence('06-found-4-in-part.png'), fullPage: true });
+  await found.screenshot({ path: evidence('06-found-5-in-part-panel.png') });
   done();
 });

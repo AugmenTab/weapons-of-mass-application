@@ -2122,8 +2122,9 @@ export const discoveryAliases = pgTable(
     /** The board it is on, when one can be read. */
     board: text('board'),
     sourceId: uuid('source_id').notNull(),
+    /** Whether the board had it when it was last read. `unresolved`: it was only named so far. */
     state: text('state').notNull(),
-    /** Digest of the last text a source gave, without credentials. */
+    /** Digest of the last text a source gave in full, without credentials. Null before the first. */
     contentSha256: text('content_sha256'),
     firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull(),
     lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull(),

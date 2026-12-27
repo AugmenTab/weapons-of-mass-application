@@ -272,13 +272,18 @@ export async function saveReport(
         if (alias) {
           const { a, leadId } = alias;
           const update = { lastSeenAt: now } as Partial<typeof discoveryAliases.$inferInsert>;
-          // Without a text from here, one that is there was pasted by the owner.
-          const text = a.state !== 'unresolved' || (await hasText(a.sourceId));
+          // Without a text from here to compare with, one that is there is the owner's.
+          const theirs = a.contentSha256 === null && (await hasText(a.sourceId));
+          const text = theirs || a.contentSha256 !== null;
+          // Being on the board is one thing, having read its text in full another.
+          if (a.state === 'unresolved' && (s.text !== null || s.incomplete)) {
+            Object.assign(update, { state: 'listed', board: s.board });
+          }
           const fresh = s.text !== null && (a.state !== 'listed' || a.contentSha256 !== sha);
           if (text && (s.incomplete || (fresh && !whole))) counts.held! += 1;
           else if (fresh) {
             // The owner's text stays until the board says something else than it does now.
-            if (text && a.state === 'unresolved') counts.unchanged! += 1;
+            if (theirs && a.state !== 'missing') counts.unchanged! += 1;
             else {
               await look(a.sourceId, s.key, { text: s.text! }, s.method);
               count('changed', leadId);
@@ -296,9 +301,11 @@ export async function saveReport(
         const at = own ?? (await addFound(lh, tx, userId, s, deps));
         // A lead the owner added keeps the text they chose until the board says something else.
         const text = own ? await hasText(own.sourceId) : false;
-        if (!text) {
-          if (s.text !== null) await look(at.sourceId, s.key, { text: s.text }, s.method);
-          else if (s.gap) await look(at.sourceId, s.key, { outcome: s.gap }, s.method);
+        if (!text && s.text !== null) {
+          await look(at.sourceId, s.key, { text: s.text }, s.method);
+        } else if (s.gap && (!text || s.gap === 'not_found')) {
+          // A whole board without it says something about the owner's lead too.
+          await look(at.sourceId, s.key, { outcome: s.gap }, s.method);
         }
         // What the owner's text is compared with later has to come from a full read.
         const base = s.text !== null && (!text || whole);
@@ -308,19 +315,25 @@ export async function saveReport(
           key: s.key,
           board: s.board,
           sourceId: at.sourceId,
-          state: base ? 'listed' : 'unresolved',
+          state:
+            s.text !== null || s.incomplete
+              ? 'listed'
+              : s.gap === 'not_found'
+                ? 'missing'
+                : 'unresolved',
           contentSha256: base ? sha : null,
           firstSeenAt: now,
           lastSeenAt: now,
         });
-        if (text) counts.unchanged! += 1;
+        if (text && s.gap === 'not_found') count('missing', at.leadId);
+        else if (text) counts.unchanged! += 1;
         else count(s.text === null ? 'unresolved' : own ? 'changed' : 'new', at.leadId);
       }
 
       if (report.listed) {
         const here = new Set(report.listed.keys);
         for (const { a, leadId } of aliases.values()) {
-          if (a.board !== report.listed.board || a.state !== 'listed' || here.has(a.key)) continue;
+          if (a.board !== report.listed.board || a.state === 'missing' || here.has(a.key)) continue;
           await look(a.sourceId, a.key, { outcome: MISSING_IS_NO_PROOF }, 'api');
           await tx
             .update(discoveryAliases)

@@ -29,7 +29,7 @@ export const leverAdapter: SourceAdapter = {
       const body = await ctx.http.json<unknown>(
         boardApiUrl('lever', board.boardSlug, { region: board.region }),
       );
-      return readRows<LeverPosting>(body, (p) => {
+      return readRows<LeverPosting>(board, body, (p) => {
         if (!p.id || !p.text) throw new Error('unreadable listing');
         // A section that cannot be read could hide a requirement, so the listing is not kept whole.
         if (p.lists != null && !Array.isArray(p.lists)) throw new Error('unreadable listing');
@@ -45,7 +45,7 @@ export const leverAdapter: SourceAdapter = {
         ]
           .filter(Boolean)
           .join('\n\n');
-        return Candidate.parse({
+        const candidate = Candidate.parse({
           source: 'lever',
           title: p.text,
           companyName: board.companyName,
@@ -58,6 +58,7 @@ export const leverAdapter: SourceAdapter = {
           postedAt: toIso(p.createdAt),
           raw: { pay: p.salaryRange ?? null, workplaceType: p.workplaceType ?? null },
         });
+        return { candidate, hosted: p.hostedUrl };
       });
     }),
 };

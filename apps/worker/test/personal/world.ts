@@ -68,6 +68,21 @@ const answers = (day: 0 | 1): Record<string, unknown> => ({
   [`${HN}/item/21.json`]: { id: 21, type: 'job', title: 'Alder Example hires a chef' },
 });
 
+/** A third look: one row of a board is broken, another text differs, and a link names two jobs. */
+export const IN_PART: Record<string, unknown> = {
+  'boards-api.greenhouse.io/v1/boards/juniper/jobs': {
+    jobs: [
+      juniper(1, 'Platform Engineer', '&lt;p&gt;We make paper.&lt;/p&gt;'),
+      juniper(2, 'Tools Engineer', 'Cut off in the'),
+      { id: 5 },
+    ],
+  },
+  [`${HN}/item/11.json`]: {
+    id: 11,
+    text: `Cedar Example | Relay Engineer | Remote<p><a href="${RELAY}">${RELAY}</a> <a href="https://boards.greenhouse.io/juniper/jobs/1/jobs/2">both</a>`,
+  },
+};
+
 /** What a source answers, and every address that was asked for. */
 export function world(day: 0 | 1, over: Record<string, unknown> = {}) {
   const all = { ...answers(day), ...over };

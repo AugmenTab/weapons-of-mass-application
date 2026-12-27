@@ -506,7 +506,7 @@ describe('ledger commands: identity, replay, corrections', () => {
     const indeed = (id: string) => `https://www.indeed.com/viewjob?jk=${id.repeat(16)}`;
     const hn = (id: number) => `https://news.ycombinator.com/item?id=${id}`;
     for (const [submitted, alias, others] of [
-      [gh('elm'), `${gh('elm')}?gh_src=x`, [gh('oak'), gh('elm').replace('boards.', 'boards.eu.')]],
+      [gh('elm'), gh('%65lm'), [gh('oak'), gh('elm').replace('boards.', 'boards.eu.')]],
       [indeed('a'), indeed('a').replace('viewjob', 'rc/clk'), [indeed('b')]],
       [hn(20), `${hn(20)}#x`, [hn(21)]],
     ] as const) {

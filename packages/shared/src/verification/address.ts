@@ -35,6 +35,12 @@ export interface BoardAddress {
   posting: string | null;
 }
 
+/** Whether an address is on a host that Ashby, Greenhouse and Lever share between employers. */
+export const onSharedBoard = (url: string): boolean => {
+  const u = parse(url);
+  return u !== null && BOARDS.test(bare(u.hostname));
+};
+
 /** The one step a board may add behind a posting: its own application form. */
 const FORM: Record<string, string> = { lever: 'apply', ashby: 'application' };
 

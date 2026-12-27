@@ -129,13 +129,50 @@ describe('an empty board and a broken one are different', () => {
     const r = await read('greenhouse', { jobs: [job('A'), job('B'), { id: 2, title: 'C' }] });
     expect([r.status, r.candidates.map((c) => c.atsJobId)]).toEqual(['partial', ['2']]);
   });
-  it.each<[AtsId, (row: object) => unknown, object]>([
-    ['greenhouse', (r) => ({ jobs: [{ id: 1, title: 'E', ...r }] }), { content: '' }],
-    ['ashby', (r) => ({ jobs: [{ id: ID, title: 'E', ...r }] }), { descriptionPlain: '' }],
-    ['lever', (r) => [{ id: ID, text: 'E', ...r }], { descriptionPlain: '' }],
-  ])('%s: no description is not an empty one', async (ats, body, empty) => {
-    expect((await read(ats, body({}))).candidates[0]!.description).toBeNull();
-    expect((await read(ats, body(empty))).candidates[0]!.description).toBe('');
+  const one: Record<AtsId, (row: object) => unknown> = {
+    greenhouse: (r) => ({ jobs: [{ id: 42, title: 'E', content: 'Text.', ...r }] }),
+    ashby: (r) => ({ jobs: [{ id: ID, title: 'E', descriptionPlain: 'Text.', ...r }] }),
+    lever: (r) => [{ id: ID, text: 'E', descriptionPlain: 'Text.', ...r }],
+  };
+  it.each<[AtsId, string, unknown]>([
+    ['greenhouse', 'content', undefined],
+    ['greenhouse', 'content', ''],
+    ['greenhouse', 'content', '&lt;p&gt;&lt;/p&gt;'],
+    ['greenhouse', 'content', '&lt;p&gt;&amp;nbsp;\u200b&lt;/p&gt;'],
+    ['ashby', 'descriptionPlain', undefined],
+    ['ashby', 'descriptionPlain', ' \n '],
+    ['lever', 'descriptionPlain', undefined],
+    ['lever', 'descriptionPlain', ' '],
+  ])('%s: a blank %s (%j) is no description', async (ats, field, value) => {
+    expect((await read(ats, one[ats]({}))).candidates[0]!.description).toBe('Text.');
+    expect((await read(ats, one[ats]({ [field]: value }))).candidates[0]!.description).toBeNull();
+  });
+  const OTHER = ID.replace(/a$/, 'b');
+  const GH = 'https://boards.greenhouse.io';
+  it.each<[AtsId, string, unknown, boolean]>([
+    ['greenhouse', 'absolute_url', `${GH}/example/jobs/42?gh_src=x`, true],
+    ['greenhouse', 'absolute_url', `${GH}/%65xample/jobs/42`, true],
+    ['greenhouse', 'absolute_url', 'https://careers.example.org/job?gh_jid=42', true],
+    ['greenhouse', 'absolute_url', 'https://careers.example.org/tools', true],
+    ['greenhouse', 'absolute_url', `${GH}/example/jobs/42/jobs/43`, false],
+    ['greenhouse', 'absolute_url', `${GH}/other/jobs/42`, false],
+    ['greenhouse', 'absolute_url', `${GH}/example/jobs/43`, false],
+    ['greenhouse', 'absolute_url', `${GH}/example`, false],
+    ['greenhouse', 'absolute_url', 'https://boards.eu.greenhouse.io/example/jobs/42', false],
+    ['greenhouse', 'absolute_url', `https://jobs.lever.co/example/${ID}`, false],
+    ['greenhouse', 'absolute_url', 'https://careers.example.org/job?gh_jid=43', false],
+    ['greenhouse', 'absolute_url', 'nowhere', false],
+    ['greenhouse', 'absolute_url', 42, false],
+    ['lever', 'hostedUrl', `https://jobs.lever.co/example/${ID}`, true],
+    ['lever', 'hostedUrl', 'https://careers.example.org/tools', true],
+    ['lever', 'hostedUrl', `https://jobs.lever.co/example/${OTHER}`, false],
+    ['lever', 'hostedUrl', `https://jobs.lever.co/other/${ID}`, false],
+    ['ashby', 'jobUrl', `https://jobs.ashbyhq.com/example/${ID}`, true],
+    ['ashby', 'jobUrl', 'https://careers.example.org/tools', true],
+    ['ashby', 'jobUrl', `https://jobs.ashbyhq.com/example/${OTHER}`, false],
+  ])('%s: a listing whose %s is %s: %s', async (ats, field, url, fits) => {
+    const r = await read(ats, one[ats]({ [field]: url }));
+    expect([r.status, r.candidates.length]).toEqual(fits ? ['ok', 1] : ['unavailable', 0]);
   });
   it('one board down does not stop another', async () => {
     const r = await read('lever', { one: down(), two: [{ id: ID, text: 'Engineer' }] }, [

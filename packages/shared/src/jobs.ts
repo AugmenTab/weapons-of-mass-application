@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { boardAddress, JOB_FIELD } from './verification/address';
+import { boardAddress, JOB_FIELD, onSharedBoard } from './verification/address';
 
 export const AtsId = z.enum(['ashby', 'greenhouse', 'lever']);
 export type AtsId = z.infer<typeof AtsId>;
@@ -114,7 +114,10 @@ function isGreenhouseEmbed(u: URL): boolean {
 /** The posting a hosted address names, if the whole of it names that one and no other. */
 function refFromParsed(u: URL): AtsJobRef | null {
   const ref = refOfPath(u);
-  return ref && boardAddress(u.href)?.posting === ref.atsJobId ? ref : null;
+  const board = ref && boardAddress(u.href);
+  if (!board || board.posting !== ref.atsJobId) return null;
+  // The board's name as it is, however the address spelled it.
+  return { ...ref, boardSlug: board.tenant.slice(board.tenant.indexOf(':') + 1) };
 }
 function refOfPath(u: URL): AtsJobRef | null {
   const host = u.hostname.toLowerCase();
@@ -153,10 +156,27 @@ export function parseAtsJobUrl(url: string): AtsJobRef | null {
 /** A link to a hosted board: its posting, `unresolved` when it is not clear which, else null. */
 export function readAtsLink(url: string): AtsJobRef | 'unresolved' | null {
   const u = parse(url);
-  if (!u || ![GREENHOUSE_HOST, LEVER_HOST, ASHBY_HOST].some((h) => h.test(u.hostname))) return null;
+  if (!u || !onSharedBoard(u.href)) return null;
   const board = boardAddress(u.href);
   if (u.pathname === '/' || (board && board.posting === null)) return null;
   return refFromParsed(u) ?? 'unresolved';
+}
+
+/**
+ * Whether the address a board gives for a posting fits it. On a shared host it has to name exactly
+ * this one. An employer's own address may be anything, but no other Greenhouse number.
+ */
+export function fitsPosting(url: string, ref: AtsJobRef): boolean {
+  const u = parse(url);
+  if (!u || !/^https?:$/.test(u.protocol)) return false;
+  if (onSharedBoard(u.href)) {
+    const named = refFromParsed(u);
+    return named !== null && atsJobKey(named) === atsJobKey(ref);
+  }
+  return (
+    ref.ats !== 'greenhouse' ||
+    [...u.searchParams].every(([k, v]) => k.toLowerCase() !== 'gh_jid' || v === ref.atsJobId)
+  );
 }
 
 /** Provider, region, board and number. Two postings are never one because of their number alone. */
@@ -224,7 +244,8 @@ export function normalizeJobUrl(url: string): string {
   if (ref) {
     const segments = u.pathname.split('/').filter(Boolean);
     const keep = ref.ats === 'greenhouse' ? segments.slice(0, 3) : segments.slice(0, 2);
-    return `${origin}/${keep.join('/')}`.replace(/\/+$/, '');
+    const plain = keep.map((p) => encodeURIComponent(decodeURIComponent(p)));
+    return `${origin}/${plain.join('/')}`.replace(/\/+$/, '');
   }
   const kept = [...u.searchParams.entries()]
     .filter(([k]) => keptParam(k))

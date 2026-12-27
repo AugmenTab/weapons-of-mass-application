@@ -252,6 +252,16 @@ describe('one identity for a posting', () => {
       `https://jobs.lever.co/acme/${uuid.toUpperCase()}`,
       true,
     ],
+    [
+      'https://boards.greenhouse.io/%6Auniper/jobs/42',
+      'https://boards.greenhouse.io/juniper/jobs/42',
+      true,
+    ],
+    [
+      `https://jobs.ashbyhq.com/Juniper%20Co/${uuid}`,
+      `https://jobs.ashbyhq.com/juniper%20co/${uuid}/application`,
+      true,
+    ],
     ['https://acme.example/jobs?id=1&utm_source=x', 'https://acme.example/jobs?id=1', true],
   ])('%s and %s: %s', (a, b, same) => {
     expect([sameJobKey(key(a), key(b)), key(a) === key(b)]).toEqual([same, same]);

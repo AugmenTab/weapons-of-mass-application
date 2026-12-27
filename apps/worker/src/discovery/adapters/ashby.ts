@@ -24,11 +24,11 @@ export const ashbyAdapter: SourceAdapter = {
       const body = await ctx.http.json<{ jobs?: unknown } | null>(
         boardApiUrl('ashby', board.boardSlug, { full: true, region: board.region }),
       );
-      return readRows<AshbyJob>(body?.jobs, (j) => {
+      return readRows<AshbyJob>(board, body?.jobs, (j) => {
         // The employer took it off the board. A direct link may still work; it is not offered.
         if (j.isListed === false) return null;
         if (!j.id || !j.title) throw new Error('unreadable listing');
-        return Candidate.parse({
+        const candidate = Candidate.parse({
           source: 'ashby',
           title: j.title,
           companyName: board.companyName,
@@ -48,6 +48,7 @@ export const ashbyAdapter: SourceAdapter = {
             isRemote: j.isRemote ?? null,
           },
         });
+        return { candidate, hosted: j.jobUrl };
       });
     }),
 };

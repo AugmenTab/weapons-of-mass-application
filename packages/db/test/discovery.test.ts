@@ -117,6 +117,82 @@ describe('what was read only in part', () => {
     });
     expect(await now()).toEqual({ standing: 'recheck', texts: 2 });
   });
+  it.each<[string, Partial<discovery.SourceReport>, string]>([
+    [
+      'listed with its text on a partial board',
+      { status: 'partial', sightings: [seen()] },
+      'unchanged',
+    ],
+    [
+      'listed without its text',
+      { status: 'partial', sightings: [seen({ text: null, gap: 'error', incomplete: true })] },
+      'unchanged',
+    ],
+    [
+      'named while its board could not be read',
+      { source: 'alerts', sightings: [seen({ text: null, gap: 'error' })] },
+      'unchanged',
+    ],
+    [
+      'named, and not on its board',
+      { source: 'alerts', sightings: [seen({ text: null, gap: 'not_found' })] },
+      'missing',
+    ],
+  ])(
+    'a lead added by hand and first %s is missed once when it is gone',
+    async (_n, first, what) => {
+      const o = await env.makeTenant();
+      await approveAll(o, T0.now);
+      const l = await addLead(o, T0);
+      await verifyAll(o, T0, l);
+      await verification.verify(o.handle, o.userId, l.id, T0);
+      const read = async () => {
+        const looks = (await leads.getLead(o.handle, o.userId, l.id, T1)).sources[0]!.observations;
+        const d = await verification.currentDecision(o.handle, o.userId, l.id, T1);
+        return [d!.standing, looks.filter((x) => x.outcome === 'not_found').length, looks.length];
+      };
+      expect(await once(o, first)).toMatchObject({ [what]: 1 });
+      const gone = what === 'missing';
+      expect(await read()).toEqual(gone ? ['recheck', 1, 2] : ['verified', 0, 1]);
+      // The whole board is read, and it is not there. Then the same again.
+      for (const missing of [gone ? 0 : 1, 0]) {
+        expect(await once(o, { listed: nothing }, T1)).toMatchObject({ missing });
+        expect(await read()).toEqual(['recheck', 1, 2]);
+      }
+      // Back again, it is a new look, and the owner's text is still on record.
+      expect(await once(o, { sightings: [seen()], listed: all }, T1)).toMatchObject({ changed: 1 });
+      const texts = (await leads.getLead(o.handle, o.userId, l.id, T1)).sources[0]!.observations;
+      expect(texts.filter((x) => x.text !== null)).toHaveLength(2);
+    },
+  );
+  it('says of each posting whether its board had it, not only whether its text is known', async () => {
+    const o = await env.makeTenant();
+    await addLead(o, T0);
+    const state = async () =>
+      (
+        await env.owner.query<{ state: string; content_sha256: string | null }>(
+          'select state, content_sha256 from discovery_aliases where user_id = $1',
+          [o.userId],
+        )
+      ).rows.map((r) => [r.state, r.content_sha256 !== null]);
+    const nameOnly = seen({ text: null, gap: 'error' });
+    await once(o, { source: 'alerts', sightings: [nameOnly] });
+    expect(await state()).toEqual([['unresolved', false]]);
+    await once(o, { status: 'partial', sightings: [seen({ ...nameOnly, incomplete: true })] });
+    expect(await state()).toEqual([['listed', false]]);
+    await once(o, { sightings: [seen()], listed: all });
+    expect(await state()).toEqual([['listed', true]]);
+    await once(o, { listed: nothing }, T1);
+    expect(await state()).toEqual([['missing', true]]);
+    const p = await env.makeTenant();
+    await addLead(p, T0);
+    await once(p, { status: 'partial', sightings: [seen()] });
+    const { rows } = await env.owner.query<{ state: string }>(
+      'select state from discovery_aliases where user_id = $1 and content_sha256 is null',
+      [p.userId],
+    );
+    expect(rows).toEqual([{ state: 'listed' }]);
+  });
   it('is not what the owner’s text is compared with later', async () => {
     const o = await env.makeTenant();
     await addLead(o, T0);

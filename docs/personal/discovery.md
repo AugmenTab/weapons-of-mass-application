@@ -71,7 +71,7 @@ The source says **Nothing arrives** when no message came for `alerts_expected_da
 | changed | Its text is different. Earlier decisions on it have to be made again |
 | no longer listed | The whole board was read and it was not there. Not proof that it is closed, but decisions have to be made again |
 | without their text | Only an address is known, or the posting could not be read. Open it and paste the text, or leave it |
-| not compared, read only in part | The board answered with listings that could not be read or came without their description. Your text and your decisions stay as they are until the whole board can be read |
+| not compared, read only in part | The board answered with listings that could not be read, came without their description or gave the address of another posting. Your text and your decisions stay as they are until the whole board can be read |
 | links that name no job clearly | An address without a job number, or with two different ones. Nothing is guessed from it |
 | could not be read | The source did not answer, or not in a form that can be read. Nothing is concluded, no decision changes and the other sources are read all the same |
 

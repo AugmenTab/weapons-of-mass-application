@@ -1,4 +1,4 @@
-import { isAtsJobId, type AtsId, type Candidate } from '@wma/shared';
+import { fitsPosting, isAtsJobId, type AtsId, type Candidate } from '@wma/shared';
 import type { BoardRef, SourceContext, SourceId, SourceResult } from '../types';
 
 /** What one board answered. `invalid` counts listings that could not be read. */
@@ -10,19 +10,29 @@ export interface BoardRead {
 /**
  * Reads every listing of a board by itself, so a malformed one costs only that one. `rows` is
  * whatever stood where the list belongs: anything but a list is a failed board, never an empty one.
- * `read` returns null for a listing the board does not publish. A `description` of null means the
- * board gave none, which is not the same as an empty one.
+ * `read` returns null for a listing the board does not publish, else the listing and the address the
+ * board gives for it, which must not name another posting. A description without a letter or a
+ * number is none.
  */
-export function readRows<T>(rows: unknown, read: (row: T) => Candidate | null): BoardRead {
+export function readRows<T>(
+  board: BoardRef,
+  rows: unknown,
+  read: (row: T) => { candidate: Candidate; hosted: unknown } | null,
+): BoardRead {
   if (!Array.isArray(rows)) throw new Error('unexpected board response');
   const listings = new Map<string, Candidate | null>();
   let invalid = 0;
   for (const row of rows as T[]) {
     try {
-      const c = read(row);
-      if (!c) continue;
+      const r = read(row);
+      if (!r) continue;
+      const blank = !/[\p{L}\p{N}]/u.test(r.candidate.description ?? '');
+      const c = blank ? { ...r.candidate, description: null } : r.candidate;
       const id = c.atsJobId;
       if (!c.ats || !id || !isAtsJobId(c.ats, id)) throw new Error('not a posting number');
+      const ref = { ats: c.ats, boardSlug: board.boardSlug, atsJobId: id, region: board.region };
+      if (r.hosted != null && !(typeof r.hosted === 'string' && fitsPosting(r.hosted, ref)))
+        throw new Error('its address names another posting');
       const same = listings.get(id);
       if (same === undefined) listings.set(id, c);
       else if (same === null || JSON.stringify(same) !== JSON.stringify(c)) {

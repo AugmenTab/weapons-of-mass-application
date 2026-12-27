@@ -67,6 +67,18 @@ describe('one alert', () => {
   ])('ignores %s', (url) => {
     expect(readJobLink(url)).toBeNull();
   });
+  it('reads one board name in every spelling, and writes it once encoded', () => {
+    const id = '00000000-0000-4000-8000-00000000000a';
+    const co = `https://jobs.ashbyhq.com/Juniper%20Co/${id}`;
+    expect(readJobLink('https://boards.greenhouse.io/%6Auniper/jobs/42')).toMatchObject({
+      key: 'greenhouse:juniper/42',
+      url: 'https://boards.greenhouse.io/juniper/jobs/42',
+    });
+    expect(readJobLink(co)).toMatchObject({
+      key: `ashby:juniper co/${id}`,
+      url: co.replace('Juniper%20Co', 'juniper%20co'),
+    });
+  });
   it.each([
     'https://boards.greenhouse.io/juniper/jobs/42/jobs/43',
     'https://boards.greenhouse.io/juniper/jobs/42?gh_jid=43',

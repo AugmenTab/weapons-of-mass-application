@@ -329,6 +329,30 @@ describe('boards that nobody configured', () => {
     });
     expect([...(await list()).keys()]).toContain('Compiler Engineer (willow)');
   });
+  it('are asked for by their name, however a link spells it', async () => {
+    const link = (board: string, id: string) => `<a href="https://${board}/${id}">x</a>`;
+    const text = `Many | Engineer<p>${[
+      link('boards.greenhouse.io/%6Auniper/jobs', '1'),
+      link('boards.greenhouse.io/juniper/jobs', '1'),
+      link('jobs.ashbyhq.com/Willow%20Co', WILLOW),
+    ].join(' ')}`;
+    const w = world(0, {
+      [`${HN}/item/11.json`]: { id: 11, text },
+      'api.ashbyhq.com/posting-api/job-board/willow%20co': {
+        jobs: [{ id: WILLOW, title: 'Compiler Engineer', descriptionPlain: 'Compilers.' }],
+      },
+    });
+    const r = await run(0, { w, settings: none() });
+    expect(summary(r)).toMatchObject({
+      'greenhouse:juniper': 'ok, 3 new, 1 passed_over',
+      'ashby:willow co': 'ok, 1 new',
+      'hn-thread': 'ok, 2 unchanged',
+    });
+    expect(w.asked.filter((u) => /greenhouse|ashby/.test(u)).sort()).toEqual([
+      'api.ashbyhq.com/posting-api/job-board/willow%20co',
+      JUNIPER,
+    ]);
+  });
   it('are not guessed from a link that names two postings', async () => {
     const two = 'https://boards.greenhouse.io/juniper/jobs/1/jobs/2';
     const w = world(0, {
@@ -391,6 +415,18 @@ describe('a board that is read only in part', () => {
     ['a title alone', [job(1, 'Engineer')]],
     ['a malformed row beside another text', [{ id: 9 }, job(1, 'Engineer', 'Other.')]],
     ['a number that is none', [job('abc', 'Platform Engineer', 'We make paper.')]],
+    ['markup without words', [job(1, 'Engineer', '<p></p>')]],
+    ['white space', [job(1, 'Engineer', ' \n&nbsp; ')]],
+    [
+      'an address of another board',
+      [
+        {
+          ...job(1, 'Engineer', 'Other.'),
+          absolute_url: 'https://boards.greenhouse.io/other/jobs/1',
+        },
+        job(2, 'Tools Engineer', 'No on-call.'),
+      ],
+    ],
   ])('%s replaces no text and proves nothing gone', async (_n, jobs) => {
     await run(0);
     const before = await looks('Platform Engineer (juniper)');
