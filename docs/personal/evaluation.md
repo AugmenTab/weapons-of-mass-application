@@ -36,7 +36,7 @@ Leads are openings you supply yourself or that [discovery.md](discovery.md) foun
 
 ## Postings read by rules
 
-After a discovery run, `posting-forms/1` (`packages/shared/src/evaluation/forms.ts`) reads lines that say one thing in a fixed form, such as `Company: Example`, `Fully remote. Open to residents of any state.`, `No on-call` or `At least 3 years of Haskell`. A line counts only as a whole. A word inside another sentence proves nothing, and nothing is read under a heading the rules do not know. What they do not read stays unread, and an unread passage keeps the lead in review.
+After a discovery run, `posting-forms/2` (`packages/shared/src/evaluation/forms.ts`) reads lines that say one thing in a fixed form, such as `Company: Example`, `Fully remote. Open to residents of any state.`, `No on-call` or `At least 3 years of Haskell`. A line counts only as a whole. A word inside another sentence proves nothing, and nothing is read under a heading the rules do not know. A title is read in its parts: words that name a role, and conditions in the same fixed forms, such as `(On-site only)`. Any other word in it stays unread. What the rules do not read stays unread, and an unread passage keeps the lead in review.
 
 Facts have three kinds of standing, and the screen says which:
 
@@ -50,7 +50,7 @@ What rules read is never marked as checked by you. It cannot lift a reason you c
 
 ## What is kept
 
-Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/4`) stay readable and still compute to the same result with those rules. New ones use `evaluation/5`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
+Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/5`) stay readable and still compute to the same result with those rules. New ones use `evaluation/6`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
 
 All of it is in the database, so your encrypted backup includes it.
 

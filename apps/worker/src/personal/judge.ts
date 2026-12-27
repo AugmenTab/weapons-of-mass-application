@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { boardPublicUrl } from '@wma/discovery';
 import { discovery, leads, verification } from '@wma/db';
 import { partyKey } from '@wma/shared/screening';
-import { boardLine, formAddress, pageReader, readFormText } from './pages';
+import type { CheckRule } from '@wma/shared/verification';
+import { boardLine, formAddress, linksTo, pageReader, readFormText } from './pages';
 import { postingUrl } from '../discovery/alerts';
 import type { DiscoverDeps } from './discover';
 import type { Employer, Reference } from './settings';
@@ -25,16 +26,28 @@ export interface Judged {
   detail: string | null;
 }
 type Posting = Awaited<ReturnType<typeof discovery.listed>>[number];
+/** By posting: the saved text its source gave again in this run. Null: another text is the newest. */
+export type Seen = Map<string, verification.Basis | null>;
+/** What the owner saved and what the board says are two texts. Which one counts is theirs to say. */
+const DIFFERS = 'needs.your_text_differs';
 type Lead = Awaited<ReturnType<typeof leads.getLead>>;
 
-/** The sentence, where it stands by itself. In the middle of another one it may be denied. */
+/**
+ * The sentence, where it stands by itself: as a whole line, or complete with its full stop between
+ * other sentences. As a part of another one, it may say the opposite.
+ */
 export function standsAlone(text: string, sentence: string): boolean {
   const at = text.indexOf(sentence);
   if (at < 0 || text.indexOf(sentence, at + 1) >= 0) return false;
   const before = text.slice(0, at);
-  const after = text[at + sentence.length];
+  const after = text.slice(at + sentence.length);
+  const begins = /(?:^|\n)$/.test(before);
+  const ends = /^(?:\n|$)/.test(after);
+  if (begins && ends) return true;
   return (
-    /(?:^|\n|[.!?] )$/.test(before) && (after === undefined || after === '\n' || after === ' ')
+    /[.!]$/.test(sentence) &&
+    (begins || /[.!?] $/.test(before)) &&
+    (ends || /^ \p{Lu}/u.test(after))
   );
 }
 export const filled = (s: string, e: Employer, encode = false) =>
@@ -90,8 +103,15 @@ class Judge {
     return { id: a.observation_id, text };
   }
 
-  private record(rule: string, observation_id: string, quote: string, days: number, check: object) {
-    return verification.recordByRule(this.d.handle, this.d.userId, rule, {
+  private record(
+    basis: verification.Basis,
+    rule: CheckRule,
+    observation_id: string,
+    quote: string,
+    days: number,
+    check: object,
+  ) {
+    const body = {
       evidence: [{ observation_id, quote }],
       confidence: 'high',
       effective_from: null,
@@ -99,12 +119,14 @@ class Judge {
       expires_on: addDays(this.today, days),
       note: null,
       ...check,
-    });
+    };
+    return verification.recordByRule(this.d.handle, this.d.userId, rule, body, basis);
   }
 
   /** The organization's own pages and the reference pages, unless that was done lately. */
   private async organization(
     lead: Lead,
+    basis: verification.Basis,
     source: Lead['sources'][number],
     p: Posting,
     e: Employer,
@@ -127,8 +149,8 @@ class Judge {
     if (!has('board', { tenant }) || (authority && !has('authority', { source_id: source.id }))) {
       for (const url of e.pages) {
         const page = await this.page(lead, url);
-        if (!page || !standsAlone(page.text, line)) continue;
-        await this.record('board-link/1', page.id, line, KEEP, {
+        if (!page || !linksTo(page.text, line)) continue;
+        await this.record(basis, 'board-link/2', page.id, line, KEEP, {
           topic: 'board',
           organization_id: org,
           tenant,
@@ -136,7 +158,7 @@ class Judge {
         });
         // Its own site sends applicants there. That lets the board collect, whoever described it.
         if (authority)
-          await this.record('board-link/1', page.id, line, KEEP, {
+          await this.record(basis, 'board-link/2', page.id, line, KEEP, {
             topic: 'authority',
             source_id: source.id,
             says: 'authorized',
@@ -150,15 +172,18 @@ class Judge {
       const page = await this.page(lead, filled(r.url, e, true));
       const words = filled(r.sentence, e);
       if (page && standsAlone(page.text, words))
-        await this.record('reference-page/1', page.id, words, KEEP, check);
+        await this.record(basis, 'reference-page/2', page.id, words, KEEP, check);
     }
   }
 
-  /** Verifies one posting that nothing speaks against. Answers what is in the way, if anything. */
-  async verify(lead: Lead, p: Posting): Promise<string[]> {
+  /**
+   * Looks up and records what is needed to verify one posting that nothing speaks against. Answers
+   * what is in the way of that, if anything.
+   */
+  async prepare(lead: Lead, p: Posting, basis: verification.Basis): Promise<string[]> {
     const { handle: h, userId, settings } = this.d;
     const source = lead.sources.find((s) => s.id === p.source_id)!;
-    const look = source.observations.findLast((o) => o.text !== null)!;
+    const look = source.observations.find((o) => o.id === basis.observation_id)!;
     const facts = look.extraction?.body.annotations ?? [];
     const e = settings.employers.find(
       (x) => p.board && x.boards.some((b) => discovery.boardKey(b) === p.board),
@@ -179,15 +204,15 @@ class Judge {
     const number = p.key.slice(p.board.length + 1);
     const ref = { ats: b.ats, boardSlug: b.slug, region: b.region, atsJobId: number };
     const title = look.text!.split('\n')[0]!;
-    const opening = await verification.linkByRule(h, userId, 'posting-number/1', {
-      source_id: source.id,
+    const opening = await verification.linkByRule(h, userId, 'posting-number/2', {
+      basis,
       organization_id: org,
       title,
-      requisition: number,
+      key: p.key,
       reason: `Its number on ${p.board}, a board of this employer in your settings`,
     });
     if (!opening) return ['link_is_yours'];
-    await this.organization(lead, source, p, e, org);
+    await this.organization(lead, basis, source, p, e, org);
 
     // That the board lists it today, as its interface said a moment ago.
     await this.go();
@@ -210,12 +235,12 @@ class Judge {
       },
       this.deps,
     );
-    await this.record('listed-today/1', seen.id, posted!, 7, {
+    await this.record(basis, 'listed-today/1', seen.id, posted!, 7, {
       topic: 'vacancy',
       opening_id: opening,
       says: 'open',
     });
-    await this.record('listed-today/1', seen.id, address!, 3, {
+    await this.record(basis, 'listed-today/1', seen.id, address!, 3, {
       topic: 'route',
       opening_id: opening,
       url,
@@ -225,7 +250,7 @@ class Judge {
     if (source.role !== 'self_hiring_employer' && place) {
       const words = look.text!.slice(place.evidence[0]!.start, place.evidence[0]!.end);
       if (look.text!.split(words).length === 2)
-        await this.record('employer-board-says/1', look.id, words, 14, {
+        await this.record(basis, 'employer-board-says/1', look.id, words, 14, {
           topic: 'remote',
           opening_id: opening,
           says: 'confirmed',
@@ -237,15 +262,22 @@ class Judge {
       const page = form && (await this.page(lead, form));
       const asks = page && readFormText(page.text);
       if (page && asks)
-        await this.record('form-fields/1', page.id, asks.quote, 14, {
+        await this.record(basis, 'form-fields/2', page.id, asks.quote, 14, {
           topic: 'burden',
           opening_id: opening,
           items: asks.items,
           later_stages: 'unknown',
         });
     }
+    return [];
+  }
+
+  /** Decides from everything on record. Answers what is in the way, if anything. */
+  async decide(leadId: string, basis: verification.Basis): Promise<string[]> {
+    const { handle: h, userId } = this.d;
     await this.go();
-    const d = await verification.verify(h, userId, lead.id, this.deps);
+    await verification.stillNewest(h, userId, basis);
+    const d = await verification.verify(h, userId, leadId, this.deps);
     if (d.standing === 'verified') return [];
     const main = d.result.sources.find((s) => s.source_id === d.result.source_id)!;
     return [...new Set(main.findings.filter((f) => f.effect !== 'note').map((f) => f.code))];
@@ -268,8 +300,7 @@ function referenceCheck(r: Reference, organization_id: string) {
 
 export async function judgeFound(
   d: DiscoverDeps,
-  /** Postings whose own source returned the text that is saved, in this run. */
-  seen: ReadonlySet<string>,
+  seen: Seen,
   go: () => Promise<void>,
   isFatal: (e: unknown) => boolean,
 ): Promise<Judged> {
@@ -286,25 +317,44 @@ export async function judgeFound(
   /** Only the kind of error. Its message may quote the posting. */
   const failures = new Set<string>();
   const add = (k: string) => (counts[k] = (counts[k] ?? 0) + 1);
+  const differs = (p: Posting) => {
+    add('open');
+    add(DIFFERS);
+    items.push({ lead_id: p.lead_id, what: 'yours' });
+  };
+  const eligible = (p: Posting, open: string[]) => {
+    add('eligible');
+    for (const c of open) add(`needs.${c}`);
+    items.push({ lead_id: p.lead_id, what: 'yours' });
+  };
+  /** One lead that cannot be judged says so, and costs the others nothing. */
+  const failed = (p: Posting, x: unknown) => {
+    if (isFatal(x)) throw x;
+    if (x instanceof verification.SupersededError) return differs(p);
+    add('not_judged');
+    failures.add(x instanceof Error ? x.name : 'unknown');
+  };
+  const ready: [Posting, verification.Basis][] = [];
   for (const p of await discovery.listed(h, userId)) {
     // Nothing new is known about a posting its source did not return in this run. An earlier look, or
     // a mention elsewhere, does not show that it is listed today. Nor is one judged by a text its
     // source no longer gives, which is so while a board is read only in part.
-    if (!seen.has(p.key)) {
+    const basis = seen.get(p.key);
+    if (basis === undefined) {
       add('not_read');
       continue;
     }
     await go();
     try {
-      const before = await leads.getLead(h, userId, p.lead_id, judge.deps);
-      const look = before.sources
-        .find((s) => s.id === p.source_id)!
-        .observations.findLast((o) => o.text !== null);
-      if (look) await leads.readByRules(h, userId, look.id);
+      if (basis) await leads.readByRules(h, userId, basis.observation_id);
       const e = await leads.evaluate(h, userId, p.lead_id, judge.today, judge.deps);
       const { action, review } = e.effective;
       if (action === 'reject' || action === 'skipped' || e.result.duplicate?.kind === 'submitted') {
         add(action === 'reject' ? 'rejected' : 'done');
+        continue;
+      }
+      if (!basis) {
+        differs(p);
         continue;
       }
       if (action === 'review') {
@@ -318,15 +368,25 @@ export async function judgeFound(
         continue;
       }
       const lead = await leads.getLead(h, userId, p.lead_id, judge.deps);
-      const open = await judge.verify(lead, p);
-      add(open.length ? 'eligible' : 'verified');
-      for (const c of open) add(`needs.${c}`);
-      items.push({ lead_id: p.lead_id, what: open.length ? 'yours' : 'verified' });
+      const open = await judge.prepare(lead, p, basis);
+      if (open.length) eligible(p, open);
+      else ready.push([p, basis]);
     } catch (x) {
-      if (isFatal(x)) throw x;
-      // One lead that cannot be judged says so, and costs the others nothing.
-      add('not_judged');
-      failures.add(x instanceof Error ? x.name : 'unknown');
+      failed(p, x);
+    }
+  }
+  // Decided last. What was found for one posting may be about the employer of another, and a
+  // decision made before that would be out of date at once.
+  for (const [p, basis] of ready) {
+    try {
+      const open = await judge.decide(p.lead_id, basis);
+      if (open.length) eligible(p, open);
+      else {
+        add('verified');
+        items.push({ lead_id: p.lead_id, what: 'verified' });
+      }
+    } catch (x) {
+      failed(p, x);
     }
   }
   const detail = failures.size

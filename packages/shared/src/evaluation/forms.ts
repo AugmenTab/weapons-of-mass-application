@@ -15,9 +15,14 @@ import {
  * only as a whole: a word inside a sentence proves nothing. Everything else stays unread, and an
  * unread passage keeps a lead from being cleared. A heading nobody knows closes what is under it.
  *
- * Saved readings are trusted only while this gives them again, so a change needs a new version.
+ * Saved readings are trusted only while this gives them again, so a change needs a new version. The
+ * first one took any title for understood. It is kept to compute what rested on it, and only that.
  */
-export const FORMS_READER = 'posting-forms/1';
+export type FormsReader = 'posting-forms/1' | 'posting-forms/2';
+export const FORMS_READER = 'posting-forms/2' satisfies FormsReader;
+/** Whether some version of these rules made a reading. */
+export const readByForms = (producer: string | null): boolean =>
+  /^posting-forms\/\d+$/.test(producer ?? '');
 
 type Fact = Annotation extends infer A
   ? A extends Annotation
@@ -143,6 +148,22 @@ const SENIORITY: [RegExp, Extract<Annotation, { kind: 'title' }>['seniority']][]
   [/\bmanager\b/i, 'manager'],
   [/\bdirector\b/i, 'director'],
 ];
+
+/** Words that only name a role. Any other word in a title may be a condition, and stays unread. */
+const ROLE_WORDS = new Set(
+  (
+    'engineer engineers engineering developer programmer architect analyst scientist administrator ' +
+    'intern junior jr mid mid-level level senior sr staff principal lead manager director head of and & ' +
+    'i ii iii iv v software systems system platform tools tooling infrastructure backend back-end ' +
+    'frontend front-end fullstack full-stack full stack web mobile android ios data database machine ' +
+    'learning ml ai research security network networking cloud devops reliability site sre build ' +
+    'release test qa quality automation embedded firmware hardware compiler compilers relay ' +
+    'distributed storage search api product application applications performance graphics kernel ' +
+    'haskell rust go golang python java kotlin scala typescript javascript react node ruby elixir ' +
+    'erlang ocaml clojure swift php sql postgres postgresql linux'
+  ).split(' '),
+);
+const LEVEL_WORDS = /^(?:remote|hybrid|on-?site|in[- ]office)(?: only)?$/i;
 
 const LOAD: Record<string, 'on_call' | 'weekend_work' | 'overtime'> = {
   'on-call': 'on_call',
@@ -314,11 +335,52 @@ function place(line: string): { modes: Place['mode'][]; homes: Place['residence'
   return { modes, homes };
 }
 
+type Line = { at: Range; modes: Place['mode'][]; homes: Place['residence'][] };
+/**
+ * A title in its parts: what names the role, and what is a condition in a fixed form. It is read by
+ * the same forms as a line of its own. The rest of it is left unread.
+ */
+function readTitle(words: string, start: number) {
+  const role: Range[] = [];
+  const facts: { fact: Fact; at: Range[] }[] = [];
+  const places: Line[] = [];
+  for (const m of words.matchAll(/(?:(?!\s[-–—|/]+\s|[,;()[\]–—|]).)+/g)) {
+    const part = m[0].trim();
+    if (!part) continue;
+    const from = start + m.index + m[0].indexOf(part);
+    const at = { start: from, end: from + part.length };
+    const mode = LEVEL_WORDS.test(part) && part.replace(/ only$/i, '').toLowerCase();
+    if (mode === 'remote') facts.push({ fact: badge('remote'), at: [at] });
+    else if (mode) places.push({ at, modes: [mode === 'hybrid' ? 'hybrid' : 'onsite'], homes: [] });
+    else {
+      const where = place(part);
+      const found = FORMS.flatMap(([form, read]) => {
+        const hit = form.exec(part);
+        return (hit && read([...hit], 'plain')) ?? [];
+      });
+      if (where) places.push({ at, ...where });
+      else if (found.length && found.every((f) => f.kind === 'workload'))
+        for (const fact of found) facts.push({ fact, at: [at] });
+      else {
+        // Each run of words that name a role. What stands between them is left out.
+        let run: Range | null = null;
+        for (const w of part.matchAll(/\S+/g)) {
+          const word = { start: from + w.index, end: from + w.index + w[0].length };
+          if (!ROLE_WORDS.has(w[0].toLowerCase().replace(/\.$/, ''))) run = null;
+          else if (run) run.end = word.end;
+          else role.push((run = word));
+        }
+      }
+    }
+  }
+  return { role, facts, places };
+}
+
 /** `text` starts with the title: the API adapters write it so. Never use it on pasted text. */
-export function readForms(text: string): Extraction {
+export function readForms(text: string, reader: FormsReader = FORMS_READER): Extraction {
   const facts: { fact: Fact; at: Range[] }[] = [];
   const ignored: Range[] = [];
-  const places: { at: Range; modes: Place['mode'][]; homes: Place['residence'][] }[] = [];
+  const places: Line[] = [];
   let section: Section = 'plain';
   let titled = false;
   const lines = [...text.matchAll(/[^\r\n]+/g)].flatMap((m) => {
@@ -332,7 +394,15 @@ export function readForms(text: string): Extraction {
       titled = true;
       const levels = SENIORITY.filter(([form]) => form.test(words));
       const seniority = levels.length === 1 ? levels[0]![1] : 'unstated';
-      facts.push({ fact: { kind: 'title', where: 'role', seniority }, at: [at] });
+      const title: Fact = { kind: 'title', where: 'role', seniority };
+      if (reader === 'posting-forms/1') {
+        facts.push({ fact: title, at: [at] });
+        return;
+      }
+      const parts = readTitle(words, at.start);
+      if (parts.role.length) facts.push({ fact: title, at: parts.role.slice(0, 10) });
+      facts.push(...parts.facts);
+      places.push(...parts.places);
       return;
     }
     const plain = words.replace(/[.:]$/, '').trim();
@@ -395,7 +465,7 @@ export function readForms(text: string): Extraction {
   return {
     schema: EXTRACTION_SCHEMA,
     method: 'parser',
-    producer: FORMS_READER,
+    producer: reader,
     // Nobody checked it. That it counts at all is because `machineValidated` can show it again.
     reviewed: false,
     form: 'listing',
@@ -407,8 +477,12 @@ export function readForms(text: string): Extraction {
 
 /** What a reading is worth. Only the owner checks; a rule can only be shown to give it again. */
 export type Provenance = 'owner_reviewed' | 'machine_validated' | 'draft';
-export function provenanceOf(text: string, x: Extraction): Provenance {
+export function provenanceOf(
+  text: string,
+  x: Extraction,
+  reader: FormsReader = FORMS_READER,
+): Provenance {
   if (x.reviewed) return 'owner_reviewed';
-  const again = x.producer === FORMS_READER && compactKey(readForms(text)) === compactKey(x);
+  const again = x.producer === reader && compactKey(readForms(text, reader)) === compactKey(x);
   return again ? 'machine_validated' : 'draft';
 }

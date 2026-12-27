@@ -97,6 +97,42 @@ describe('what a fixed form states', () => {
   });
 });
 
+describe('what a title states', () => {
+  const read = (title: string) => {
+    const x = readForms(`${title}\nCompany: Juniper Example`);
+    return [x.completeness, x.annotations.map((a) => a.kind).filter((k) => !/title|party/.test(k))];
+  };
+  it.each([
+    'Tools Engineer',
+    'Senior Software Engineer, Platform',
+    'Staff Engineer (Haskell)',
+    'Engineering Manager - Developer Tools',
+    'Site Reliability Engineer II',
+  ])('understands %s', (title) => expect(read(title)).toEqual(['complete', []]));
+  it.each<[string, string[]]>([
+    ['Tools Engineer (Remote)', ['location_badge']],
+    ['Tools Engineer – On-call required', ['workload']],
+    ['Tools Engineer | Weekend work: yes', ['workload']],
+    ['Tools Engineer (On-site only)', ['location']],
+    ['Tools Engineer, hybrid', ['location']],
+  ])('reads the condition in %s', (title, kinds) =>
+    expect(read(title)).toEqual(['complete', kinds]),
+  );
+  it.each([
+    'Weekend Tools Engineer',
+    'Tools Engineer on call',
+    'Tools Engineer (24/7 pager)',
+    'Tools Engineer - Columbus',
+    'Tools Engineer (contract)',
+    'Tools Engineer, no remote',
+    'Relay Wrangler',
+    'Chief of Staff',
+    'Onsite Engineer',
+  ])('leaves a word it does not know unread: %s', (title) =>
+    expect(read(title)[0]).toBe('partial'),
+  );
+});
+
 describe('what such a reading may do', () => {
   it('clears a posting it read completely, and says it was not the owner', () => {
     const r = judged(FULL);
@@ -173,6 +209,21 @@ describe('the cases the owner cares about', () => {
         'continue',
       ]);
     }
+  });
+  it('hears a condition in the title as it does one on a line', () => {
+    const titled = (t: string) =>
+      judged(
+        FULL.replace('Tools Engineer', t).replace('No on-call', 'No overtime'),
+        withPrefs(limit({ limit: 0 })),
+      );
+    expect(titled('Tools Engineer').action).toBe('continue');
+    expect(titled('Tools Engineer – On-call required').action).toBe('reject');
+    expect(titled('Tools Engineer (On-site only)').action).not.toBe('continue');
+    const unknown = titled('Tools Engineer (24/7 pager)');
+    expect([unknown.action, why(unknown)]).toEqual([
+      'review',
+      expect.arrayContaining(['passages_not_read']),
+    ]);
   });
   it('asks who implements when an AI role uses another stack', () => {
     const ai = `${FULL}\nStack: WebKitUI\nCoding assistants are provided.`;

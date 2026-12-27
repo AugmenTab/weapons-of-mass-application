@@ -778,9 +778,9 @@ describe('lead screens', () => {
 });
 
 describe('what was found automatically', () => {
-  const open = async (runs: unknown[]) => {
+  const open = async (runs: unknown[], leads: unknown[] = []) => {
     server.use(
-      http.get(L, () => HttpResponse.json({ leads: [] })),
+      http.get(L, () => HttpResponse.json({ leads })),
       http.get('/api/discovery', () => HttpResponse.json({ runs })),
     );
     render(
@@ -851,6 +851,52 @@ describe('what was found automatically', () => {
       p.getByRole('row', { name: /Job alerts Nothing arrives.*2026-12-01.* None/ }),
     ).toBeTruthy();
   });
+  it.each([
+    ['verified', 'continue', 'Verified for now', ''],
+    ['recheck', 'continue', 'Out of date: check again', ' (now: Out of date: check again)'],
+    [null, 'continue', 'Eligible, pending verification', ' (now: Eligible, pending verification)'],
+    ['verified', 'reject', 'Reject', ' (now: Reject)'],
+  ])(
+    'says the same in the list and beside what a run verified: %s, %s',
+    async (standing, action, row, note) => {
+      const p = await open(
+        [
+          {
+            id: 'r1',
+            status: 'finished',
+            started_at: '2026-12-22T14:30:00Z',
+            sources: [
+              {
+                source: 'judged',
+                status: 'ok',
+                detail: null,
+                counts: { verified: 1 },
+                items: [{ lead_id: ID, what: 'verified', label: 'Tools Engineer' }],
+              },
+            ],
+          },
+        ],
+        [
+          {
+            id: ID,
+            label: 'Tools Engineer',
+            context: { type: 'employment' },
+            created_at: '2026-12-22T14:30:00Z',
+            latest: {
+              id: ID,
+              effective: { action, review: null },
+              duplicate: null,
+              priority: { level: 'normal' },
+            },
+            verification: standing,
+          },
+        ],
+      );
+      const line = await screen.findByRole('row', { name: /^Tools Engineer/ });
+      expect(within(line).getAllByRole('cell')[2]!.textContent).toBe(row);
+      expect(p.getByRole('listitem').textContent).toBe(`Tools Engineer${note}`);
+    },
+  );
   it('says what rules verified, what waits for the owner and why', async () => {
     const p = await open([
       {

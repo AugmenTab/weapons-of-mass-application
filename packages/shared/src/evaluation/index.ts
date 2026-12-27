@@ -2,7 +2,14 @@ export * from './extraction';
 export * from './input';
 export { compactKey } from './json';
 export * from './draft';
-export { FORMS_READER, provenanceOf, readForms, type Provenance } from './forms';
+export {
+  FORMS_READER,
+  provenanceOf,
+  readByForms,
+  readForms,
+  type FormsReader,
+  type Provenance,
+} from './forms';
 export * from './pilot';
 export type * from './requirements';
 export * from './result';

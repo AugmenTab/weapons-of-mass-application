@@ -61,14 +61,16 @@ Each names its rule in the list of recorded checks. Only the discovery command c
 | Rule | Records | From |
 |---|---|---|
 | `configured-employer/1` | The organization | Your settings, when the posting names the same employer |
-| `posting-number/1` | The opening and the link to it | The board and the posting's number, never its title |
-| `board-link/1` | That the employer uses the board | A link to exactly that board on the employer's own site |
-| `reference-page/1` | Identity, or that nothing was found under a principle | Your exact sentence, standing by itself on a page you named |
+| `posting-number/2` | The opening and the link to it | Provider, region, board and number together, never the title. Two boards with one number are two openings |
+| `board-link/2` | That the employer uses the board | A careers link to exactly that board on the employer's own site, such as *Open jobs*. Words on the page are never taken for a link. On a page that warns or disowns anything of the kind, none counts |
+| `reference-page/2` | Identity, or that nothing was found under a principle | Your exact sentence, complete or as a whole line, on a page you named |
 | `listed-today/1` | Vacancy and where to apply | The board's own interface, in the same run |
 | `employer-board-says/1` | Remote work | The posting on that board |
-| `form-fields/1` | What applying takes | The fields of the public form. A required question with free text or a file stays unclear |
+| `form-fields/2` | What applying takes | The fields of the one application form of that posting. A required question with free text, a file or a kind of field nobody described stays unclear. A form that cannot be told for certain is not read |
 
-A link you made or took back is never replaced. A rule records what a page shows on that day; choosing which pages deserve that trust is your decision, made once in the settings.
+What an earlier version of a rule recorded stays on record and no longer counts. A rule records nothing once you saved another text of the posting: then the text is for you to compare.
+
+A link you made or took back is never replaced. If you linked the listing to an opening that is not clearly this posting, it waits for you. A rule records what a page shows on that day; choosing which pages deserve that trust is your decision, made once in the settings.
 
 ## What is kept
 

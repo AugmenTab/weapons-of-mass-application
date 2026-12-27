@@ -9,6 +9,8 @@ import type { SectionItems } from '@wma/shared/owner-profile';
 import {
   AnswerInput,
   Check,
+  ruleCounts,
+  type CheckRule,
   DECISION_RULESET,
   OpeningInput,
   OrganizationInput,
@@ -42,6 +44,8 @@ import {
   verificationChecks,
   verificationDecisions,
 } from '../schema';
+
+import { mustBeNewest, type Basis } from './by-rule';
 
 export * from './acquire';
 export * from './by-rule';
@@ -278,18 +282,21 @@ export async function recordCheck(h: TenantHandle, userId: string, input: unknow
 export async function recordByRule(
   h: TenantHandle,
   userId: string,
-  rule: string,
+  rule: CheckRule,
   input: Record<string, unknown>,
+  /** The text that made the rule look. Nothing is recorded once another one is the newest. */
+  basis?: Basis,
 ) {
-  return insertCheck(h, userId, Check.parse({ ...input, rule }));
+  return insertCheck(h, userId, Check.parse({ ...input, rule }), basis);
 }
 
-async function insertCheck(h: TenantHandle, userId: string, given: Check) {
+async function insertCheck(h: TenantHandle, userId: string, given: Check, basis?: Basis) {
   let check = given;
   if (check.topic === 'route') check = { ...check, url: cleanAddress(check.url) };
   if (check.note) check = { ...check, note: redact(check.note).text };
   return withUserLock(h, userId, (lh) =>
     lh.run(async (tx) => {
+      if (basis) await mustBeNewest(tx, h, userId, basis);
       const scope = {
         organizationId: 'organization_id' in check ? check.organization_id : null,
         openingId: 'opening_id' in check ? check.opening_id : null,
@@ -458,12 +465,14 @@ async function gather(
       .from(verificationChecks)
       .where(and(mine(verificationChecks, h, userId), or(...about)))
       .orderBy(...inOrder(verificationChecks))
-  ).map(({ c, order }): RecordedCheck => ({
-    id: c.id,
-    recorded_at: c.createdAt.toISOString(),
-    order,
-    check: c.body as Check,
-  }));
+  )
+    .map(({ c, order }): RecordedCheck => ({
+      id: c.id,
+      recorded_at: c.createdAt.toISOString(),
+      order,
+      check: c.body as Check,
+    }))
+    .filter((c) => ruleCounts(c.check.rule));
   const quoted = [...new Set(checks.flatMap((c) => c.check.evidence.map((q) => q.observation_id)))];
   const docs = quoted.length
     ? await tx
@@ -713,6 +722,21 @@ export async function currentDecision(
     if (!(e instanceof Undo) && !(e instanceof LedgerValidationError)) throw e;
   }
   return decisionView(last, today, now !== last.inputSha256);
+}
+
+/** What the newest decision about each of these leads is worth now. Without one, a lead is left out. */
+export async function standings(
+  h: TenantHandle,
+  userId: string,
+  leadIds: readonly string[],
+  deps: LeadDeps,
+): Promise<Map<string, DecisionView['standing']>> {
+  const out = new Map<string, DecisionView['standing']>();
+  for (const id of leadIds) {
+    const d = await currentDecision(h, userId, id, deps);
+    if (d) out.set(id, d.standing);
+  }
+  return out;
 }
 
 /**

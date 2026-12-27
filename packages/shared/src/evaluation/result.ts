@@ -12,10 +12,16 @@ export const EVALUATION_SCHEMA = 'woma.evaluation/1';
  * 4: only listing text rejects or replaces, and a text that looks cut off is never a complete one.
  * 5: readings by fixed rules count while the rules still give them. They never lift what the owner
  *    checked, and hold no longer than their text. Nothing of something is within every limit.
+ * 6: conditions in a title are read like any others, and a title that is not understood is unread.
  */
 export type EvaluationRuleset =
-  'evaluation/1' | 'evaluation/2' | 'evaluation/3' | 'evaluation/4' | 'evaluation/5';
-export const EVALUATION_RULESET = 'evaluation/5' satisfies EvaluationRuleset;
+  | 'evaluation/1'
+  | 'evaluation/2'
+  | 'evaluation/3'
+  | 'evaluation/4'
+  | 'evaluation/5'
+  | 'evaluation/6';
+export const EVALUATION_RULESET = 'evaluation/6' satisfies EvaluationRuleset;
 /** Whether a ruleset has what the numbered one introduced. */
 export const since = (ruleset: EvaluationRuleset, n: 2 | 3 | 4 | 5): boolean =>
   Number(ruleset.split('/')[1]) >= n;

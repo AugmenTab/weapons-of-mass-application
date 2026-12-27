@@ -807,7 +807,13 @@ function Records({ lead, v }: { lead: Lead; v: Verification }) {
               <td>{TOPICS[c.topic].label}</td>
               <td>
                 {words(
-                  'says' in c ? c.says : 'relation' in c ? c.relation : `${c.items.length} items`,
+                  'says' in c
+                    ? c.says
+                    : 'relation' in c
+                      ? c.relation
+                      : c.items.length === 1
+                        ? '1 item'
+                        : `${c.items.length} items`,
                 )}
               </td>
               <td>

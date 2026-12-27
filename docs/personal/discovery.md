@@ -75,7 +75,7 @@ These are optional. Without them postings are still judged, but none is verified
 ```
 
 - `boards` are watched like the ones above. `pages` have to be on the employer's own domain and are searched for a link to exactly that board.
-- A `sentence` counts only where it stands by itself, once, on a page that somebody other than the employer runs. Read the page before you add it: this is your judgement, and it is applied to every employer in the list.
+- A `sentence` counts only as a whole line, or with its full stop between other sentences, once, on a page that somebody other than the employer runs. Read the page before you add it: this is your judgement, and it is applied to every employer in the list.
 - Every principle you approved needs a page of its own. Without one, the opening stays in review.
 - These pages are read about once a week, when a posting that suits you needs them. Pages that need a script to show their text cannot be read.
 
@@ -104,7 +104,8 @@ The source says **Nothing arrives** when no message came for `alerts_expected_da
 |---|---|
 | new | Saved as a lead |
 | changed | Its text is different. Earlier decisions on it have to be made again |
-| verified, waiting for you | What judging came to. *What the rules could not settle* counts the reasons |
+| verified, waiting for you | What judging came to in that run. *What the rules could not settle* counts the reasons. *now:* says where a lead stands today, if that changed |
+| the text you saved is not what the board says now | Your text stays, and the posting is not judged by it. Compare the two on the posting's page |
 | no longer listed | The whole board was read and it was not there. Not proof that it is closed, but decisions have to be made again |
 | without their text | Only an address is known, or the posting could not be read. Open it and paste the text, or leave it |
 | not compared, read only in part | The board answered with listings that could not be read or have no title, came without their description (a footer or a list of terms is none) or gave the address of another posting. Your text and your decisions stay as they are until the whole board can be read, and the posting is not judged by its old text |
@@ -124,7 +125,7 @@ Requests go to four public interfaces: Greenhouse, Lever, Ashby and Hacker News,
 - `touch ~/.local/share/woma/STOP` (or `WMA_STOP=1`, or a file at `WMA_STOP_FILE`) stops a run before its next request and before anything more is saved. Remove it, and the day's run is made up for.
 - A backup pauses discovery the same way.
 - `pnpm personal:discover timer --remove` ends the schedule.
-- To go back to the code before postings were judged, restore a backup made before that. The earlier code does not know `evaluation/5`, and going back to it over newer data was not tried.
+- To go back to the code before postings were judged, restore a backup made before that. The earlier code does not know `evaluation/6`, and going back to it over newer data was not tried.
 - To go back to the code before discovery, remove the timer first. The four `discovery_*` tables can stay; the earlier code does not use them, and the leads that were found remain ordinary leads.
 
 | Message | What to do |

@@ -9,6 +9,7 @@ import type {
   PilotOutcome,
 } from '@wma/shared/evaluation';
 import { request } from '../../api';
+import type { DecisionView } from './verification';
 
 const L = '/api/leads';
 
@@ -60,6 +61,8 @@ export interface LeadSummary {
     duplicate: EvaluationResult['duplicate'];
     priority: EvaluationResult['priority'];
   } | null;
+  /** What its newest decision is worth now. Null without one, or where the lead does not suit. */
+  verification: DecisionView['standing'] | null;
 }
 
 /** One discovery run and what each source answered. */

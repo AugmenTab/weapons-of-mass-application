@@ -10,6 +10,8 @@ import type {
 } from '@wma/shared/verification';
 import { request } from '../../api';
 import type { Field } from '../profile/fields';
+import type { LeadSummary } from './api';
+import { OUTCOME } from './explain';
 
 const V = '/api/verification';
 export interface DecisionView {
@@ -292,3 +294,11 @@ export function found(f: { topic: string; code: string; subject: string | null }
     FOUND[f.code] ?? (generic && label ? `${label}: ${STATE[generic]!.toLowerCase()}` : f.code);
   return f.subject ? `${text} (${f.subject.replaceAll('_', ' ')})` : text;
 }
+
+/** Where a lead stands now, in one line: how far it was verified, or else how it was judged. */
+export const whereItStands = (l: LeadSummary): string =>
+  !l.latest
+    ? 'Not evaluated'
+    : l.latest.effective.action === 'continue' && l.verification
+      ? STANDING[l.verification]
+      : OUTCOME(l.latest.effective);

@@ -2,11 +2,51 @@
  * Records that fixed rules make for the owner. Each names its rule, none replaces anything the owner
  * recorded, and a link the owner took back is never made again.
  */
-import { and, asc, desc, eq, or, sql } from 'drizzle-orm';
-import { OrganizationInput, type Check } from '@wma/shared/verification';
-import type { TenantHandle } from '../client';
+import { and, asc, desc, eq, ne, or, sql } from 'drizzle-orm';
+import { OrganizationInput, ruleCounts, type Check } from '@wma/shared/verification';
+import type { TenantHandle, Tx } from '../client';
 import { withUserLock } from '../repos/locks';
-import { leadSources, openingLinks, openings, organizations, verificationChecks } from '../schema';
+import {
+  leadObservations,
+  leadSources,
+  openingLinks,
+  openings,
+  organizations,
+  verificationChecks,
+} from '../schema';
+
+/** The saved text of a listing that its source gave again in this run. */
+export interface Basis {
+  source_id: string;
+  observation_id: string;
+  sha256: string;
+}
+/** Another text was saved since. What was found for the earlier one is not recorded. */
+export class SupersededError extends Error {
+  override name = 'SupersededError';
+}
+export async function newestText(tx: Tx, h: TenantHandle, userId: string, sourceId: string) {
+  const [o] = await tx
+    .select({ id: leadObservations.id, sha256: leadObservations.sha256 })
+    .from(leadObservations)
+    .where(
+      and(
+        eq(leadObservations.tenantId, h.tenantId),
+        eq(leadObservations.userId, userId),
+        eq(leadObservations.sourceId, sourceId),
+        eq(leadObservations.kind, 'capture'),
+      ),
+    )
+    .orderBy(desc(leadObservations.sequence))
+    .limit(1);
+  return o ?? null;
+}
+export async function mustBeNewest(tx: Tx, h: TenantHandle, userId: string, b: Basis) {
+  const o = await newestText(tx, h, userId, b.source_id);
+  if (o?.id !== b.observation_id || o.sha256 !== b.sha256) throw new SupersededError();
+}
+export const stillNewest = (h: TenantHandle, userId: string, b: Basis) =>
+  h.run((tx) => mustBeNewest(tx, h, userId, b));
 
 /** The organization with this domain: the one on record, or a new one. */
 export async function organizationByRule(
@@ -36,41 +76,44 @@ export async function organizationByRule(
 }
 
 /**
- * Links a listing to the opening with its number, making that opening if there is none. Null when
- * the owner linked it to another one, or took its link back.
+ * Links a listing to the opening of its posting, making that opening if there is none. `key` names
+ * the posting with its provider, region and board, because two boards can use one number. Null when
+ * the owner took the link back, or linked it to an opening that is not clearly this posting's.
  */
 export async function linkByRule(
   h: TenantHandle,
   userId: string,
   rule: string,
   input: {
-    source_id: string;
+    basis: Basis;
     organization_id: string;
     title: string;
-    requisition: string;
+    key: string;
     reason: string;
   },
 ): Promise<string | null> {
   return withUserLock(h, userId, (lh) =>
     lh.run(async (tx) => {
+      await mustBeNewest(tx, h, userId, input.basis);
+      const { source_id } = input.basis;
       const scope = { tenantId: h.tenantId, userId };
       const own = (t: typeof openings | typeof openingLinks | typeof leadSources) =>
         and(eq(t.tenantId, h.tenantId), eq(t.userId, userId));
       const [source] = await tx
         .select()
         .from(leadSources)
-        .where(and(own(leadSources), eq(leadSources.id, input.source_id)));
+        .where(and(own(leadSources), eq(leadSources.id, source_id)));
       if (source?.purpose !== 'listing') return null;
       const [last] = await tx
         .select()
         .from(openingLinks)
-        .where(and(own(openingLinks), eq(openingLinks.sourceId, input.source_id)))
+        .where(and(own(openingLinks), eq(openingLinks.sourceId, source_id)))
         .orderBy(desc(openingLinks.sequence))
         .limit(1);
       const about = and(
         own(openings),
         eq(openings.organizationId, input.organization_id),
-        eq(openings.requisition, input.requisition),
+        eq(openings.requisition, input.key),
       );
       if (last) {
         if (!last.openingId) return null;
@@ -78,8 +121,19 @@ export async function linkByRule(
           .select()
           .from(openings)
           .where(and(own(openings), eq(openings.id, last.openingId)));
-        // The owner's own opening for this listing is as good, if it is the same organization's.
-        return linked?.organizationId === input.organization_id ? linked.id : null;
+        if (linked?.organizationId !== input.organization_id) return null;
+        if (linked.requisition === input.key) return linked.id;
+        // The owner's own opening is as good if it has this number and no other listing shares it.
+        // A bare number says nothing about the board, so a shared one is left to the owner.
+        const number = input.key.slice(input.key.indexOf('/') + 1);
+        if (linked.requisition?.toLowerCase() !== number) return null;
+        const newest = await tx
+          .selectDistinctOn([openingLinks.sourceId])
+          .from(openingLinks)
+          .where(and(own(openingLinks), ne(openingLinks.sourceId, source_id)))
+          .orderBy(openingLinks.sourceId, desc(openingLinks.sequence));
+        const live = newest.filter((l) => l.openingId === linked.id);
+        return live.length ? null : linked.id;
       }
       await tx
         .insert(openings)
@@ -87,14 +141,14 @@ export async function linkByRule(
           ...scope,
           organizationId: input.organization_id,
           title: input.title.slice(0, 200),
-          requisition: input.requisition,
+          requisition: input.key,
           rule,
         })
         .onConflictDoNothing();
       const [opening] = await tx.select().from(openings).where(about);
       await tx.insert(openingLinks).values({
         ...scope,
-        sourceId: input.source_id,
+        sourceId: source_id,
         sequence: 1,
         openingId: opening!.id,
         reason: input.reason,
@@ -105,7 +159,7 @@ export async function linkByRule(
   );
 }
 
-/** What rules recorded about one organization or opening. */
+/** What rules recorded about one organization or opening, by the versions that count. */
 export async function checksByRule(h: TenantHandle, userId: string, about: string) {
   const rows = await h.run((tx) =>
     tx
@@ -125,5 +179,5 @@ export async function checksByRule(h: TenantHandle, userId: string, about: strin
         ),
       ),
   );
-  return rows.map((r) => r.body as Check);
+  return rows.map((r) => r.body as Check).filter((c) => ruleCounts(c.rule));
 }

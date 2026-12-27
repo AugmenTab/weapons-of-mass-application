@@ -11,7 +11,7 @@ import {
   effective,
   EMPTY_READING,
   Extraction,
-  FORMS_READER,
+  readByForms,
   readForms,
   LeadContext,
   canWaive,
@@ -475,7 +475,7 @@ export async function readByRules(
       const o = await own(tx, h, userId, leadObservations, observationId);
       if (o.body === null || o.method !== 'api' || sha256Hex(o.body) !== o.sha256) return null;
       const last = await newestReading(tx, h, userId, observationId);
-      if (last && (last.body as Extraction).producer !== FORMS_READER) return null;
+      if (last && !readByForms((last.body as Extraction).producer)) return null;
       if (last && (last.body as Extraction).reviewed) return null;
       const x = readForms(o.body);
       const sha256 = sha256Hex(canonicalJson(x));
@@ -761,7 +761,7 @@ export async function evaluate(
                 id: leadExtractions.id,
                 observationId: leadExtractions.observationId,
                 reviewed: sql<boolean>`(${leadExtractions.body}->>'reviewed')::boolean`,
-                byRules: sql<boolean>`coalesce(${leadExtractions.body}->>'producer' = ${FORMS_READER}, false)`,
+                byRules: sql<boolean>`coalesce(${leadExtractions.body}->>'producer' like 'posting-forms/%', false)`,
               })
               .from(leadExtractions)
               .where(

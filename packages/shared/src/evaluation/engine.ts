@@ -24,7 +24,7 @@ import {
   type TermName,
 } from './extraction';
 import { blocksRole } from './decide';
-import { provenanceOf } from './forms';
+import { FORMS_READER, provenanceOf } from './forms';
 import { missingApprovals, type SkippedCheck } from './input';
 import { readingGaps, toCapture } from './capture';
 import { legacyPayArea, type PayArea } from './legacy-places';
@@ -921,12 +921,15 @@ function checkedOnly(input: EvaluateInput, ruleset: EvaluationRuleset): Evaluate
       s.observations.flatMap((o) => (o.kind === 'capture' ? [[o.snapshot_id, o] as const] : [])),
     ),
   );
+  const reader = ruleset === 'evaluation/5' ? 'posting-forms/1' : FORMS_READER;
   const counts = (id: string, x: Extraction) => {
     const o = texts.get(id);
     // Only what an interface returned starts with its title, as the rules expect.
     return (
       x.reviewed ||
-      (since(ruleset, 5) && o?.method === 'api' && provenanceOf(o.text, x) === 'machine_validated')
+      (since(ruleset, 5) &&
+        o?.method === 'api' &&
+        provenanceOf(o.text, x, reader) === 'machine_validated')
     );
   };
   const drafts = Object.entries(input.extractions).flatMap(([id, x]) =>

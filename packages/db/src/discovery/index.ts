@@ -12,6 +12,7 @@ import { redact } from '@wma/shared/verification';
 import type { TenantHandle, Tx } from '../client';
 import { createLead, insertObservation, type LeadDeps } from '../leads';
 import { sha256Hex } from '../ledger/util';
+import { newestText, type Basis } from '../verification/by-rule';
 import { withUserLock } from '../repos/locks';
 import {
   discoveryAliases,
@@ -200,7 +201,8 @@ const MISSING_IS_NO_PROOF = 'not_found' as const;
  * same text again adds nothing. A changed or missing one is a new look at its source, so every
  * decision that rested on the old text has to be made again. What was read only in part replaces no
  * text that is already here: it is counted as `held` until the source can be read in full. `current`
- * names the postings whose saved text is not known to differ from what the source says now.
+ * names the postings whose text the source gave just now, each with the saved text that is the same.
+ * Null where another one is the newest: the owner's, which stays, and is not what the source says.
  */
 export async function saveReport(
   h: TenantHandle,
@@ -208,7 +210,7 @@ export async function saveReport(
   run: Run,
   report: SourceReport,
   deps: LeadDeps,
-): Promise<{ counts: Counts; items: Item[]; current: string[] }> {
+): Promise<{ counts: Counts; items: Item[]; current: Map<string, Basis | null> }> {
   return withUserLock(h, userId, (lh) =>
     lh.run(async (tx) => {
       const now = deps.now();
@@ -224,7 +226,12 @@ export async function saveReport(
         ...report.extra,
       };
       const items: Item[] = [...(report.items ?? [])];
-      const current: string[] = [];
+      const current = new Map<string, Basis | null>();
+      const compare = async (key: string, sourceId: string, sha: string) => {
+        const o = await newestText(tx, h, userId, sourceId);
+        const same = o?.sha256 === sha;
+        current.set(key, same ? { source_id: sourceId, observation_id: o.id, sha256: sha } : null);
+      };
       const aliases = new Map(
         (
           await tx
@@ -292,7 +299,6 @@ export async function saveReport(
           }
           const fresh = s.text !== null && (a.state !== 'listed' || a.contentSha256 !== sha);
           const behind = text && (s.incomplete || (fresh && !whole));
-          if (s.text !== null && !behind) current.push(s.key);
           if (behind) counts.held! += 1;
           else if (fresh) {
             // The owner's text stays until the board says something else than it does now.
@@ -308,6 +314,7 @@ export async function saveReport(
             .update(discoveryAliases)
             .set(update)
             .where(and(mine(discoveryAliases, h, userId), eq(discoveryAliases.id, a.id)));
+          if (sha !== null && !behind) await compare(s.key, a.sourceId, sha);
           continue;
         }
         const own = known.get(s.key);
@@ -322,7 +329,7 @@ export async function saveReport(
         }
         // What the owner's text is compared with later has to come from a full read.
         const base = s.text !== null && (!text || whole);
-        if (base) current.push(s.key);
+        if (base) await compare(s.key, at.sourceId, sha!);
         await tx.insert(discoveryAliases).values({
           tenantId: h.tenantId,
           userId,

@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { errorMessage } from '../../api';
-import { leadsApi, type FoundRun } from './api';
+import { leadsApi, type FoundRun, type LeadSummary } from './api';
 import { REASON } from './explain';
 import { Problem } from './shared';
-import { found } from './verification';
+import { found, STANDING, whereItStands } from './verification';
 
 const RUN: Record<string, string> = {
   running: 'Still going',
@@ -62,7 +62,9 @@ const JUDGED: [string, string, string?][] = [
 const NEEDS: Record<string, string> = {
   employer_not_set_up: 'The employer is not in your settings',
   employer_differs: 'The posting does not name the employer in your settings',
-  link_is_yours: 'You decided yourself what this listing is about',
+  link_is_yours:
+    'What this listing is about is for you to say: you linked it yourself, or took the link back',
+  your_text_differs: 'The text you saved is not what the board says now',
 };
 const need = (code: string) =>
   NEEDS[code] ?? REASON[code] ?? found({ topic: '', code, subject: null });
@@ -94,6 +96,11 @@ function Judged({ s }: { s: FoundRun['sources'][number] }) {
     </div>
   );
 }
+/** The run verified it. Says so where that is no longer so. */
+function Since({ lead }: { lead: LeadSummary | undefined }) {
+  const now = lead && whereItStands(lead);
+  return now && now !== STANDING.verified ? <span className="muted"> (now: {now})</span> : null;
+}
 const nameOf = (s: string) => {
   const m = /^(ashby|greenhouse|lever)(-eu)?:(.+)$/.exec(s);
   return m
@@ -103,7 +110,7 @@ const nameOf = (s: string) => {
 const when = (iso: string) => new Date(iso).toLocaleString();
 
 /** What the last discovery run brought. Reads only: a run is started from the command line. */
-export function FoundPanel() {
+export function FoundPanel({ leads }: { leads: LeadSummary[] | null }) {
   const [runs, setRuns] = useState<FoundRun[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -139,6 +146,9 @@ export function FoundPanel() {
                   {one.map((i) => (
                     <li key={i.lead_id}>
                       <Link to={`/leads/${i.lead_id}`}>{i.label}</Link>
+                      {what === 'verified' && (
+                        <Since lead={leads?.find((l) => l.id === i.lead_id)} />
+                      )}
                     </li>
                   ))}
                 </ul>

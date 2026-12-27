@@ -85,6 +85,11 @@ test('06-B: an opening is read, linked, checked and verified by fixed rules alon
     expect(r.ok(), `${method} ${path}: ${r.status()} ${await r.text()}`).toBe(true);
     return (await r.json()) as T;
   };
+  const listingOf = async (url: string) => {
+    type Lead = { sources: { id: string; purpose: string }[] };
+    const lead = await call<Lead>('GET', `/leads/${url.split('/').at(-1)!}`);
+    return lead.sources.find((s) => s.purpose === 'listing')!.id;
+  };
   // Only the owner’s profile is prepared. Nothing about the opening is.
   type Section = {
     draft: { version: number; items: { id: string }[] };
@@ -134,6 +139,10 @@ test('06-B: an opening is read, linked, checked and verified by fixed rules alon
   await expect(found.getByRole('group', { name: 'Judged by fixed rules' }), r.stdout).toContainText(
     '1 verified',
   );
+  // The list says the same as the panel above it and as the lead itself.
+  const row = page.getByRole('row', { name: /^Tools Engineer \(hazel\)/ });
+  await expect(row).toContainText('Verified for now');
+  await expect(row).not.toContainText('Eligible, pending');
   await found.getByText('What the rules could not settle').click();
   await page.screenshot({ path: evidence('06b-1-judged.png'), fullPage: true });
 
@@ -141,8 +150,22 @@ test('06-B: an opening is read, linked, checked and verified by fixed rules alon
   const panel = page.getByRole('region', { name: 'Verification' });
   await expect(panel.getByRole('heading', { level: 3 }).first()).toHaveText('Verified for now');
   await panel.getByText(/recorded checks$/).click();
-  await expect(panel.getByRole('row', { name: /Rule board-link\/1/ }).first()).toBeVisible();
+  await expect(panel.getByRole('row', { name: /Rule board-link\/2/ }).first()).toBeVisible();
+  await expect(panel.getByRole('cell', { name: '1 item', exact: true })).toBeVisible();
   await expect(page.getByText(/Read by fixed rules, not checked by you/)).toBeVisible();
   await page.screenshot({ path: evidence('06b-2-verified.png'), fullPage: true });
+
+  // The owner saves another text. What the run verified is out of date, and both places say so.
+  await call('POST', `/leads/sources/${await listingOf(page.url())}/observations`, {
+    request_key: 'e2e-06b-other-text',
+    method: 'manual',
+    text: 'Tools Engineer\nCompany: Hazel Example\nSome travel is expected.',
+  });
+  await page.goto('/leads');
+  await expect(row).not.toContainText('Verified for now');
+  await expect(found.getByRole('listitem').filter({ hasText: 'now: ' })).toContainText(
+    'Tools Engineer (hazel)',
+  );
+  await page.screenshot({ path: evidence('06b-3-recheck.png'), fullPage: true });
   done();
 });

@@ -28,6 +28,11 @@ it('decides from recorded evidence without using the network, and permits no con
     matches: true,
   });
 
+  const listed = async () =>
+    (await me.call('GET', '/api/leads')).body.leads.find((l: { id: string }) => l.id === lead.id)
+      .verification;
+  expect(await listed()).toBe('verified');
+
   const closed = {
     ...base(lead.obs, 'We make paper.'),
     topic: 'vacancy',
@@ -36,10 +41,21 @@ it('decides from recorded evidence without using the network, and permits no con
   };
   expect((await me.call('POST', `${V}/checks`, closed)).status).toBe(201);
   expect((await me.call('POST', `${V}/leads/${lead.id}/decide`, {})).body.standing).toBe('closed');
+  expect(await listed()).toBe('closed');
+  // Another record, and no decision since: the list says that it is out of date.
+  expect((await me.call('POST', `${V}/checks`, { ...closed, says: 'open' })).status).toBe(201);
+  expect(await listed()).toBe('recheck');
+  expect((await me.call('POST', `${V}/leads/${lead.id}/decide`, {})).body.standing).toBe(
+    'verified',
+  );
+  expect((await me.call('POST', `${V}/checks`, closed)).status).toBe(201);
+  expect((await me.call('POST', `${V}/leads/${lead.id}/decide`, {})).body.standing).toBe('closed');
   const v = await me.call('GET', `${V}/leads/${lead.id}`);
   expect(v.body.decisions.map((x: { standing: string }) => x.standing)).toEqual([
     'closed',
-    // Replaced, so it stands for nothing now.
+    // Replaced, so they stand for nothing now.
+    'recheck',
+    'recheck',
     'recheck',
   ]);
   expect(net).not.toHaveBeenCalled();

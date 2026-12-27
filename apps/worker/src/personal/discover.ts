@@ -15,7 +15,7 @@ import { leverAdapter } from '../discovery/adapters/lever';
 import { postingUrl, readAlertFolder } from '../discovery/alerts';
 import { counted, hasWords } from '../discovery/text';
 import type { SourceContext } from '../discovery/types';
-import { judgeFound } from './judge';
+import { judgeFound, type Seen } from './judge';
 import { boardKeys, type Settings } from './settings';
 
 /** The only hosts a run talks to. An address found in a feed or a message is never opened. */
@@ -103,8 +103,8 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
   if (!claim.run) return { run: null, status: claim.because, sources: [] };
   const run = claim.run;
   const sources: DiscoverResult['sources'] = [];
-  /** Postings whose own source returned the text that is saved, in this run. Only these are judged. */
-  const seen = new Set<string>();
+  /** Postings whose own source gave their text in this run, with the saved text that is the same. */
+  const seen: Seen = new Map();
   const go = () => {
     if (d.stopped()) throw new Stopped();
   };
@@ -120,7 +120,7 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
       done = { source: r.source, status: 'failed', detail: 'could not be saved', sightings: [] };
       saved = await discovery.saveReport(h, userId, run, done, deps);
     }
-    for (const key of saved.current) seen.add(key);
+    for (const [key, basis] of saved.current) seen.set(key, basis);
     sources.push({ source: done.source, status: done.status, counts: saved.counts });
   };
   const wanted = (title: string) =>
