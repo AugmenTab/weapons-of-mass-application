@@ -676,6 +676,60 @@ describe('native selects (rule 20, review)', () => {
     });
   }, 60_000);
 
+  it('reads for each option what the browser draws', async () => {
+    await withPage(async (page) => {
+      // The one option, drawn in a closed list and in an open one, and what the scan makes of it.
+      const seen = async (option: string) => {
+        const drawn: string[] = [];
+        let read: unknown;
+        for (const size of [1, 3]) {
+          await page.setContent(
+            `<form><label for="r">Region</label><select id="r" name="r" size="${size}" style="width:200px">${option}</select><button>Submit</button></form>`,
+          );
+          read = byLabel(await bare.fields(page), 'Region').options;
+          await page.evaluate(
+            `document.querySelector('#r').selectedIndex = ${size === 1 ? 0 : -1}`,
+          );
+          drawn.push((await page.locator('#r').screenshot()).toString('base64'));
+        }
+        return { drawn, read };
+      };
+      const words = await seen('<option value="2">Monthly</option>');
+      const nothing = await seen('<option value="2"></option>');
+      expect(words.drawn).not.toEqual(nothing.drawn);
+      expect([words.read, nothing.read]).toEqual([['Monthly'], undefined]);
+      for (const same of [
+        '<option value="2" label="">Monthly</option>',
+        '<option value="2" label="Monthly">Never</option>',
+        '<option value="2" label="  Monthly ">Never</option>',
+      ])
+        expect(await seen(same)).toEqual(words);
+      for (const label of [' ', '&nbsp;', '&#9;&#10;'])
+        expect(await seen(`<option value="2" label="${label}">Monthly</option>`)).toEqual(nothing);
+    });
+  }, 60_000);
+
+  it.each(['Canada', 'ca'])(
+    'does not choose an option that shows nothing, asked for as %s',
+    async (asked) => {
+      await withPage(async (page) => {
+        await open(page, 'large-select.html');
+        await page.evaluate(
+          `document.querySelector('#region option[value=ca]').setAttribute('label', ' ')`,
+        );
+        const fields = await bare.fields(page);
+        expect(byLabel(fields, 'Region').options).toEqual(['United States']);
+        const err = await fillError(page, {
+          [byLabel(fields, 'Country of residence').id]: 'Portugal',
+          [byLabel(fields, 'Region').id]: asked,
+        });
+        expect(err.reason).toBe('unmapped-field');
+        expect(await page.locator('#region').inputValue()).toBe('');
+      });
+    },
+    60_000,
+  );
+
   it('a select chosen by value verifies by value (value us, label United States)', async () => {
     await withPage(async (page) => {
       await open(page, 'large-select.html');

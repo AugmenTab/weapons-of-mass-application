@@ -285,7 +285,7 @@ const AROUND = `((ticks) => {
       // In the words of the page. A ticked box is set whatever it sends, and two options may send
       // the same, so neither can be told from the value.
       set: e.type === 'checkbox' || e.type === 'radio' ? (e.checked ? [''] : [])
-        : e.selectedOptions ? [...e.selectedOptions].filter((o) => !o.matches(':disabled') && o.value).map((o) => ${SHOWN_OPTION}(o) || o.value)
+        : e.selectedOptions ? [...e.selectedOptions].filter((o) => !o.matches(':disabled') && o.value).map((o) => ${SHOWN_OPTION}(o) || 'an option without words')
         : sends(e).filter(Boolean),
       name: e.name || '', type: e.type || '', on: !e.matches(':disabled'),
       value: e.type === 'checkbox' || e.type === 'radio' ? e.value : null,
@@ -528,7 +528,7 @@ export function approvedPairs(
       add(w.value);
       place();
     } else if (w.options) {
-      const picked = w.options.filter((o) => o.on && values.includes(flat(o.label)));
+      const picked = w.options.filter((o) => o.on && o.label && values.includes(flat(o.label)));
       picked.forEach((o) => add(o.value));
       place(picked.length);
     } else {

@@ -639,7 +639,7 @@ async function fillListbox(page: Page, q: Question, text: string): Promise<void>
 /**
  * Rule 7 and 20: the option whose label equals the text, else whose value does, else whose label
  * equals it ignoring case, else (a large list) whose label contains it. Options are read from the
- * page once, so a miss costs no timeout.
+ * page once, so a miss costs no timeout. One that shows no words is not chosen by its value either.
  */
 async function nativeSelect(page: Page, q: Question, intent: Intent): Promise<void> {
   const text = intent.text;
@@ -647,7 +647,7 @@ async function nativeSelect(page: Page, q: Question, intent: Intent): Promise<vo
   const options = await onControl<Array<{ i: number; t: string; v: string }>>(
     page,
     q.members[0]!.ref,
-    `(e) => Array.prototype.map.call(e.options, (o, i) => ({ i, t: ${SHOWN_OPTION}(o), v: o.value })).filter((o) => o.v !== '')`,
+    `(e) => Array.prototype.map.call(e.options, (o, i) => ({ i, t: ${SHOWN_OPTION}(o), v: o.value })).filter((o) => o.v !== '' && o.t !== '')`,
     [],
   );
   const w = low(text);

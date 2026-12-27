@@ -1,9 +1,11 @@
 /**
- * The words a browser shows for an option of a native select: its label attribute when that says
- * anything, else its text. Reading, filling and comparing all have to go by these.
+ * The words a browser shows for an option of a native select: its label attribute, or its text when
+ * that is absent or has no characters at all. A label of only spaces is shown, as nothing: such an
+ * option has no words, whatever its text is, and cannot be the answer to anything. Reading, filling
+ * and comparing all have to go by these.
  */
 export const SHOWN_OPTION = String.raw`((o) =>
-  [o.getAttribute('label'), o.text].map((s) => (s || '').replace(/\s+/g, ' ').trim()).find(Boolean) || '')`;
+  (o.getAttribute('label') || o.text).replace(/\s+/g, ' ').trim())`;
 
 /**
  * Browser-side scripts of the generic form layer. They are strings, not functions, so the
@@ -689,7 +691,7 @@ export const SCAN_SCRIPT = String.raw`(opts) => {
 
     let largeList = false;
     if (kind === 'select') {
-      options = arr(first.options).filter((o) => o.value !== '').map(shownOption);
+      options = arr(first.options).filter((o) => o.value !== '').map(shownOption).filter(Boolean);
       // rule 20: a native select over the bound is described without its options, like a combobox
       if (options.length > (opts.largeList || 60)) {
         options = undefined;

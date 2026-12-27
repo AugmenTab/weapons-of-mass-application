@@ -51,9 +51,9 @@ beforeEach(() => {
 });
 
 const START = new Date('2026-12-21T18:00:00Z').getTime();
-/** The browser shows "Weekly", then "Monthly". */
+/** The browser shows "Weekly", then "Monthly", then nothing at all. */
 const LABELLED =
-  '<select name="interests"><option value="1" label="Weekly" selected>Never</option><option value="2" label=" ">Monthly</option></select>';
+  '<select name="interests"><option value="1" label="Weekly" selected>Never</option><option value="2" label="">Monthly</option><option value="3" label=" ">Yearly</option></select>';
 async function ready() {
   let ms = 0;
   let stop = false;
@@ -462,6 +462,11 @@ describe('stops with nothing sent', () => {
       `<label>Interests ${LABELLED}</label>`,
       'Interests: Weekly',
     ],
+    [
+      'an option that shows nothing',
+      '<label>Interests <select name="interests"><option value="2" label=" " selected>Monthly</option></select></label>',
+      'Interests: an option without words',
+    ],
     ['a text', '<label>Source <input name="source" value="Referral"></label>', 'Source: Referral'],
   ])('before approval: a page that has chosen already, %s', async (_n, fields, question) => {
     page.fields = fields;
@@ -481,14 +486,19 @@ describe('stops with nothing sent', () => {
     await r.answerToo('Interests', answer);
     return r;
   };
-  it('an answer in words the page holds but does not show', async () => {
-    const r = await interests('Never');
+  it.each([
+    ['in words the page holds but does not show', 'Never'],
+    ['for an option that shows nothing', 'Yearly'],
+    ['that is the value of an option that shows nothing', '3'],
+  ])('an answer %s', async (_n, answer) => {
+    const r = await interests(answer);
     const p = await r.prepare();
     expect(p.body.blocks).toMatchObject([{ code: 'answer_not_offered', question: 'Interests' }]);
     expect(p.body.entries.map((e) => e.question)).not.toContain('Interests');
     expect(p.body.form.wire.find((w) => w.name === 'interests')!.options).toEqual([
       { label: 'Weekly', value: '1', on: true },
       { label: 'Monthly', value: '2', on: true },
+      { label: '', value: '3', on: true },
     ]);
     const said = { sha256: p.sha256, expires_at: '2026-12-22T18:00:00Z' };
     await expect(apps.authorize(r.d.handle, r.d.userId, p.id, said, r.d)).rejects.toMatchObject({
@@ -504,17 +514,21 @@ describe('stops with nothing sent', () => {
     expect(await sendApplication(r.d, await r.approve())).toMatchObject({ state: 'acknowledged' });
     expect((await parts(posts()[0]!)).get('interests')).toBe(value);
   });
+  const EARLY = ['', 'the form is not the one that was approved'];
+  const LATE = [
+    "document.querySelector('[name=name]').addEventListener('input', () => ",
+    'the form changed while it was filled in',
+  ];
   it.each([
-    ['before it is opened again', '', 'the form is not the one that was approved'],
-    [
-      'while it is filled in',
-      "document.querySelector('[name=name]').addEventListener('input', () => ",
-      'the form changed while it was filled in',
-    ],
-  ])('after approval: only the shown words of an option change, %s', async (_n, when, detail) => {
-    const r = await interests('Weekly');
+    ['to others, before it is opened again', 'Daily', EARLY],
+    ['to others, while it is filled in', 'Daily', LATE],
+    ['to nothing, before it is opened again', ' ', EARLY],
+    ['to nothing, while it is filled in', ' ', LATE],
+  ])('after approval: only the shown words of an option change %s', async (_n, to, how) => {
+    const [when, detail] = how;
+    const r = await interests('Monthly');
     const auth = await r.approve();
-    page.script = `${when}document.querySelector('[name=interests]').options[0].setAttribute('label', 'Daily')${when && ')'};`;
+    page.script = `${when}document.querySelector('[name=interests]').options[1].setAttribute('label', '${to}')${when && ')'};`;
     expect(await sendApplication(r.d, auth)).toMatchObject({ state: 'not_sent', detail });
     expect([posts(), carries(), await r.history()]).toEqual([[], [], []]);
   });
@@ -871,6 +885,12 @@ it('works out what is sent from the approved version alone', () => {
   expect(of(wire.slice(0, 5), entries)).toBeNull();
   expect(of([...wire.slice(0, 5), radio('No', 'n1', { on: false })], entries)).toBeNull();
   expect(of([...wire, radio('No', 'n2')], entries)).toBeNull();
+  // An option without words is no answer, not even to an empty one.
+  const mute = control('mute', {
+    type: 'select-one',
+    options: [{ label: '', value: '2', on: true }],
+  });
+  expect(of([...wire, mute], [...entries, entry('mute', '')])).toBeNull();
   // Something set that nobody approved, and a name that two parts share.
   expect(of([...wire, control('list', { blank: ['', 'news'] })], entries)).toBeNull();
   const box = (blank: string[]) =>
