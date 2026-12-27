@@ -19,6 +19,8 @@ export interface FormField {
   description?: string;
   /** The page could not read the control fully. */
   hint?: string;
+  /** Not a question: sending the form agrees to this. No answer to it is ever looked up. */
+  agrees?: true;
 }
 export type Authority =
   | { by: 'fact' | 'answer'; item_id: string }
@@ -75,6 +77,35 @@ const CONSENT =
 export const asksConsent = (f: Pick<FormField, 'label' | 'description' | 'options'>): boolean =>
   [f.label, f.description ?? '', ...(f.options ?? [])].some((s) => CONSENT.test(s));
 
+/** Words of an act that sends the form, and of agreeing. Near each other they are one agreement. */
+const ACT = String.raw`\b(?:submit(?:s|ted|ting)?|submission|send(?:s|ing)?|click(?:ing)?|press(?:ing)?|tap(?:ping)?|applying|continu(?:e|ing)|proceed(?:ing)?|complet(?:e|ing)|(?:this|your|the|an) (?:application|form|button))\b`;
+const AGREE = String.raw`\b(?:agree(?:s|d|ing|ment)?|consent(?:s|ed|ing)?|accept(?:s|ing|ance)|acknowledg\w*|certif(?:y|ies|ying)|attest\w*|authori[sz](?:e|es|ing)|waiv\w*|affirm(?:s|ing)?|declar(?:e|es|ing|ation)|warrant(?:s|y|ies)?|arbitrat\w*|signature|bound by|subject to (?:our|the|these)|(?:our|these) terms|(?<!\bin )terms (?:of|and|&))\b`;
+const TOGETHER = new RegExp(`${ACT}[^]{0,200}?${AGREE}|${AGREE}[^]{0,200}?${ACT}`, 'i');
+const BY_ACT =
+  /\bby (?:checking|clicking|submitting|ticking|signing|applying|sending|continuing|pressing|selecting|tapping|proceeding|completing)\b/i;
+/** Someone agrees or certifies in so many words, with no act named. */
+const PERSON = [
+  /\bi(?:['’]ve| have)?(?:[\s,]+\w+){0,4}?[\s,]+(?:agree|consent|accept|acknowledge|certify|attest|confirm|understand|authori[sz]e|declare|affirm|waive|warrant|represent)\b/i,
+  /\bwe (?:hereby )?(?:agree|consent|certify|attest|waive|authori[sz]e)\b/i,
+  /\b(?:you|applicants?|candidates?)(?:[\s,]+\w+){0,3}?[\s,]+(?:agree|consent|accept|acknowledge|certify|attest|authori[sz]e|declare|affirm|waive|warrant)\b/i,
+];
+/**
+ * Whether a passage beside the questions makes sending an agreement or a statement by the owner.
+ * `own` are the words of questions with choices: agreeing there is ticking, which is never done.
+ */
+export function agreesBySending(passage: string, own: readonly string[] = []): boolean {
+  if (BY_ACT.test(passage) || TOGETHER.test(passage)) return true;
+  let rest = ` ${sameQuestion(passage)} `;
+  for (const o of own.map(sameQuestion).sort((a, b) => b.length - a.length))
+    if (o) rest = rest.replaceAll(o, ' ');
+  return PERSON.some((p) => p.test(rest));
+}
+/** Whether the words on the button itself say more than that it sends. */
+export const buttonAgrees = (words: string): boolean =>
+  /\b(?:agree|accept|consent|certify|acknowledge|attest|authori[sz]e|confirm|waive|declare|terms|sign(?! (?:in|up)))\b/i.test(
+    words,
+  );
+
 const RESUME = /^(?:resume|résumé|cv|resume ?\/ ?cv|résumé ?\/ ?cv|cv ?\/ ?resume)$/;
 /** Labels that name one identity fact and nothing else. */
 const IDENTITY: Record<string, 'name' | 'email' | 'phone' | 'location'> = {
@@ -99,6 +130,10 @@ export function planPacket(
       plan.entries.push({ field_id: f.id, question: f.label, value, authority });
     const q = sameQuestion(f.label);
 
+    if (f.agrees) {
+      stop('consent');
+      continue;
+    }
     if (isSelfIdentificationLabel(f.label)) {
       const d = decideSelfIdentification(f);
       if (d.action === 'stop') stop('self_identification');

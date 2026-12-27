@@ -929,8 +929,8 @@ export const applicationSuite: PersonalSuite = async (ctx) => {
     if (ctx.phase === 'original') {
       check(
         '07-A',
-        'one approved application, one attempt, still there after a restart',
-        fp.counts.application_attempts === 1 && (await live()) === 1,
+        'two approved applications, one attempt each, still there after a restart',
+        fp.counts.application_attempts === 2 && (await live()) === 2,
       );
       sentBefore.digest = fp.digest;
       sentBefore.attempts = attempts;

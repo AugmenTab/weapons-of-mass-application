@@ -264,6 +264,27 @@
         }
       },
       "indexes": {
+        "application_attempts_one_per_word": {
+          "name": "application_attempts_one_per_word",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "authorization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "application_attempts_one_per_posting": {
           "name": "application_attempts_one_per_posting",
           "columns": [

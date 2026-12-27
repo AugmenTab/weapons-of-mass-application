@@ -74,6 +74,7 @@ ALTER TABLE "application_packets" ADD CONSTRAINT "application_packets_tenant_id_
 ALTER TABLE "application_packets" ADD CONSTRAINT "application_packets_tenant_id_lead_id_leads_tenant_id_id_fk" FOREIGN KEY ("tenant_id","lead_id") REFERENCES "public"."leads"("tenant_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "application_packets" ADD CONSTRAINT "application_packets_tenant_id_opening_id_openings_tenant_id_id_fk" FOREIGN KEY ("tenant_id","opening_id") REFERENCES "public"."openings"("tenant_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "application_packets" ADD CONSTRAINT "application_packets_tenant_id_decision_id_verification_decisions_tenant_id_id_fk" FOREIGN KEY ("tenant_id","decision_id") REFERENCES "public"."verification_decisions"("tenant_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+CREATE UNIQUE INDEX "application_attempts_one_per_word" ON "application_attempts" USING btree ("tenant_id","authorization_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "application_attempts_one_per_posting" ON "application_attempts" USING btree ("tenant_id","user_id","posting_key") WHERE "application_attempts"."state" <> 'not_sent';--> statement-breakpoint
 CREATE UNIQUE INDEX "application_attempts_one_per_opening" ON "application_attempts" USING btree ("tenant_id","user_id","opening_id") WHERE "application_attempts"."state" <> 'not_sent';--> statement-breakpoint
 ALTER TABLE application_packets ENABLE ROW LEVEL SECURITY;--> statement-breakpoint

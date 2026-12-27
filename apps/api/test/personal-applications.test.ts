@@ -12,8 +12,8 @@ const now = () => new Date('2026-12-21T18:00:00Z');
 let me: Awaited<ReturnType<typeof personalInstance>>;
 let root: string;
 beforeAll(async () => {
-  me = await personalInstance(now);
   root = mkdtempSync(join(tmpdir(), 'woma-api-apply-'));
+  me = await personalInstance(now, root);
 }, 60_000);
 afterAll(async () => {
   await me.close();
@@ -23,7 +23,7 @@ afterAll(async () => {
 it('takes the owner’s word for one packet, takes it back, and sends nothing itself', async () => {
   const net = vi.spyOn(globalThis, 'fetch');
   const { handle, userId } = me.me;
-  const { lead, resume } = await readyOwner(me.me, root, { now });
+  const { lead, resume, decision } = await readyOwner(me.me, root, { now });
   const field = (id: string, label: string, type: 'text' | 'file') => ({
     id,
     label,
@@ -35,8 +35,9 @@ it('takes the owner’s word for one packet, takes it back, and sends nothing it
     url: BOARD,
     action: BOARD,
     fields: [field('name', 'Full name', 'text'), field('cv', 'Resume', 'file')],
+    hidden: [],
   };
-  const input = { lead_id: lead.id, form, resume_evidence_id: resume };
+  const input = { lead_id: lead.id, decision_id: decision, form, resume_evidence_id: resume };
   const p = await applications.prepare(handle, userId, input, { now });
   const say = (sha256: string) => me.call('POST', `${A}/packets/${p.id}/authorize`, { sha256 });
   expect(await say('0'.repeat(64))).toMatchObject({
@@ -72,7 +73,15 @@ it('takes the owner’s word for one packet, takes it back, and sends nothing it
   expect((await settle({ ...heard, at: '2026-12-20T00:00:00Z' })).body.code).toBe(
     'receipt_mismatch',
   );
-  expect((await settle(heard)).body).toEqual({ state: 'acknowledged' });
+  // The place for files fails right behind the confirmation. The entry stands, the file comes later.
+  const file = vi.spyOn(applications, 'fileReceipt').mockRejectedValueOnce(new Error('full'));
+  expect((await settle(heard)).body).toEqual({ state: 'acknowledged', receipt_filed: false });
+  file.mockRestore();
+  expect((await seen()).attempts[0].receipt_missing).toBe(true);
+  const receipt = () => me.call('POST', `${A}/attempts/${a.id}/receipt`, {});
+  const filed = (await receipt()).body;
+  expect((await receipt()).body).toEqual(filed);
+  expect((await seen()).attempts[0].receipt_missing).toBe(false);
   expect((await settle(heard)).status).toBe(409);
   expect((await seen()).attempts[0].receipt).toMatchObject({ via: 'message', receipt_id: 'R-7' });
   expect(net).not.toHaveBeenCalled();

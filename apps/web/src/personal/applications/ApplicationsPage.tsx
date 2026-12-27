@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { request } from '../../api';
 import { explain, Problem } from '../leads/shared';
@@ -18,7 +18,7 @@ export interface Packet {
     employer: string;
     title: string;
     destination: string;
-    form: { action: string };
+    form: { action: string; hidden: { name: string; value: string | null }[] };
     resume: { display_name: string; sha256: string; evidence_id: string };
     entries: Entry[];
     blank: string[];
@@ -34,6 +34,7 @@ export interface Attempt {
   state: string;
   receipt: { receipt_id: string | null; at: string } | null;
   activity_id: string | null;
+  receipt_missing: boolean;
   events: { state: string; detail: string | null; at: string }[];
 }
 const A = '/api/sending';
@@ -77,7 +78,11 @@ export function ApplicationsPage() {
     [],
   );
   useEffect(() => void load(), [load]);
+  const busy = useRef(false);
   const act = async (path: string, body: object = {}) => {
+    // A second click does not say it twice.
+    if (busy.current) return;
+    busy.current = true;
     setError(null);
     try {
       await post(path, body);
@@ -85,6 +90,7 @@ export function ApplicationsPage() {
       setError(explain(e));
     }
     await load();
+    busy.current = false;
   };
   return (
     <div className="stack">
@@ -161,6 +167,15 @@ function PacketCard({ p, act }: { p: Packet; act: Act }) {
               <td>{FROM[e.authority.by]}</td>
             </tr>
           ))}
+          {b.form.hidden.map((x, i) => (
+            <tr key={`hidden-${i}`}>
+              <td>
+                Not shown on the form: <code className="break">{x.name}</code>
+              </td>
+              <td className="break">{x.value || (x.value === null ? 'nothing' : 'empty')}</td>
+              <td>set by the page itself</td>
+            </tr>
+          ))}
         </tbody>
       </table>
       {b.blank.length > 0 && <p>Left empty: {b.blank.join('; ')}.</p>}
@@ -219,12 +234,21 @@ function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
           ))}
         </ul>
       </details>
+      {a.receipt_missing && (
+        <p>
+          The receipt is not filed with the entry yet.{' '}
+          <button type="button" onClick={() => act(`/attempts/${a.id}/receipt`)}>
+            File the receipt
+          </button>
+        </p>
+      )}
       {a.state === 'unknown' && <Settle a={a} act={act} />}
     </article>
   );
 }
 
 function Settle({ a, act }: { a: Attempt; act: Act }) {
+  const [outcome, setOutcome] = useState('received');
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
@@ -247,17 +271,21 @@ function Settle({ a, act }: { a: Attempt; act: Act }) {
       <h4>Did you hear from them about this application?</h4>
       <label>
         They say it{' '}
-        <select name="outcome" defaultValue="received">
+        <select name="outcome" value={outcome} onChange={(e) => setOutcome(e.target.value)}>
           <option value="received">was received</option>
           <option value="refused">was not received or not accepted</option>
         </select>
       </label>
-      <label>
-        When they said so <input type="datetime-local" name="at" required />
-      </label>
-      <label>
-        Receipt number, if any <input name="receipt_id" maxLength={100} />
-      </label>
+      {outcome === 'received' && (
+        <>
+          <label>
+            When they said so <input type="datetime-local" name="at" required />
+          </label>
+          <label>
+            Receipt number, if any <input name="receipt_id" maxLength={100} />
+          </label>
+        </>
+      )}
       <label>
         What they said <textarea name="text" required minLength={3} maxLength={2000} />
       </label>

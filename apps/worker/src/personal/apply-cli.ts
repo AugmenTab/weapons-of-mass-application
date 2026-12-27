@@ -26,7 +26,7 @@ export async function prepare(d: ApplyDeps, leadId: string): Promise<string[]> {
     const p = await applications.prepare(
       d.handle,
       d.userId,
-      { lead_id: leadId, form, resume_evidence_id: resume },
+      { lead_id: leadId, decision_id: decision.id, form, resume_evidence_id: resume },
       d,
     );
     const open = p.body.blocks.map((b) => `  open: ${b.code.replaceAll('_', ' ')}`);
@@ -36,11 +36,13 @@ export async function prepare(d: ApplyDeps, leadId: string): Promise<string[]> {
   }
 }
 
-/** Settles what a crash left open, then sends every packet the owner approved, one by one. */
+/** Settles and files what a crash left open, then sends every packet the owner approved, one by one. */
 export async function sendApproved(d: ApplyDeps, per_day = PER_DAY): Promise<string[]> {
   const said = (await applications.recover(d.handle, d.userId, d)).map(
     (r) => `broke off earlier: ${r.state.replaceAll('_', ' ')}`,
   );
+  for (const r of await applications.fileMissingReceipts(d.handle, d.userId, d.evidenceRoot, d))
+    said.push(r.filed ? 'filed a receipt that was missing' : 'a receipt could not be filed yet');
   for (const p of await applications.listPackets(d.handle, d.userId, d)) {
     if (!p.authorization || d.stopped()) continue;
     try {

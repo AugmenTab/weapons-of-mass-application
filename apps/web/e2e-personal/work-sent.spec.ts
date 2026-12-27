@@ -154,6 +154,51 @@ test('07-A: one application, from the approved packet to its receipt in the hist
   await page.screenshot({ path: evidence('07-3-received.png'), fullPage: true });
   await attempt.getByRole('link', { name: 'Entry in history' }).click();
   await expect(page.getByText('application-receipt.txt')).toBeVisible();
+  await expect(page.getByText('WoMA, with your approval')).toBeVisible();
+  await expect(page.getByText('Imported from')).toHaveCount(0);
+  await expect(page.getByText('what the receiving site answered')).toBeVisible();
   await page.screenshot({ path: evidence('07-4-history.png'), fullPage: true });
+
+  // A second one, for which the endpoint confirms another role. It stays open until the owner has
+  // a confirmation, and the entry then says that it came from the owner.
+  const all = await call<{ leads: { id: string; label: string }[] }>('GET', '/leads');
+  const second = all.leads.find((l) => l.label === 'Platform Engineer (hazel)')!.id;
+  expect(run('prepare', second).said[0]).toContain('Nothing was sent');
+  await page.goto('/applications');
+  await card.getByRole('button', { name: 'Approve sending this version once' }).click();
+  await expect(card).toContainText('You approved this version once');
+  const unclear = run('send');
+  expect(unclear.said).toEqual(['unknown: sent, but the answer does not prove receipt']);
+  expect(unclear.got).toHaveLength(1);
+  await page.reload();
+  const open = page.getByRole('article', { name: 'Platform Engineer, Hazel Example' });
+  const form = open.getByRole('form', { name: 'What you found out' });
+  await form.getByLabel('They say it').selectOption('refused');
+  await expect(form.getByLabel('When they said so')).toHaveCount(0);
+  await page.screenshot({ path: evidence('07-5-settle-refused.png'), fullPage: true });
+  await form.getByLabel('They say it').selectOption('received');
+  const soon = new Date(Date.now() + 60_000);
+  const local = new Date(soon.getTime() - soon.getTimezoneOffset() * 60_000);
+  await form.getByLabel('When they said so').fill(local.toISOString().slice(0, 16));
+  await form.getByLabel('Receipt number, if any').fill('PE-7');
+  await form.getByLabel('What they said').fill('We have your application.');
+  await page.screenshot({ path: evidence('07-6-settle-received.png'), fullPage: true });
+  // From the future: refused, and nothing is recorded.
+  await form.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('not from the future')).toBeVisible();
+  const heard = {
+    outcome: 'received',
+    at: new Date().toISOString(),
+    receipt_id: 'PE-7',
+    text: 'We have your application.',
+  };
+  const { attempts } = await call<{ attempts: { id: string; state: string }[] }>('GET', '/sending');
+  const id = attempts.find((a) => a.state === 'unknown')!.id;
+  await call('POST', `/sending/attempts/${id}/settle`, heard);
+  await page.reload();
+  await expect(open).toContainText('receipt number PE-7');
+  await open.getByRole('link', { name: 'Entry in history' }).click();
+  await expect(page.getByText('You entered this message about the attempt')).toBeVisible();
+  await page.screenshot({ path: evidence('07-7-history-by-owner.png'), fullPage: true });
   done();
 });

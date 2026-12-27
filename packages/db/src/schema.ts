@@ -2459,6 +2459,8 @@ export const applicationAttempts = pgTable(
   (t) => [
     userRef(t),
     unique('application_attempts_tenant_id_key').on(t.tenantId, t.id),
+    // The owner's word is used up by the attempt it was given for, also when nothing was sent.
+    uniqueIndex('application_attempts_one_per_word').on(t.tenantId, t.authorizationId),
     uniqueIndex('application_attempts_one_per_posting')
       .on(t.tenantId, t.userId, t.postingKey)
       .where(sql`${t.state} <> 'not_sent'`),

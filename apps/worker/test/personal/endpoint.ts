@@ -21,9 +21,13 @@ export interface FormPage {
   fields: string;
   script: string;
   after: string;
+  /** On the page, but not in the form. */
+  outside?: string;
+  /** Words on the button. */
+  button?: string;
 }
 export const RECEIVED =
-  '<h1>Application submitted</h1><p>Internal Tools Engineer, Tools Engineer</p><p>Confirmation number: LV-20417</p>';
+  '<h1>Application submitted</h1><p>Position: Tools Engineer</p><p>Confirmation number: LV-20417</p>';
 export const MOVE = `<fieldset><legend>Are you open to relocation? ✱</legend>
 <label><input type="radio" name="move" value="Yes" required> Yes</label>
 <label><input type="radio" name="move" value="No"> No</label></fieldset>`;
@@ -36,7 +40,7 @@ const html = (
 <label>Email ✱ <input type="email" name="email" required></label>
 <label>LinkedIn URL <input type="text" name="urls[LinkedIn]"></label>
 <label>Gender <select name="eeo[gender]"><option value="">Select...</option><option>Female</option><option>Male</option><option>Decline to self-identify</option></select></label>
-${p.fields}<button type="submit">Submit application</button>${p.after}</form><script>${p.script}</script></body>`;
+${p.fields}<button type="submit">${p.button ?? 'Submit application'}</button>${p.after}</form>${p.outside ?? ''}<script>${p.script}</script></body>`;
 
 export async function openEndpoint(dir: string) {
   const [key, cert] = [join(dir, 'key.pem'), join(dir, 'cert.pem')];

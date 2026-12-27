@@ -2,10 +2,17 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applications as apps, ledger } from '@wma/db';
-import { LEVER, PDF, readyOwner } from '../../../../packages/db/test/application-fixture';
+import { applications as apps, ledger, verification } from '@wma/db';
+import {
+  approveMore,
+  LEVER,
+  nameFact,
+  PDF,
+  readyOwner,
+} from '../../../../packages/db/test/application-fixture';
 import { setupEnv, type TestEnv } from '../../../../packages/db/test/helpers';
 import { MOVE, openEndpoint, parts, RECEIVED, type Answer, type FormPage } from './endpoint';
+import { prepare, sendApproved } from '../../src/personal/apply-cli';
 import { readAnswer, readForm, sendApplication, type ApplyDeps } from '../../src/personal/apply';
 
 /**
@@ -50,10 +57,10 @@ async function ready() {
     stopped: () => stop,
     endpoint: { ...end.way },
   };
-  const { lead, resume } = await readyOwner(o, d.evidenceRoot, d, LEVER);
+  const { lead, resume, decision } = await readyOwner(o, d.evidenceRoot, d, LEVER);
   const prepare = async () => {
     const form = await readForm(d, LEVER.url);
-    const input = { lead_id: lead.id, form, resume_evidence_id: resume };
+    const input = { lead_id: lead.id, decision_id: decision, form, resume_evidence_id: resume };
     return apps.prepare(o.handle, o.userId, input, d);
   };
   const approve = async () => {
@@ -74,6 +81,7 @@ async function ready() {
     );
   return {
     d,
+    lead: lead.id,
     prepare,
     approve,
     history,
@@ -209,6 +217,8 @@ describe('stops with nothing sent', () => {
       detail: 'the form does not hold what was approved',
     });
     expect(posts()).toEqual([]);
+    // The word was for that attempt.
+    await expect(sendApplication(r.d, auth)).rejects.toMatchObject({ code: 'not_authorized' });
     // Nothing had left, so it may be tried again.
     page.script = '';
     const again = await r.approve();
@@ -240,6 +250,127 @@ describe('stops with nothing sent', () => {
       detail: 'stopped',
     });
     expect(posts()).toEqual([]);
+  });
+  /** Runs when the address is typed, as a page does that asks more only then. */
+  const onMail = (does: string) =>
+    `document.querySelector('[name=email]').addEventListener('input', () => { const f = document.forms[0]; ${does} });`;
+  const add = (html: string) => `f.insertAdjacentHTML('beforeend', ${JSON.stringify(html)});`;
+  const CHANGED = 'the form changed while it was filled in';
+  it.each([
+    ['shows an agreement', add('<p>By clicking Submit you agree to arbitration</p>'), CHANGED],
+    [
+      'shows one outside the form',
+      "document.body.append('I certify that all of it is true.');",
+      CHANGED,
+    ],
+    ['adds a hidden consent', add('<input type=hidden name=consent value=1>'), CHANGED],
+    ['adds a hidden value', add('<input type=hidden name=score value=7>'), CHANGED],
+    ['copies what is typed', "f.querySelector('[name=origin]').value = f.email.value;", CHANGED],
+    [
+      'makes a question required',
+      'f.querySelector(\'[name="urls[LinkedIn]"]\').required = true;',
+      'the form did not take a value',
+    ],
+    [
+      'changes a question',
+      "f.querySelector('legend').textContent = 'Are you unable to relocate? ✱';",
+      CHANGED,
+    ],
+    [
+      'changes what an option sends',
+      "f.querySelector('[name=move][value=No]').value = 'Yes';",
+      CHANGED,
+    ],
+    ['changes how it is sent', "f.method = 'get';", 'the form does not send to its own site'],
+    [
+      'asks for a person',
+      add('<div class="h-captcha" data-sitekey="x">.</div>'),
+      'the form asks to prove a person is there',
+    ],
+  ])('after typing began, when the page %s', async (_n, does, detail) => {
+    page.fields += '<input type="hidden" name="origin" value="board">';
+    page.script = onMail(does);
+    const r = await ready();
+    const auth = await r.approve();
+    expect(await sendApplication(r.d, auth)).toMatchObject({ state: 'not_sent', detail });
+    expect([posts(), carries(), await r.history()]).toEqual([[], [], []]);
+  });
+  it.each([
+    ['adds something', "e.formData.append('consent', '1')"],
+    ['takes something out', "e.formData.delete('name')"],
+    ['changes an answer', "e.formData.set('move', 'Yes')"],
+    ['swaps the file', "e.formData.set('resume', new File(['other'], 'resume.pdf'))"],
+  ])('at the last moment, when a script %s', async (_n, does) => {
+    // Only from the press of the button on, so no look before it can show it.
+    page.script = `const f = document.forms[0]; let go = false;
+      f.addEventListener('submit', () => (go = true));
+      f.addEventListener('formdata', (e) => { if (go) ${does}; });`;
+    const r = await ready();
+    const auth = await r.approve();
+    expect(await sendApplication(r.d, auth)).toMatchObject({
+      state: 'not_sent',
+      detail: 'the page tried to send something else than was approved',
+    });
+    expect([posts(), carries()]).toEqual([[], []]);
+  });
+  it('shows what the page sends by itself, and sends it as shown', async () => {
+    page.fields += '<input type="hidden" name="origin" value="board">';
+    page.button = 'Submit application';
+    const r = await ready();
+    const p = await r.prepare();
+    expect(p.body.form.hidden).toEqual([{ name: 'origin', value: 'board' }]);
+    expect(p.body.blank).toEqual(['LinkedIn URL']);
+    await sendApplication(r.d, await r.approve());
+    expect((await parts(posts()[0]!)).get('origin')).toBe('board');
+  });
+  it.each<[string, Partial<FormPage>]>([
+    [
+      'by submitting, said differently',
+      { after: '<p>Submitting this application means you agree to our terms of use.</p>' },
+    ],
+    ['a statement of its own', { after: '<p>I certify that all information is accurate.</p>' }],
+    [
+      'outside the form',
+      { outside: '<p>Submission of this form constitutes acceptance of our terms.</p>' },
+    ],
+    [
+      'across a line break and a link',
+      { outside: '<p>By submitting<br>you <a href="#">agree</a> to it all</p>' },
+    ],
+    ['on the button', { button: 'Agree and send', outside: '' }],
+    [
+      'in the text of an optional question',
+      {
+        fields:
+          '<label>Notes <span>By applying you accept our rules</span><input name="n"></label>',
+      },
+    ],
+  ])('before approval, an agreement %s', async (_n, extra) => {
+    Object.assign(page, extra);
+    const r = await ready();
+    const { blocks } = (await r.prepare()).body;
+    expect(blocks.map((b) => b.code)).toEqual(['consent']);
+    // An approved answer in the same words does not make it one that may be given.
+    await approveMore({ handle: r.d.handle, userId: r.d.userId }, r.d, 'answers', [
+      { id: 'agree', kind: 'answer', topic: 'other', question: blocks[0]!.question, answer: 'Yes' },
+    ]);
+    await verification.verify(r.d.handle, r.d.userId, r.lead, r.d);
+    const [said] = await prepare(r.d, r.lead).then((x) => x.slice(1));
+    expect(said).toBe('  open: consent');
+    expect(carries()).toEqual([]);
+  });
+  it('not for an ordinary paragraph, or a box that stays empty', async () => {
+    page.after = '<p>We build paper machines, and we welcome people from everywhere.</p>';
+    page.outside = '<p>Questions? Write to jobs@hazel.example. <a href="#">Privacy policy</a></p>';
+    page.fields += '<label><input type="checkbox" name="news"> I agree to receive news</label>';
+    const r = await ready();
+    const p = await r.prepare();
+    expect([p.body.blocks, p.body.blank]).toEqual([
+      [],
+      ['LinkedIn URL', 'I agree to receive news'],
+    ]);
+    expect(await sendApplication(r.d, await r.approve())).toMatchObject({ state: 'acknowledged' });
+    expect((await parts(posts()[0]!)).has('news')).toBe(false);
   });
   it.each([
     [
@@ -276,6 +407,23 @@ describe('when it is not certain', () => {
       'unknown',
     ],
     ['a server error', { status: 500, body: RECEIVED }, 'unknown'],
+    [
+      'a thank-you that takes it back',
+      {
+        status: 200,
+        body: '<p>Thank you for applying for Tools Engineer. We could not process your application. Reference number: ERR-1234</p>',
+      },
+      'unknown',
+    ],
+    [
+      'a receipt for another role',
+      {
+        status: 200,
+        body: '<p>Application received for Senior Tools Engineer. Confirmation number: LV-1</p>',
+      },
+      'unknown',
+    ],
+    ['an answer without a new page', { status: 204 }, 'unknown'],
     ['a connection that breaks', 'cut', 'unknown'],
     ['a refusal', { status: 422, body: 'No' }, 'refused'],
   ])('%s is never sent again', async (_n, says, state) => {
@@ -324,14 +472,86 @@ describe('when it is not certain', () => {
   });
 });
 
-it('counts an answer only when it names the posting and gives a number', () => {
-  const b = { title: 'Tools Engineer', entries: [] };
+it('does not take words that were on the form before for an answer', async () => {
+  // The site shows its form again, with the same words as before.
+  const words = 'Application submitted. Tools Engineer. Confirmation number: LV-20417';
+  page.outside = `<p>${words}</p>`;
+  const r = await ready();
+  const auth = await r.approve();
+  end.answer = { status: 200, body: `<p>${words}</p>` };
+  expect(await sendApplication(r.d, auth)).toMatchObject({ state: 'unknown' });
+  expect(await r.history()).toEqual([]);
+});
+it('does not take a page that sends by script and writes its own thanks for an answer', async () => {
+  page.script = `document.forms[0].addEventListener('submit', (e) => { e.preventDefault();
+    fetch(location.href, { method: 'POST', body: new FormData(e.target) }).then(() => {
+      document.body.innerHTML = ${JSON.stringify(RECEIVED)}; }); });`;
+  const r = await ready();
+  expect(await sendApplication(r.d, await r.approve())).toMatchObject({ state: 'unknown' });
+  expect([posts().length, await r.history()]).toEqual([1, []]);
+});
+it('keeps it received when the receipt cannot be filed, and files it with the next run', async () => {
+  const r = await ready();
+  const auth = await r.approve();
+  const file = vi.spyOn(apps, 'fileReceipt').mockRejectedValueOnce(new Error('full'));
+  expect(await sendApplication(r.d, auth)).toMatchObject({
+    state: 'acknowledged',
+    detail: 'its receipt could not be filed yet',
+  });
+  file.mockRestore();
+  expect(await sendApproved(r.d)).toEqual(['filed a receipt that was missing']);
+  expect(await sendApproved(r.d)).toEqual(['nothing is approved']);
+  const [a] = await r.attempts();
+  const entry = await ledger.getActivityDetail(r.d.handle, r.d.userId, a!.activity_id!);
+  expect([entry.evidence.length, posts().length, (await r.history()).length]).toEqual([1, 1, 1]);
+});
+it('prepares nothing when the lead is judged again while the form is read', async () => {
+  const r = await ready();
+  const o = { handle: r.d.handle, userId: r.d.userId };
+  // The browser waits at the door until the other decision stands.
+  const { Exit } = await import('../../src/personal/exit');
+  const open = Exit.open.bind(Exit);
+  const door = vi.spyOn(Exit, 'open').mockImplementationOnce(async (...at) => {
+    await approveMore(o, r.d, 'facts', [nameFact('Robin P. Placeholder')]);
+    expect((await verification.verify(o.handle, o.userId, r.lead, r.d)).standing).toBe('verified');
+    return open(...at);
+  });
+  expect(await prepare(r.d, r.lead)).toEqual(['not prepared: decision changed']);
+  door.mockRestore();
+  expect(await apps.listPackets(o.handle, o.userId, r.d)).toEqual([]);
+  expect((await prepare(r.d, r.lead))[0]).toContain('prepared version 1');
+});
+
+describe('what counts as an answer', () => {
+  const b = { title: 'Tools Engineer', employer: 'Hazel Example' };
   const ok = 'Application submitted. Tools Engineer. Confirmation number: LV-1';
-  expect(readAnswer(ok, b)).toMatchObject({ receipt_id: 'LV-1' });
-  for (const t of [
+  it.each([
+    ok,
+    'Thank you for applying for Tools Engineer at Hazel Example.\nReference number: LV-1',
+    'Thank you for applying to Hazel Example!\nPosition: Tools Engineer\nReceipt no. LV-1',
+    'Your application for the Tools Engineer position was received.\nWe have received your application.\nApplication ID: LV-1',
+  ])('yes: %s', (t) => expect(readAnswer(t, b)?.receipt_id).toBe('LV-1'));
+  it.each([
     ok.replace('Tools', 'Data'),
     ok.replace(' submitted', ''),
     ok.replace('LV-1', 'pending'),
-  ])
-    expect(readAnswer(t, b)).toBeNull();
+    'Thank you for applying for Tools Engineer. We could not process your application. Reference number: ERR-1234',
+    'Application received for Senior Tools Engineer. Confirmation number: LV-1',
+    'Application received for Tools Engineer II. Confirmation number: LV-1',
+    'Application received for Tools Engineer, Night Shift. Confirmation number: LV-1',
+    'Application received for Tools Engineer at Other Example. Confirmation number: LV-1',
+    'Application received for Data Analyst. Position: Tools Engineer. Confirmation number: LV-1',
+    `${ok}\nSimilar jobs\nSenior Tools Engineer`,
+    `${ok}\nSenior Tools Engineer`,
+    `${ok}. Reference number: LV-2`,
+    `${ok}\nOne required answer is missing`,
+    'Once your application was received we write. Tools Engineer. Confirmation number: LV-1',
+  ])('no: %s', (t) => expect(readAnswer(t, b)).toBeNull());
+  it('keeps the words of the site, also between them', () => {
+    const t = `Hazel Example\n${ok.replaceAll('. ', '.\nWe read every one.\n')}\nImprint`;
+    expect(readAnswer(t, b)!.text).toBe(
+      'Application submitted.\nWe read every one.\nTools Engineer.\nWe read every one.\nConfirmation number: LV-1',
+    );
+  });
+  it('not when the form said it before', () => expect(readAnswer(ok, b, ok)).toBeNull());
 });

@@ -99,7 +99,7 @@ export const METHOD_LABEL: Record<string, string> = {
 export const MODE_LABEL: Record<string, string> = {
   personal: 'By me',
   assisted: 'Assisted (I authorized it)',
-  autonomous: 'Autonomous (historical)',
+  autonomous: 'Autonomous',
   unknown: 'Unknown',
 };
 

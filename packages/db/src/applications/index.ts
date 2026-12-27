@@ -33,6 +33,7 @@ import {
   ledgerEvidence,
   ledgerOpportunities,
   ledgerOrganizations,
+  ledgerRequests,
   leads,
   leadSources,
   openingLinks,
@@ -52,6 +53,8 @@ export interface ReadForm {
   /** Where the form says it sends to. */
   action: string;
   fields: FormField[];
+  /** What the page sends besides its questions, with the value it has. The owner sees it. */
+  hidden: { name: string; value: string | null }[];
 }
 export interface ApprovedResume {
   /** The stored file. The owner sees which one before approving the packet. */
@@ -83,7 +86,7 @@ export interface Receipt {
   /** The number the receiver gave, when it gave one. */
   receipt_id: string | null;
   at: string;
-  /** What it said, without anything about the owner. */
+  /** What it said, in its own words and in full around the confirmation. */
   text: string;
 }
 export type RefusalCode =
@@ -92,6 +95,8 @@ export type RefusalCode =
   | 'packet_blocked'
   | 'packet_replaced'
   | 'not_verified'
+  | 'decision_changed'
+  | 'other_form'
   | 'not_employment'
   | 'destination_changed'
   | 'profile_changed'
@@ -122,7 +127,7 @@ const bodyOf = (p: PacketRow) => p.body as PacketBody;
 const day = (d: Date) => d.toISOString().slice(0, 10);
 
 export const formSha256 = (f: ReadForm): string =>
-  sha256Hex(canonicalJson({ url: f.url, action: f.action, fields: f.fields }));
+  sha256Hex(canonicalJson({ url: f.url, action: f.action, fields: f.fields, hidden: f.hidden }));
 
 /** Both locks, always in this order: the owner's, then the ledger's. */
 const locked = <T>(h: TenantHandle, userId: string, fn: (tx: Tx, lh: TenantHandle) => Promise<T>) =>
@@ -133,22 +138,33 @@ const locked = <T>(h: TenantHandle, userId: string, fn: (tx: Tx, lh: TenantHandl
     }),
   );
 
-/** Works out what would be sent. It sends nothing, and a packet with blocks can never be sent. */
+/**
+ * Works out what would be sent. It sends nothing, and a packet with blocks can never be sent.
+ * `decision_id` is the decision whose destination was opened to read the form. When another one
+ * stands by now, the form may belong to another opening, so it has to be read again.
+ */
 export async function prepare(
   h: TenantHandle,
   userId: string,
-  input: { lead_id: string; form: ReadForm; resume_evidence_id: string },
+  input: { lead_id: string; decision_id: string; form: ReadForm; resume_evidence_id: string },
   deps: LedgerDeps,
 ) {
-  const decision = await currentDecision(h, userId, input.lead_id, deps);
-  const d = decision?.result;
-  if (decision?.standing !== 'verified' || !d?.destination || !d.opening_id)
-    throw new ApplicationRefusedError('not_verified');
-  const manifest = await freezeManifest(h, userId, day(deps.now()));
-  const { items } = await loadManifest(h, userId, manifest.id);
-  const plan = planPacket(input.form.fields, items);
-  return withUserLock(h, userId, (lh) =>
-    lh.run(async (tx) => {
+  return withUserLock(h, userId, async (lh) => {
+    const decision = await currentDecision(lh, userId, input.lead_id, deps);
+    const d = decision?.result;
+    if (decision?.standing !== 'verified' || !d?.destination || !d.opening_id)
+      throw new ApplicationRefusedError('not_verified');
+    if (decision.id !== input.decision_id) throw new ApplicationRefusedError('decision_changed');
+    const key = dedupeKey({ url: d.destination });
+    if (
+      dedupeKey({ url: input.form.url }) !== key ||
+      new URL(input.form.action).origin !== new URL(input.form.url).origin
+    )
+      throw new ApplicationRefusedError('other_form');
+    const manifest = await freezeManifest(lh, userId, day(deps.now()));
+    const { items } = await loadManifest(lh, userId, manifest.id);
+    const plan = planPacket(input.form.fields, items);
+    return lh.run(async (tx) => {
       const [about] = await tx
         .select({ title: openings.title, employer: organizations.name })
         .from(openings)
@@ -173,7 +189,7 @@ export async function prepare(
         ...about!,
         variant: context.variant as PacketBody['variant'],
         destination: d.destination!,
-        posting_key: dedupeKey({ url: d.destination! }),
+        posting_key: key,
         form: { ...input.form, sha256: formSha256(input.form) },
         resume,
         profile: { facts: manifest.revisions.facts, answers: manifest.revisions.answers },
@@ -198,8 +214,8 @@ export async function prepare(
         })
         .returning();
       return packetView(row!);
-    }),
-  );
+    });
+  });
 }
 /** A PDF the owner filed as a resume. No other file is ever attached. */
 async function resumeFile(
@@ -250,7 +266,31 @@ const packetView = (p: PacketRow) => ({
 });
 export type PacketView = ReturnType<typeof packetView>;
 
-/** The owner's word for exactly this packet, once. `sha256` shows it is the one they looked at. */
+/** The words that may still be used: not taken back, not over, and never used for an attempt. */
+async function liveWords(tx: Tx, h: TenantHandle, userId: string, now: Date) {
+  const words = await tx
+    .select()
+    .from(applicationAuthorizations)
+    .where(
+      and(
+        mine(applicationAuthorizations, h, userId),
+        isNull(applicationAuthorizations.revokedAt),
+        gt(applicationAuthorizations.expiresAt, now),
+      ),
+    )
+    .orderBy(desc(applicationAuthorizations.expiresAt), asc(applicationAuthorizations.id));
+  const used = await tx
+    .select({ id: applicationAttempts.authorizationId })
+    .from(applicationAttempts)
+    .where(mine(applicationAttempts, h, userId));
+  const gone = new Set(used.map((u) => u.id));
+  return words.filter((w) => !gone.has(w.id));
+}
+
+/**
+ * The owner's word for exactly this packet, once. `sha256` shows it is the one they looked at.
+ * Saying it again while it holds is the same word, not a second one.
+ */
 export async function authorize(
   h: TenantHandle,
   userId: string,
@@ -269,6 +309,8 @@ export async function authorize(
       if (bodyOf(p).blocks.length) throw new ApplicationRefusedError('packet_blocked');
       const expiresAt = new Date(input.expires_at);
       if (!(expiresAt > deps.now())) throw new ApplicationRefusedError('not_authorized');
+      const live = (await liveWords(tx, h, userId, deps.now())).find((w) => w.packetId === p.id);
+      if (live) return { id: live.id };
       const [row] = await tx
         .insert(applicationAuthorizations)
         .values({ tenantId: h.tenantId, userId, packetId, expiresAt })
@@ -277,20 +319,28 @@ export async function authorize(
     }),
   );
 }
+/** Takes the word for a packet back, whichever one was named: none for that packet is left. */
 export async function revoke(h: TenantHandle, userId: string, id: string, deps: LedgerDeps) {
   await withUserLock(h, userId, (lh) =>
-    lh.run((tx) =>
-      tx
+    lh.run(async (tx) => {
+      const [named] = await tx
+        .select({ packetId: applicationAuthorizations.packetId })
+        .from(applicationAuthorizations)
+        .where(
+          and(mine(applicationAuthorizations, h, userId), eq(applicationAuthorizations.id, id)),
+        );
+      if (!named) return;
+      await tx
         .update(applicationAuthorizations)
         .set({ revokedAt: deps.now() })
         .where(
           and(
             mine(applicationAuthorizations, h, userId),
-            eq(applicationAuthorizations.id, id),
+            eq(applicationAuthorizations.packetId, named.packetId),
             isNull(applicationAuthorizations.revokedAt),
           ),
-        ),
-    ),
+        );
+    }),
   );
 }
 async function packet(tx: Tx, h: TenantHandle, userId: string, id: string): Promise<PacketRow> {
@@ -358,6 +408,19 @@ async function maySend(
     )
     .limit(1);
   if (taken) refuse('already_tried');
+  // One word is for one attempt, also when that one sent nothing.
+  const [used] = await tx
+    .select({ id: applicationAttempts.id })
+    .from(applicationAttempts)
+    .where(
+      and(
+        mine(applicationAttempts, lh, userId),
+        eq(applicationAttempts.authorizationId, authorizationId),
+        ...(own ? [ne(applicationAttempts.id, own)] : []),
+      ),
+    )
+    .limit(1);
+  if (used) refuse('not_authorized');
   if (await appliedBefore(tx, lh, userId, p)) refuse('already_applied');
 
   // Before the decision, which a changed profile puts out of date as well: this says why.
@@ -704,6 +767,46 @@ export async function recover(h: TenantHandle, userId: string, deps: LedgerDeps)
   return out;
 }
 
+const receiptKey = (id: string) => `application.${id}.receipt`;
+const linkKey = (id: string) => `application.${id}.link`;
+/** What an earlier request under these keys stored, by key. */
+async function answered(tx: Tx, h: TenantHandle, userId: string, keys: string[]) {
+  if (!keys.length) return new Map<string, unknown>();
+  const rows = await tx
+    .select({ key: ledgerRequests.key, response: ledgerRequests.response })
+    .from(ledgerRequests)
+    .where(
+      and(
+        eq(ledgerRequests.tenantId, h.tenantId),
+        eq(ledgerRequests.userId, userId),
+        inArray(ledgerRequests.key, keys),
+      ),
+    );
+  return new Map(rows.map((r) => [r.key, r.response]));
+}
+
+/**
+ * Files what an interruption between the confirmation and its file left out. A receipt the owner
+ * removed later was filed, so it does not come back. Sends nothing.
+ */
+export async function fileMissingReceipts(
+  h: TenantHandle,
+  userId: string,
+  root: string,
+  deps: LedgerDeps,
+): Promise<{ id: string; filed: boolean }[]> {
+  const out: { id: string; filed: boolean }[] = [];
+  for (const a of await listAttempts(h, userId)) {
+    if (!a.receipt_missing) continue;
+    const filed = await fileReceipt(h, userId, root, a.id, deps).then(
+      () => true,
+      () => false,
+    );
+    out.push({ id: a.id, filed });
+  }
+  return out;
+}
+
 /** Files the receipt of an acknowledged attempt beside its history entry, once. */
 export async function fileReceipt(
   h: TenantHandle,
@@ -712,11 +815,45 @@ export async function fileReceipt(
   id: string,
   deps: LedgerDeps,
 ): Promise<string> {
-  const { a, p } = await h.run(async (tx) => {
+  const { a, p, before } = await h.run(async (tx) => {
     const a = await attempt(tx, h, userId, id);
-    return { a, p: await packet(tx, h, userId, a.packetId) };
+    return {
+      a,
+      p: await packet(tx, h, userId, a.packetId),
+      before: await answered(tx, h, userId, [receiptKey(id), linkKey(id)]),
+    };
   });
   if (a.state !== 'acknowledged' || !a.activityId) throw new ApplicationRefusedError('wrong_state');
+  // The file may be there from before an interruption, perhaps worded by an earlier version.
+  const stored = before.get(receiptKey(id)) as { evidence_id: string } | undefined;
+  if (stored && before.has(linkKey(id))) return stored.evidence_id;
+  const r = a.receipt as Receipt;
+  const evidence_id = stored?.evidence_id ?? (await storeReceipt(h, userId, root, a, p, deps));
+  await linkEvidence(
+    h,
+    userId,
+    a.activityId,
+    {
+      idempotency_key: linkKey(id),
+      evidence_id,
+      purpose: 'confirmation',
+      attestation:
+        r.via === 'response'
+          ? 'WoMA wrote down what the receiving site answered to this attempt.'
+          : 'You entered this message about the attempt. WoMA did not receive it itself.',
+    },
+    deps,
+  );
+  return evidence_id;
+}
+async function storeReceipt(
+  h: TenantHandle,
+  userId: string,
+  root: string,
+  a: AttemptRow,
+  p: PacketRow,
+  deps: LedgerDeps,
+): Promise<string> {
   const r = a.receipt as Receipt;
   const b = bodyOf(p);
   const text = [
@@ -727,7 +864,7 @@ export async function fileReceipt(
     `Packet: revision ${p.revision}, SHA-256 ${p.sha256}`,
     `Resume: SHA-256 ${b.resume.sha256}`,
     `Sent: ${a.sendingAt!.toISOString()}`,
-    `Confirmed: ${r.at}, by ${r.via === 'response' ? 'the answer of the form' : 'a message'}`,
+    `Confirmed: ${r.at}, by ${r.via === 'response' ? 'the answer of the form' : 'a message the owner entered'}`,
     `Receipt number: ${r.receipt_id ?? 'none given'}`,
     '',
     r.text,
@@ -740,24 +877,12 @@ export async function fileReceipt(
     root,
     staged,
     {
-      idempotency_key: `application.${a.id}.receipt`,
+      idempotency_key: receiptKey(a.id),
       domain: 'employment',
       label: 'receipt',
       display_name: 'application-receipt.txt',
       acquired_at: r.at,
       source_ref: `attempt ${a.id}`,
-    },
-    deps,
-  );
-  await linkEvidence(
-    h,
-    userId,
-    a.activityId,
-    {
-      idempotency_key: `application.${a.id}.link`,
-      evidence_id,
-      purpose: 'confirmation',
-      attestation: 'WoMA wrote down what the receiving site answered to this attempt.',
     },
     deps,
   );
@@ -784,6 +909,13 @@ export async function listAttempts(h: TenantHandle, userId: string) {
       .from(applicationEvents)
       .where(mine(applicationEvents, h, userId))
       .orderBy(asc(applicationEvents.sequence));
+    const acknowledged = rows.filter(({ a }) => a.state === 'acknowledged');
+    const linked = await answered(
+      tx,
+      h,
+      userId,
+      acknowledged.map(({ a }) => linkKey(a.id)),
+    );
     return rows.map(({ a, p }) => ({
       id: a.id,
       lead_id: p.leadId,
@@ -796,6 +928,7 @@ export async function listAttempts(h: TenantHandle, userId: string) {
       sending_at: a.sendingAt?.toISOString() ?? null,
       receipt: a.receipt as Receipt | null,
       activity_id: a.activityId,
+      receipt_missing: a.state === 'acknowledged' && !linked.has(linkKey(a.id)),
       events: events
         .filter((e) => e.attemptId === a.id)
         .map((e) => ({ state: e.state as AttemptState, detail: e.detail, at: e.at.toISOString() })),
@@ -835,17 +968,7 @@ export async function listPackets(h: TenantHandle, userId: string, deps: LedgerD
       .select({ id: applicationAttempts.openingId })
       .from(applicationAttempts)
       .where(and(mine(applicationAttempts, h, userId), ne(applicationAttempts.state, 'not_sent')));
-    const words = await tx
-      .select()
-      .from(applicationAuthorizations)
-      .where(
-        and(
-          mine(applicationAuthorizations, h, userId),
-          isNull(applicationAuthorizations.revokedAt),
-          gt(applicationAuthorizations.expiresAt, deps.now()),
-        ),
-      )
-      .orderBy(desc(applicationAuthorizations.expiresAt));
+    const words = await liveWords(tx, h, userId, deps.now());
     const gone = new Set(taken.map((t) => t.id));
     return packets
       .filter((p) => !gone.has(p.openingId))

@@ -30,6 +30,7 @@ import {
 import type { TenantHandle, Tx } from '../client';
 import {
   applicationAttempts,
+  applicationPackets,
   ledgerActivities,
   ledgerEvents,
   ledgerOpportunities,
@@ -328,8 +329,6 @@ export async function recordInTx(
   issues.push(...checked.issues);
   if (issues.length) throw new LedgerValidationError(issues);
 
-  if (extra.actor !== 'agent' && domain === 'employment')
-    await refuseOpenAttempt(tx, tenantId, userId, input);
   const place = await resolvePlace(tx, tenantId, userId, input, type, variant, issues);
   if (issues.length) throw new LedgerValidationError(issues);
 
@@ -382,6 +381,8 @@ export async function recordInTx(
     importBatchId: extra.importBatchId ?? null,
     ...eventColumns(facts, occurred),
   });
+  if (extra.actor !== 'agent')
+    await refuseOpenAttempt(tx, tenantId, userId, activityId, input.kind, true);
   return {
     activity_id: activityId,
     event_id: eventId,
@@ -396,26 +397,34 @@ export async function recordInTx(
 
 /**
  * An application this machine is sending, or may have sent, is not entered a second time by hand.
- * Both take the ledger lock, so whichever comes second sees the other.
+ * Asked after the change, in its transaction, so it goes by the posting the entry has now, whether
+ * the entry names it or inherits it from its opening. A refusal undoes the change. Both sides take
+ * the ledger lock, so whichever comes second sees the other. `tried`: a try that failed counts too.
  */
 async function refuseOpenAttempt(
   tx: Tx,
   tenantId: string,
   userId: string,
-  input: RecordActivityInput,
+  activityId: string,
+  kind: ActivityKind,
+  tried: boolean,
 ): Promise<void> {
-  if (input.kind !== 'application' && input.kind !== 'attempt') return;
-  const n = input.new_opportunity;
-  const url = n?.url ?? input.facts.posting_url;
-  if (!url && !(n?.ats && n.ats_job_id)) return;
-  const key = dedupeKey({ ats: n?.ats ?? null, atsJobId: n?.ats_job_id ?? null, url: url ?? '' });
+  if (kind !== 'application' && kind !== 'attempt') return;
   const attempts = await tx
     .select({
       id: applicationAttempts.id,
       state: applicationAttempts.state,
       key: applicationAttempts.postingKey,
+      about: applicationPackets.body,
     })
     .from(applicationAttempts)
+    .innerJoin(
+      applicationPackets,
+      and(
+        eq(applicationPackets.tenantId, applicationAttempts.tenantId),
+        eq(applicationPackets.id, applicationAttempts.packetId),
+      ),
+    )
     .where(
       and(
         eq(applicationAttempts.tenantId, tenantId),
@@ -423,8 +432,41 @@ async function refuseOpenAttempt(
         inArray(applicationAttempts.state, ['reserved', 'sending', 'unknown']),
       ),
     );
-  // An entry may know the number of a posting and not its board.
-  const open = attempts.find((a) => sameJobKey(a.key, key));
+  if (!attempts.length) return;
+  const [entry] = await employmentPostings(tx, tenantId, userId, activityId);
+  if (!entry || entry.voided || (!tried && entry.result === 'failed')) return;
+  const [role] = await tx
+    .select({
+      title: ledgerOpportunities.roleTitle,
+      label: ledgerOpportunities.label,
+      matchKey: ledgerOpportunities.matchKey,
+      employer: ledgerOrganizations.normalizedName,
+    })
+    .from(ledgerOpportunities)
+    .leftJoin(
+      ledgerOrganizations,
+      and(
+        eq(ledgerOrganizations.tenantId, ledgerOpportunities.tenantId),
+        eq(ledgerOrganizations.id, ledgerOpportunities.organizationId),
+      ),
+    )
+    .where(
+      and(
+        eq(ledgerOpportunities.tenantId, tenantId),
+        eq(ledgerOpportunities.id, entry.opportunity_id),
+      ),
+    );
+  const open = attempts.find((a) => {
+    // An entry may know the number of a posting and not its board.
+    if (entry.key) return sameJobKey(a.key, entry.key);
+    // One without any posting is told apart by its role, as it is before sending.
+    const b = a.about as { employer: string; title: string };
+    return (
+      role!.matchKey === null &&
+      role!.employer === normalizeName(b.employer) &&
+      normalizeName(role!.title ?? role!.label) === normalizeName(b.title)
+    );
+  });
   if (!open) return;
   throw new LedgerConflictError(
     'attempt_open',
@@ -879,6 +921,7 @@ export async function correctActivity(
       input.reason,
       deps,
     );
+    await refuseOpenAttempt(tx, handle.tenantId, userId, activity.id, activity.kind, false);
     const result: RevisionResult = {
       activity_id: activity.id,
       event_id: eventId,
@@ -931,6 +974,8 @@ function voidOrRestore(op: 'void' | 'restore') {
         input.reason,
         deps,
       );
+      if (op === 'restore')
+        await refuseOpenAttempt(tx, handle.tenantId, userId, activity.id, activity.kind, false);
       const result: RevisionResult = {
         activity_id: activity.id,
         event_id: eventId,

@@ -90,5 +90,5 @@ export async function readyOwner(o: Owner, root: string, deps: Deps, at = GREENH
   const world = await verifyAll(o, deps, lead, at);
   const decision = await verification.verify(o.handle, o.userId, lead.id, deps);
   if (decision.standing !== 'verified') throw new Error(JSON.stringify(decision.result));
-  return { lead, world, resume };
+  return { lead, world, resume, decision: decision.id };
 }

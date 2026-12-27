@@ -74,10 +74,25 @@ export function applicationRoutes(filesDir: string | null | undefined): Hono<Per
     const said = Settle.parse(await jsonBody(c));
     return answer(c, async () => {
       const state = await applications.settleByOwner(handle, userId, id(c), said, deps(c));
-      if (state === 'acknowledged' && filesDir)
-        await applications.fileReceipt(handle, userId, filesDir, id(c), deps(c));
-      return { state };
+      if (state !== 'acknowledged' || !filesDir) return { state };
+      // The entry is in the history by now. A file that fails here can be made up for below.
+      const receipt_filed = await applications
+        .fileReceipt(handle, userId, filesDir, id(c), deps(c))
+        .then(
+          () => true,
+          () => false,
+        );
+      return { state, receipt_filed };
     });
+  });
+  // For an attempt that was received and whose receipt was left out. Files it once.
+  r.post('/attempts/:id/receipt', async (c) => {
+    const { handle, userId } = c.get('session');
+    if (!filesDir)
+      return c.json({ code: 'no_files', message: 'This server has no place for files.' }, 409);
+    return answer(c, async () => ({
+      evidence_id: await applications.fileReceipt(handle, userId, filesDir, id(c), deps(c)),
+    }));
   });
   return r;
 }

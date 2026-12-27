@@ -228,13 +228,14 @@ describe('upgrade of an instance already in use', () => {
         });
         const o = { id: handle.tenantId, handle, userId: user.id };
         const deps = { now: () => new Date('2026-12-21T18:00:00Z'), filesDir: root };
-        // Today's code asks whether an attempt is open. An empty stand-in answers for older schemas.
+        // Today's code asks whether an attempt is open. Empty stand-ins answer for older schemas.
         await pool.query(
-          `create table application_attempts (id uuid, tenant_id uuid, user_id uuid, posting_key text, state text);
-           grant select on application_attempts to wma_app`,
+          `create table application_attempts (id uuid, tenant_id uuid, user_id uuid, packet_id uuid, posting_key text, state text);
+           create table application_packets (id uuid, tenant_id uuid, body jsonb);
+           grant select on application_attempts, application_packets to wma_app`,
         );
         await seedOracle(o, root, deps);
-        await pool.query('drop table application_attempts');
+        await pool.query('drop table application_attempts, application_packets');
         await reports.createReport(
           handle,
           user.id,
