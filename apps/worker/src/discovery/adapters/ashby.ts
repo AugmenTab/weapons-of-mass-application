@@ -1,55 +1,57 @@
 import { Candidate } from '@wma/shared';
 import { boardApiUrl, boardPublicUrl } from '@wma/discovery';
-import { htmlToText, toIso } from '../text';
+import { z } from 'zod';
+import { eitherText, toIso } from '../text';
 import type { SourceAdapter } from '../types';
-import { sweepBoards } from './board';
+import { readRows, sweepBoards } from './board';
 
-interface AshbyJob {
-  id: string;
-  title?: string;
-  location?: string;
-  isRemote?: boolean;
-  isListed?: boolean;
-  jobUrl?: string;
-  publishedAt?: string;
-  descriptionPlain?: string;
-  descriptionHtml?: string;
-  compensation?: { compensationTierSummary?: string; scrapeableCompensationSalarySummary?: string };
-}
+const Text = z.string().nullish();
+const Job = z.object({
+  id: z.string(),
+  title: z.string(),
+  location: Text,
+  isRemote: z.boolean().nullish(),
+  isListed: z.boolean().nullish(),
+  jobUrl: Text,
+  publishedAt: Text,
+  descriptionPlain: Text,
+  descriptionHtml: Text,
+  compensation: z
+    .object({ compensationTierSummary: Text, scrapeableCompensationSalarySummary: Text })
+    .nullish(),
+});
 
 export const ashbyAdapter: SourceAdapter = {
   id: 'ashby',
   fetch: (ctx) =>
     sweepBoards('ashby', ctx, async (board) => {
-      const body = await ctx.http.json<{ jobs?: AshbyJob[] }>(
+      const body = await ctx.http.json<{ jobs?: unknown } | null>(
         boardApiUrl('ashby', board.boardSlug, { full: true, region: board.region }),
       );
-      const out: Candidate[] = [];
-      for (const j of body.jobs ?? []) {
-        if (!j.id || !j.title || j.isListed === false) continue;
-        out.push(
-          Candidate.parse({
-            source: 'ashby',
-            title: j.title,
-            companyName: board.companyName,
-            companyId: board.companyId,
-            url: j.jobUrl ?? `${boardPublicUrl('ashby', board.boardSlug)}/${j.id}`,
-            ats: 'ashby',
-            atsJobId: j.id.toLowerCase(),
-            description:
-              j.descriptionPlain ?? (j.descriptionHtml ? htmlToText(j.descriptionHtml) : null),
-            location: j.location ?? null,
-            postedAt: toIso(j.publishedAt),
-            raw: {
-              pay:
-                j.compensation?.scrapeableCompensationSalarySummary ??
-                j.compensation?.compensationTierSummary ??
-                null,
-              isRemote: j.isRemote ?? null,
-            },
-          }),
-        );
-      }
-      return out;
+      return readRows(board, body?.jobs, (row) => {
+        // The employer took it off the board. A direct link may still work; it is not offered.
+        if ((row as { isListed?: unknown } | null)?.isListed === false) return null;
+        const j = Job.parse(row);
+        const candidate = Candidate.parse({
+          source: 'ashby',
+          title: j.title,
+          companyName: board.companyName,
+          companyId: board.companyId,
+          url: j.jobUrl ?? `${boardPublicUrl('ashby', board.boardSlug)}/${j.id}`,
+          ats: 'ashby',
+          atsJobId: j.id.toLowerCase(),
+          description: eitherText(j.descriptionPlain, j.descriptionHtml),
+          location: j.location ?? null,
+          postedAt: toIso(j.publishedAt),
+          raw: {
+            pay:
+              j.compensation?.scrapeableCompensationSalarySummary ??
+              j.compensation?.compensationTierSummary ??
+              null,
+            isRemote: j.isRemote ?? null,
+          },
+        });
+        return { candidate, hosted: j.jobUrl };
+      });
     }),
 };

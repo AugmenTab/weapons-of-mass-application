@@ -23,7 +23,8 @@ const decoded = (s: string): string | null => {
 const VENDOR = /(?:^|\.)(?:greenhouse\.io|lever\.co|ashbyhq\.com)$/;
 const BOARDS =
   /^(?:(?:job-)?boards(\.eu)?\.(greenhouse)\.io|jobs(\.eu)?\.(lever)\.co|jobs\.(ashby)hq\.com)$/;
-const JOB_FIELD =
+/** Query fields that number a posting. */
+export const JOB_FIELD =
   /^(?:gh_jid|(?:(?:job|req|requisition|posting|opening|vacancy)[_-]?)?id|job|req)$/i;
 const SLUG = /^[\p{L}\p{N}][\p{L}\p{N} ._&+'-]*$/u;
 
@@ -33,6 +34,12 @@ export interface BoardAddress {
   /** The posting the address names. Null for the board itself. */
   posting: string | null;
 }
+
+/** Whether an address is on a host that Ashby, Greenhouse and Lever share between employers. */
+export const onSharedBoard = (url: string): boolean => {
+  const u = parse(url);
+  return u !== null && BOARDS.test(bare(u.hostname));
+};
 
 /** The one step a board may add behind a posting: its own application form. */
 const FORM: Record<string, string> = { lever: 'apply', ashby: 'application' };

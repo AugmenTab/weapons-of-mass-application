@@ -37,6 +37,13 @@ export interface SourceResult {
   /** Short reason for partial/unavailable (no secrets, no response bodies). */
   detail?: string;
   failedBoards?: string[];
+  /**
+   * Boards that answered with listings that could not be read. What is missing from their results
+   * may still be open, so it is never taken as removed.
+   */
+  incompleteBoards?: string[];
+  /** Links to a board that do not say clearly which posting they mean. */
+  unclearLinks?: number;
 }
 
 /** One discovery source. Adapters never throw for source failures: they report a status. */

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RecordActivityRequest } from '@wma/shared';
-import { ledger } from '../src';
+import { leads, ledger } from '../src';
 import { pgErrorMessage, setupEnv, type TestEnv } from './helpers';
 
 let env: TestEnv;
@@ -446,7 +446,7 @@ describe('ledger commands: identity, replay, corrections', () => {
     expect(subs).toHaveLength(2);
     // Suppression sees the undated Greenhouse submission, with or without tracking.
     const keys = await ledger.listLedgerSubmittedJobKeys(t.handle, t.userId);
-    expect(keys).toContain('greenhouse:4012345');
+    expect(keys).toContain('greenhouse:acorn/4012345');
   });
 
   it('drafts, failed or unconfirmed attempts and voided applications never suppress', async () => {
@@ -496,7 +496,64 @@ describe('ledger commands: identity, replay, corrections', () => {
       deps,
     );
     expect(kept.revision).toBe(1);
-    expect(await ledger.listLedgerSubmittedJobKeys(t.handle, t.userId)).toEqual(['greenhouse:5']);
+    expect(await ledger.listLedgerSubmittedJobKeys(t.handle, t.userId)).toEqual([
+      'greenhouse:elm/5',
+    ]);
+  });
+
+  it('a submission marks leads on that posting, under any of its addresses, and on no other', async () => {
+    const gh = (board: string) => `https://boards.greenhouse.io/${board}/jobs/42`;
+    const indeed = (id: string) => `https://www.indeed.com/viewjob?jk=${id.repeat(16)}`;
+    const hn = (id: number) => `https://news.ycombinator.com/item?id=${id}`;
+    for (const [submitted, alias, others] of [
+      [gh('elm'), gh('%65lm'), [gh('oak'), gh('elm').replace('boards.', 'boards.eu.')]],
+      [indeed('a'), indeed('a').replace('viewjob', 'rc/clk'), [indeed('b')]],
+      [hn(20), `${hn(20)}#x`, [hn(21)]],
+    ] as const) {
+      const t = await env.makeTenant();
+      const opening = { role_title: 'Engineer', url: submitted };
+      await ledger.recordActivity(t.handle, t.userId, app({ new_opportunity: opening }), deps);
+      const repeat = (url: string) => leads.findDuplicate(t.handle, t.userId, randomUUID(), [url]);
+      expect(await repeat(alias)).toEqual({ kind: 'submitted', reference: 'history' });
+      for (const url of others) expect([url, await repeat(url)]).toEqual([url, null]);
+      // The same between two leads.
+      const seen = await leads.createLead(
+        t.handle,
+        t.userId,
+        {
+          request_key: k(),
+          label: 'Other',
+          context: {
+            type: 'employment',
+            variant: 'primary',
+            engagement: 'employee',
+            channel: 'board',
+          },
+          source: { role: 'unknown', url: others[0] },
+        },
+        { now: () => new Date() },
+      );
+      expect(await repeat(others[0])).toEqual({ kind: 'other_lead', reference: seen.id });
+    }
+    // With an address beside the number, the board is known.
+    const w = await env.makeTenant();
+    const both = {
+      role_title: 'Engineer',
+      ats: 'greenhouse' as const,
+      ats_job_id: '42',
+      url: gh('elm'),
+    };
+    await ledger.recordActivity(w.handle, w.userId, app({ new_opportunity: both }), deps);
+    const of = (url: string) => leads.findDuplicate(w.handle, w.userId, randomUUID(), [url]);
+    expect([(await of(gh('elm')))?.kind, await of(gh('oak'))]).toEqual(['submitted', null]);
+    // Only provider and number were recorded: which board is not known, so any may be the one.
+    const t = await env.makeTenant();
+    const opening = { role_title: 'Engineer', ats: 'greenhouse' as const, ats_job_id: '42' };
+    await ledger.recordActivity(t.handle, t.userId, app({ new_opportunity: opening }), deps);
+    for (const url of [gh('elm'), gh('oak')])
+      expect(await leads.findDuplicate(t.handle, t.userId, randomUUID(), [url])).toMatchObject({
+        kind: 'submitted',
+      });
   });
 
   it('stale corrections conflict; corrections, voids and restores append; the cursor freezes history', async () => {

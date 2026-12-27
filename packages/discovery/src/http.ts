@@ -105,6 +105,8 @@ export function createHttp(options: HttpOptions = {}): Http {
       let lastError: HttpError | null = null;
       for (let attempt = 0; attempt <= retries; attempt++) {
         if (attempt > 0) await sleep(backoffMs * 2 ** (attempt - 1));
+        // A stop that arrives while waiting wins over the request and over every retry.
+        assertExternalCapability('external_read');
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {

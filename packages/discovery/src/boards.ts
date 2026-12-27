@@ -18,14 +18,15 @@ export interface Board {
 const regional = (ats: AtsId, region: BoardRegion): BoardRegion => (ats === 'ashby' ? '' : region);
 
 export function boardPublicUrl(ats: AtsId, slug: string, region: BoardRegion = ''): string {
+  const s = encodeURIComponent(slug);
   const eu = regional(ats, region) === 'eu';
   switch (ats) {
     case 'greenhouse':
-      return `https://${eu ? 'boards.eu' : 'boards'}.greenhouse.io/${slug}`;
+      return `https://${eu ? 'boards.eu' : 'boards'}.greenhouse.io/${s}`;
     case 'lever':
-      return `https://${eu ? 'jobs.eu' : 'jobs'}.lever.co/${slug}`;
+      return `https://${eu ? 'jobs.eu' : 'jobs'}.lever.co/${s}`;
     case 'ashby':
-      return `https://jobs.ashbyhq.com/${slug}`;
+      return `https://jobs.ashbyhq.com/${s}`;
   }
 }
 
@@ -69,6 +70,11 @@ export function parseBoardUrl(
   if (!hit) return null;
   let slug = u.pathname.split('/').filter(Boolean)[0];
   if (hit.ats === 'greenhouse' && slug === 'embed') slug = u.searchParams.get('for') ?? undefined;
+  try {
+    slug = slug && decodeURIComponent(slug);
+  } catch {
+    return null;
+  }
   if (!slug || !/^[a-z0-9][a-z0-9_.-]*$/i.test(slug)) return null;
   return {
     ats: hit.ats,

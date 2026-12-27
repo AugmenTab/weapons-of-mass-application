@@ -2038,6 +2038,131 @@ export const leadAttempts = pgTable(
   ],
 );
 
+// ---------------------------------------------------------------------------------------------
+// Discovery (phase 06A). Runs that read public sources, and what each source answered.
+// ---------------------------------------------------------------------------------------------
+
+/** One run. A scheduled one belongs to a slot, such as `2026-12-26 08:00 America/Chicago`. */
+export const discoveryRuns = pgTable(
+  'discovery_runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    slot: text('slot'),
+    status: text('status').notNull().default('running'),
+    leaseToken: uuid('lease_token').notNull(),
+    leaseUntil: timestamp('lease_until', { withTimezone: true }).notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+  },
+  (t) => [
+    userRef(t),
+    unique('discovery_runs_tenant_id_key').on(t.tenantId, t.id),
+    uniqueIndex('discovery_runs_one_running')
+      .on(t.tenantId, t.userId)
+      .where(sql`${t.status} = 'running'`),
+    uniqueIndex('discovery_runs_slot_done')
+      .on(t.tenantId, t.userId, t.slot)
+      .where(sql`${t.status} in ('finished','partial')`),
+    check(
+      'discovery_runs_status_check',
+      sql`${t.status} in ('running','finished','partial','stopped','failed','abandoned')`,
+    ),
+  ],
+);
+
+/** What one source answered in one run. */
+export const discoveryOutcomes = pgTable(
+  'discovery_outcomes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    runId: uuid('run_id').notNull(),
+    source: text('source').notNull(),
+    status: text('status').notNull(),
+    detail: text('detail'),
+    counts: jsonb('counts').notNull(),
+    /** Leads that need a look: new, changed, missing or unresolved. */
+    items: jsonb('items').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('discovery_outcomes_source_key').on(t.tenantId, t.runId, t.source),
+    foreignKey({
+      columns: [t.tenantId, t.runId],
+      foreignColumns: [discoveryRuns.tenantId, discoveryRuns.id],
+    }),
+    check(
+      'discovery_outcomes_status_check',
+      sql`${t.status} in ('ok','partial','failed','stale','missing')`,
+    ),
+  ],
+);
+
+/**
+ * The one name of a posting, whatever address led to it: `greenhouse-eu:acme/42`, `linkedin:7`.
+ * Points at the lead source that holds its texts.
+ */
+export const discoveryAliases = pgTable(
+  'discovery_aliases',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    key: text('key').notNull(),
+    /** The board it is on, when one can be read. */
+    board: text('board'),
+    sourceId: uuid('source_id').notNull(),
+    /** Whether the board had it when it was last read. `unresolved`: it was only named so far. */
+    state: text('state').notNull(),
+    /** Digest of the last text a source gave in full, without credentials. Null before the first. */
+    contentSha256: text('content_sha256'),
+    firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    userRef(t),
+    unique('discovery_aliases_key').on(t.tenantId, t.userId, t.key),
+    foreignKey({
+      columns: [t.tenantId, t.sourceId],
+      foreignColumns: [leadSources.tenantId, leadSources.id],
+    }),
+    check('discovery_aliases_state_check', sql`${t.state} in ('listed','missing','unresolved')`),
+  ],
+);
+
+/** Alert messages that were read, by digest only. */
+export const discoveryReceipts = pgTable(
+  'discovery_receipts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    digest: text('digest').notNull(),
+    runId: uuid('run_id').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('discovery_receipts_digest_key').on(t.tenantId, t.userId, t.digest),
+    foreignKey({
+      columns: [t.tenantId, t.runId],
+      foreignColumns: [discoveryRuns.tenantId, discoveryRuns.id],
+    }),
+  ],
+);
+
 /** An employer or client, kept apart from boards and agencies. */
 export const organizations = pgTable(
   'organizations',

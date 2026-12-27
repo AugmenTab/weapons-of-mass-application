@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   Candidate,
   dedupeKey,
+  hasJobKey,
   Judgment,
   JudgmentJsonSchema,
   normalizeJobUrl,
   parseAtsJobUrl,
+  readAtsLink,
+  sameJobKey,
   PendingReason,
 } from '../src';
 
@@ -143,7 +146,7 @@ describe('parseAtsJobUrl and dedupeKey', () => {
     ).toBeNull();
     // two embedded applications are two keys, and they agree with the board's own URL for the job
     const other = 'https://boards.greenhouse.io/embed/job_app?for=acme&token=67890';
-    expect(dedupeKey({ url: embed })).toBe('greenhouse:12345');
+    expect(dedupeKey({ url: embed })).toBe('greenhouse:acme/12345');
     expect(dedupeKey({ url: other })).not.toBe(dedupeKey({ url: embed }));
     expect(dedupeKey({ url: embed })).toBe(
       dedupeKey({ url: 'https://boards.greenhouse.io/acme/jobs/12345' }),
@@ -178,12 +181,113 @@ describe('parseAtsJobUrl and dedupeKey', () => {
     });
     const hn = dedupeKey({ url: 'https://job-boards.greenhouse.io/acme/jobs/99?utm_source=hn' });
     expect(hn).toBe(board);
-    expect(board).toBe('greenhouse:99');
+    expect(board).toBe('greenhouse:acme/99');
   });
 
   it('falls back to the normalized URL', () => {
     expect(dedupeKey({ url: 'https://Example.com/jobs/7/?utm_medium=x#top' })).toBe(
       'https://example.com/jobs/7',
     );
+  });
+});
+
+describe('one identity for a posting', () => {
+  const key = (url: string) => dedupeKey({ url });
+  const uuid = '0a1b2c3d-1111-2222-3333-444455556666';
+  const HEX = 'a204bb4aacc24d63';
+  it.each([
+    // Unrelated jobs.
+    [
+      `https://www.indeed.com/viewjob?jk=${HEX}`,
+      'https://www.indeed.com/viewjob?jk=b204bb4aacc24d63',
+      false,
+    ],
+    ['https://news.ycombinator.com/item?id=20', 'https://news.ycombinator.com/item?id=21', false],
+    ['https://www.linkedin.com/jobs/view/12', 'https://www.linkedin.com/jobs/view/13', false],
+    [
+      'https://boards.greenhouse.io/acme/jobs/42',
+      'https://boards.greenhouse.io/other/jobs/42',
+      false,
+    ],
+    [
+      'https://boards.greenhouse.io/acme/jobs/42',
+      'https://boards.eu.greenhouse.io/acme/jobs/42',
+      false,
+    ],
+    ['https://acme.example/jobs?id=1', 'https://acme.example/jobs?id=2', false],
+    ['https://www.indeed.com/viewjob?tk=a', 'https://www.indeed.com/viewjob?tk=b', false],
+    [
+      'https://boards.greenhouse.io/acme/jobs/42/jobs/43',
+      'https://boards.greenhouse.io/acme/jobs/42',
+      false,
+    ],
+    [
+      'https://www.linkedin.com/jobs/view/12?currentJobId=13',
+      'https://www.linkedin.com/jobs/view/12',
+      false,
+    ],
+    // One job under several addresses.
+    [
+      `https://uk.indeed.com/rc/clk?jk=${HEX}&tk=x`,
+      `https://www.indeed.com/jobs?q=a&vjk=${HEX}`,
+      true,
+    ],
+    [
+      'https://news.ycombinator.com/item?id=20&utm_source=x',
+      'https://news.ycombinator.com/item?id=20',
+      true,
+    ],
+    [
+      'https://www.linkedin.com/comm/jobs/view/tools-engineer-12/?trackingId=x',
+      'https://linkedin.com/jobs/search?currentJobId=12',
+      true,
+    ],
+    [
+      'https://job-boards.greenhouse.io/Acme/jobs/42?gh_src=x',
+      'https://boards.greenhouse.io/embed/job_app?for=acme&token=42',
+      true,
+    ],
+    [
+      `https://jobs.lever.co/acme/${uuid}/apply`,
+      `https://jobs.lever.co/acme/${uuid.toUpperCase()}`,
+      true,
+    ],
+    [
+      'https://boards.greenhouse.io/%6Auniper/jobs/42',
+      'https://boards.greenhouse.io/juniper/jobs/42',
+      true,
+    ],
+    [
+      `https://jobs.ashbyhq.com/Juniper%20Co/${uuid}`,
+      `https://jobs.ashbyhq.com/juniper%20co/${uuid}/application`,
+      true,
+    ],
+    ['https://acme.example/jobs?id=1&utm_source=x', 'https://acme.example/jobs?id=1', true],
+  ])('%s and %s: %s', (a, b, same) => {
+    expect([sameJobKey(key(a), key(b)), key(a) === key(b)]).toEqual([same, same]);
+  });
+  it('fits a number without a board to any board, and never two boards to each other', () => {
+    const bare = dedupeKey({ ats: 'greenhouse', atsJobId: '42', url: '' });
+    expect(bare).toBe('greenhouse:42');
+    for (const k of ['greenhouse:acme/42', 'greenhouse-eu:other/42', 'greenhouse:42'])
+      expect([sameJobKey(bare, k), hasJobKey([k], bare)]).toEqual([true, true]);
+    for (const k of ['greenhouse:acme/421', 'lever:acme/42', 'greenhouse:43'])
+      expect(sameJobKey(bare, k)).toBe(false);
+    expect(sameJobKey('greenhouse:acme/42', 'greenhouse:other/42')).toBe(false);
+  });
+  it('reads no posting from an address that names two or none', () => {
+    for (const url of [
+      'https://boards.greenhouse.io/juniper/jobs/42/jobs/43',
+      'https://boards.greenhouse.io/juniper/jobs/42?gh_jid=43',
+      `https://jobs.lever.co/juniper/${uuid}/${uuid}`,
+      'https://jobs.ashbyhq.com/juniper/not-a-number',
+    ])
+      expect([parseAtsJobUrl(url), readAtsLink(url)]).toEqual([null, 'unresolved']);
+    for (const url of [
+      'https://boards.greenhouse.io/juniper',
+      'https://jobs.lever.co/',
+      'https://juniper.example/jobs/42',
+    ])
+      expect(readAtsLink(url)).toBeNull();
   });
 });

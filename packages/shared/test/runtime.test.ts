@@ -23,6 +23,28 @@ describe('runtime mode contract (00.2)', () => {
     expect(view.allowed).toEqual([...LOCAL_CAPABILITIES]);
   });
 
+  it('discover reads public sources and can do nothing else', () => {
+    const env = { WMA_MODE: 'discover', WMA_HOME: '/tmp/x' };
+    const rt = resolveRuntime(env);
+    expect(EXTERNAL_CAPABILITIES.filter((c) => rt.capabilities[c])).toEqual([
+      'external_read',
+      'lead_fetch',
+      'scheduler_dispatch',
+    ]);
+    for (const c of [
+      'model_call',
+      'mailbox_poll',
+      'outbound_email',
+      'browser_action',
+      'job_board_write',
+    ] as const)
+      expect(() => assertExternalCapability(c, env)).toThrow(CapabilityDeniedError);
+    expect(() => assertExternalCapability('external_read', { ...env, WMA_STOP: '1' })).toThrow(
+      CapabilityDeniedError,
+    );
+    expect(() => resolveRuntime({ WMA_MODE: 'discover' })).toThrow(RuntimeConfigError);
+  });
+
   it('covers the commercial and lead denials named by the handoff', () => {
     for (const c of [
       'lead_fetch',

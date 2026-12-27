@@ -76,6 +76,8 @@ test('02-H: the commercial history is separate and private', async ({ page }) =>
   await signIn(page);
   await page.goto('/reports');
   await page.getByRole('link', { name: 'Commercial (private)' }).click();
+  // The employment page has the same fields and stays until this one has loaded.
+  await expect(page.getByRole('heading', { name: 'Commercial history (private)' })).toBeVisible();
   await page.getByLabel('From').fill('2026-12-13');
   await page.getByLabel('To (inclusive)').fill('2026-12-19');
   await page.getByRole('button', { name: 'Prepare report' }).click();

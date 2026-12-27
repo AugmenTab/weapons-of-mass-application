@@ -4,9 +4,11 @@
  * what it saw the first time and compare the second.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import pg from 'pg';
+import { REPO_ROOT } from './instance';
 import { ownerUrl, personalPaths, readPersonalConfig } from './paths';
 
 /** The synthetic legacy history from the db test fixtures (no real applications). */
@@ -757,5 +759,121 @@ export const verificationSuite: PersonalSuite = async (ctx) => {
     'restored verification matches: records, link history and decisions, and computes again the same',
     fp.digest === verified.digest && same && (await reproduces()),
     `${fp.counts.verification_checks} checks, ${fp.counts.verification_decisions} decisions`,
+  );
+};
+
+const DISCOVERY_TABLES = [
+  'discovery_runs',
+  'discovery_outcomes',
+  'discovery_aliases',
+  'discovery_receipts',
+];
+const found: { digest?: string; text?: string } = {};
+/** The public interfaces a run may ask. Everything else is a failure of this suite. */
+const PUBLIC = new Set([
+  'boards-api.greenhouse.io',
+  'api.lever.co',
+  'api.ashbyhq.com',
+  'hacker-news.firebaseio.com',
+]);
+
+/**
+ * 06: after the two runs of the browser check, the same answers again add no lead and no text. The
+ * real command, with the network cut, asks only public interfaces and loses nothing. A stop flag
+ * keeps it from asking at all. What was found survives a restart and a restore.
+ */
+export const discoverySuite: PersonalSuite = async (ctx) => {
+  const { check } = ctx;
+  const D = '/api/discovery';
+  let call = api(ctx.url, await session(ctx.url, ctx.secretFile));
+  if (ctx.phase === 'original') {
+    const root = dirname(ctx.home);
+    const worker = join(REPO_ROOT, 'apps/worker');
+    const node = (args: string[], env: Record<string, string> = {}) =>
+      spawnSync(process.execPath, ['--import', 'tsx', ...args], {
+        cwd: worker,
+        encoding: 'utf8',
+        timeout: 120_000,
+        env: {
+          PATH: process.env.PATH,
+          HOME: root,
+          WMA_MODE: 'discover',
+          WMA_HOME: ctx.home,
+          ...env,
+        },
+      });
+    const report = join(root, 'discover-egress.json');
+    const real = (command: string) => {
+      const r = node(
+        [
+          '--import',
+          join(REPO_ROOT, 'tests/personal/egress-spy.mjs'),
+          'src/personal/main.ts',
+          command,
+        ],
+        { WMA_EGRESS_REPORT: report },
+      );
+      const e = JSON.parse(readFileSync(report, 'utf8')) as Record<string, string[]>;
+      const other = [...e.connections!, ...e.lookups!, ...e.processes!];
+      return { out: r.stdout + r.stderr, status: r.status, asked: e.fetches!, other };
+    };
+    const before = await rowsFingerprint(ctx.home, LEAD_TABLES);
+    const ledger = await ledgerFingerprint(ctx.home);
+
+    const alerts = mkdtempSync(join(root, 'alerts-'));
+    const again = node(['test/personal/cycle.ts', alerts, '2', 'now']);
+    check(
+      '06-A',
+      'the same answers a third time add no lead and no text',
+      again.status === 0 && (await rowsFingerprint(ctx.home, LEAD_TABLES)).digest === before.digest,
+      `${before.counts.leads} leads`,
+    );
+
+    const stop = personalPaths(ctx.home).stopFile;
+    writeFileSync(stop, '');
+    const stopped = real('due');
+    rmSync(stop);
+    const cut = real('due');
+    const second = real('due');
+    check(
+      '06-B',
+      'the real command asks public interfaces only, once a day, and nobody while stopped',
+      stopped.status === 0 &&
+        !stopped.asked.length &&
+        cut.status === 0 &&
+        cut.asked.length > 0 &&
+        cut.asked.every((h) => PUBLIC.has(h)) &&
+        second.out.includes('nothing is due') &&
+        !second.asked.length &&
+        ![stopped, cut, second].some((r) => r.other.length),
+      [...new Set(cut.asked)].join(', '),
+    );
+    check(
+      '06-C',
+      'with every source down, no lead, decision or ledger entry changed',
+      (await rowsFingerprint(ctx.home, LEAD_TABLES)).digest === before.digest &&
+        (await ledgerFingerprint(ctx.home)).digest === ledger.digest,
+    );
+    writeFileSync(join(ctx.evidence, '06-discover-status.txt'), real('status').out);
+
+    const rows = await rowsFingerprint(ctx.home, DISCOVERY_TABLES);
+    const url = await ctx.restart();
+    call = api(url, await session(url, ctx.secretFile));
+    found.digest = (await rowsFingerprint(ctx.home, DISCOVERY_TABLES)).digest;
+    found.text = (await call('GET', D)).text;
+    check(
+      '06-F',
+      'runs and what they found are unchanged across a restart',
+      rows.digest === found.digest,
+      `${rows.counts.discovery_runs} runs, ${rows.counts.discovery_aliases} postings`,
+    );
+    return;
+  }
+  const fp = await rowsFingerprint(ctx.home, DISCOVERY_TABLES);
+  check(
+    '06-F',
+    'restored discovery matches: runs, answers, postings and receipts',
+    fp.digest === found.digest && (await call('GET', D)).text === found.text,
+    `${fp.counts.discovery_runs} runs, ${fp.counts.discovery_aliases} postings`,
   );
 };

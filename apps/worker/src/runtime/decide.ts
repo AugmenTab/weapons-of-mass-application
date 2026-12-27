@@ -29,5 +29,12 @@ export function decideWorkerStart(env: NodeJS.ProcessEnv = process.env): WorkerD
       message: 'worker: Record mode has no background work; nothing started',
     };
   }
+  if (rt.mode !== 'legacy') {
+    return {
+      start: 'none',
+      exitCode: 1,
+      message: 'worker: discovery runs through pnpm personal:discover; nothing started',
+    };
+  }
   return { start: 'legacy' };
 }

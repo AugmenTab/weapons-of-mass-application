@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { dedupeKey, type DedupeInput } from '@wma/shared';
+import { dedupeKey, sameJobKey, type DedupeInput } from '@wma/shared';
 import type { Tx } from '../client';
 
 /**
@@ -7,27 +7,31 @@ import type { Tx } from '../client';
  * manual duplicate detection and import.
  *
  * - An opening with an ATS job id is that job, whatever address an activity names (the strongest
- *   identity).
+ *   identity). Its board is read from the address, when that names the same job.
  * - Otherwise an activity whose revisions ever named a posting address is identified by the
  *   address of its latest revision. A correction moves it, and an address cleared on purpose
  *   leaves it with no posting.
  * - Only an activity that never named an address inherits the opening's own key (the address the
- *   opening was created with).
+ *   opening was created with), read by today's rule from that address when it is known.
  */
 export function activityPostingKey(x: {
   ats: string | null;
   ats_job_id: string | null;
   match_key: string | null;
+  source_url: string | null;
   posting_url: string | null;
   ever_url: boolean | null;
 }): string | null {
   if (x.ats && x.ats_job_id) {
-    return dedupeKey({ ats: x.ats as DedupeInput['ats'], atsJobId: x.ats_job_id, url: '' });
+    const of = (url: string | null) =>
+      dedupeKey({ ats: x.ats as DedupeInput['ats'], atsJobId: x.ats_job_id, url: url ?? '' });
+    const [posting, source] = [of(x.posting_url), of(x.source_url)];
+    return posting === of(null) ? source : posting;
   }
   if (x.ever_url) {
     return x.posting_url ? dedupeKey({ ats: null, atsJobId: null, url: x.posting_url }) : null;
   }
-  return x.match_key;
+  return x.source_url ? dedupeKey({ url: x.source_url }) : x.match_key;
 }
 
 /** The kinds that say which posting an application is for. */
@@ -60,6 +64,7 @@ export async function employmentPostings(
     ats: string | null;
     ats_job_id: string | null;
     match_key: string | null;
+    source_url: string | null;
     activity_id: string | null;
     kind: string | null;
     status: string | null;
@@ -76,7 +81,7 @@ export async function employmentPostings(
        where e.tenant_id = ${tenantId} and e.user_id = ${userId}
        group by e.activity_id
     )
-    select o.id as opportunity_id, o.label, o.ats, o.ats_job_id, o.match_key,
+    select o.id as opportunity_id, o.label, o.ats, o.ats_job_id, o.match_key, o.source_url,
            exists (select 1 from ledger_subjects s
                     where s.tenant_id = o.tenant_id and s.opportunity_id = o.id
                       and s.kind = 'candidacy') as has_candidacy,
@@ -119,11 +124,14 @@ export async function candidaciesByPosting(
   const out = new Map<string, Array<{ id: string; label: string }>>();
   if (!wanted.size) return out;
   for (const r of await employmentPostings(tx, tenantId, userId)) {
-    if (!r.has_candidacy || !r.key || r.voided || !wanted.has(r.key)) continue;
-    const list = out.get(r.key) ?? [];
-    if (!list.some((x) => x.id === r.opportunity_id))
-      list.push({ id: r.opportunity_id, label: r.label });
-    out.set(r.key, list);
+    if (!r.has_candidacy || !r.key || r.voided) continue;
+    for (const key of wanted) {
+      if (!sameJobKey(key, r.key)) continue;
+      const list = out.get(key) ?? [];
+      if (!list.some((x) => x.id === r.opportunity_id))
+        list.push({ id: r.opportunity_id, label: r.label });
+      out.set(key, list);
+    }
   }
   return out;
 }

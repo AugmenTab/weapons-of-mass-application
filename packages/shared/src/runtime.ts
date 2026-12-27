@@ -7,6 +7,9 @@
  * personal configuration (`WMA_HOME` set), and never while the stop flag is present. A missing,
  * misspelled or future mode fails closed. No client flag can change any of this: the web shell
  * only displays what the server reports.
+ *
+ * `discover` is the one personal mode that reads outside: public job sources, for
+ * `personal:discover` only. It starts neither the API nor the old worker.
  */
 
 export const LOCAL_CAPABILITIES = [
@@ -46,7 +49,13 @@ export type LocalCapability = (typeof LOCAL_CAPABILITIES)[number];
 export type ExternalCapability = (typeof EXTERNAL_CAPABILITIES)[number];
 export type Capability = LocalCapability | ExternalCapability;
 
-export const RUNTIME_MODES = ['record', 'legacy'] as const;
+export const RUNTIME_MODES = ['record', 'discover', 'legacy'] as const;
+/** What a discovery run may do outside this machine. */
+export const DISCOVER_CAPABILITIES: readonly ExternalCapability[] = [
+  'external_read',
+  'lead_fetch',
+  'scheduler_dispatch',
+];
 export type RuntimeMode = (typeof RUNTIME_MODES)[number];
 
 export interface RuntimeConfig {
@@ -108,10 +117,10 @@ export class CapabilityDeniedError extends Error {
 
 type Env = Record<string, string | undefined>;
 
-function capabilityMap(allowExternal: boolean): Record<Capability, boolean> {
+function capabilityMap(external: readonly ExternalCapability[]): Record<Capability, boolean> {
   const out = {} as Record<Capability, boolean>;
   for (const c of LOCAL_CAPABILITIES) out[c] = true;
-  for (const c of EXTERNAL_CAPABILITIES) out[c] = allowExternal;
+  for (const c of EXTERNAL_CAPABILITIES) out[c] = external.includes(c);
   return out;
 }
 
@@ -129,13 +138,27 @@ export function resolveRuntime(env: Env, opts: { stopFlagPresent?: boolean } = {
     );
   }
   if (raw === 'record') {
-    return { mode: 'record', instance: 'personal', stopped, capabilities: capabilityMap(false) };
+    return { mode: 'record', instance: 'personal', stopped, capabilities: capabilityMap([]) };
+  }
+  if (raw === 'discover') {
+    if (!env.WMA_HOME) throw new RuntimeConfigError('WMA_MODE=discover needs a personal WMA_HOME');
+    return {
+      mode: 'discover',
+      instance: 'personal',
+      stopped,
+      capabilities: capabilityMap(stopped ? [] : DISCOVER_CAPABILITIES),
+    };
   }
   if (raw === 'legacy') {
     if (env.WMA_HOME) {
       throw new RuntimeConfigError('WMA_MODE=legacy cannot run inside a personal configuration');
     }
-    return { mode: 'legacy', instance: 'legacy', stopped, capabilities: capabilityMap(!stopped) };
+    return {
+      mode: 'legacy',
+      instance: 'legacy',
+      stopped,
+      capabilities: capabilityMap(stopped ? [] : EXTERNAL_CAPABILITIES),
+    };
   }
   throw new RuntimeConfigError('WMA_MODE has an unknown value; only record is supported here');
 }

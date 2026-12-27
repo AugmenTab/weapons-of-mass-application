@@ -1,12 +1,13 @@
 # Record mode
 
-Record mode is the only mode a personal instance runs in. It is a positive allowlist: the instance can store and read its own records, authenticate its owner locally, report health, show a sanitized session and capability view, and keep local evidence and reports. Nothing else is available, and a ledger entry never grants permission to perform what it records.
+Record mode is the only mode the personal app runs in. The separate discovery command has its own, narrower mode. It is a positive allowlist: the instance can store and read its own records, authenticate its owner locally, report health, show a sanitized session and capability view, and keep local evidence and reports. Nothing else is available, and a ledger entry never grants permission to perform what it records.
 
 ## Configuration
 
 | `WMA_MODE` | Result |
 |---|---|
 | `record` | Personal instance. Local capabilities only. |
+| `discover` | Only for `pnpm personal:discover`, and only with `WMA_HOME`. Adds `external_read`, `lead_fetch` and `scheduler_dispatch` to the local capabilities; everything else stays denied. The API and the old worker refuse to start in it. |
 | `legacy` | The original multi-tenant app, by deliberate opt-in only. It is refused when `WMA_HOME` is set, meaning a personal configuration is present. |
 | missing, empty, misspelled, other | The API and worker exit non-zero before constructing anything. Every external guard denies. |
 

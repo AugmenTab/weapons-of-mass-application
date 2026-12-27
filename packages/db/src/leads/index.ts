@@ -5,7 +5,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, inArray, lte, ne, sql } from 'drizzle-orm';
-import { dedupeKey } from '@wma/shared';
+import { dedupeKey, hasJobKey } from '@wma/shared';
 import {
   checkExtraction,
   effective,
@@ -560,7 +560,7 @@ export async function findDuplicate(
   const keys = new Set(urls.map((url) => dedupeKey({ url })));
   if (!keys.size) return null;
   const submitted = await listLedgerSubmittedJobKeys(h, userId);
-  if (submitted.some((k) => keys.has(k))) return { kind: 'submitted', reference: 'history' };
+  if (submitted.some((k) => hasJobKey(keys, k))) return { kind: 'submitted', reference: 'history' };
   const others = await h.run((tx) =>
     tx
       .select()
@@ -575,7 +575,7 @@ export async function findDuplicate(
       )
       .orderBy(asc(leadSources.createdAt), asc(leadSources.id)),
   );
-  const other = others.find((s) => keys.has(dedupeKey({ url: s.locator })));
+  const other = others.find((s) => hasJobKey(keys, dedupeKey({ url: s.locator })));
   return other ? { kind: 'other_lead', reference: other.leadId } : null;
 }
 

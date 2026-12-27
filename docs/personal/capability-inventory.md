@@ -9,6 +9,7 @@ Traced from the root `package.json` through `apps/api/src/main.ts`, `apps/worker
 | `pnpm dev` | Runs API, worker and the web dev server together. | Not used. `pnpm personal:up` starts only Postgres and the API, which serves the built web app. |
 | `apps/api/src/main.ts` | Loads `.env`, requires the vault key and `SESSION_SECRET`, counts demo tenants and serves every route on all interfaces. | Starts only with `WMA_MODE=record`. Doesn't load `.env` or need the vault or Google, and binds to 127.0.0.1. Mounts only local routes. |
 | `apps/worker/src/main.ts` | Constructs the model client, starts pg-boss, registers every job handler and schedule, starts the pending-job dispatcher and optionally the demo forms server. | Exits before constructing anything. A missing or unknown mode exits non-zero. The stop flag wins over any mode. |
+| `apps/worker/src/personal/main.ts` | Added in phase 06. | Not part of Record mode. Starts only with `WMA_MODE=discover`, reads public job interfaces and saves leads. Loads no `.env`, mail, model, browser or queue client. See [discovery.md](discovery.md). |
 | `apps/web/vite.config.ts` | Dev server on 5173 that proxies `/api`, `/auth`, `/confirm` and `/captcha` to the API. | Not used. The API serves the static build from the same loopback origin. |
 
 ## Background work (pg-boss, worker)

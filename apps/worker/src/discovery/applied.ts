@@ -1,5 +1,5 @@
 import { ledger, listApplicationJobKeys, type TenantHandle } from '@wma/db';
-import { dedupeKey, type Candidate } from '@wma/shared';
+import { dedupeKey, hasJobKey, type Candidate } from '@wma/shared';
 
 /**
  * Drops every candidate whose dedupe key matches a job the user already has an application for
@@ -21,6 +21,6 @@ export async function dropAlreadyApplied(
   for (const k of await ledger.listLedgerSubmittedJobKeys(handle, userId)) keys.add(k);
   const kept: Candidate[] = [];
   const dropped: Candidate[] = [];
-  for (const c of candidates) (keys.has(dedupeKey(c)) ? dropped : kept).push(c);
+  for (const c of candidates) (hasJobKey(keys, dedupeKey(c)) ? dropped : kept).push(c);
   return { kept, dropped };
 }

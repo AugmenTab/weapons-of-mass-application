@@ -62,10 +62,25 @@ export interface LeadSummary {
   } | null;
 }
 
+/** One discovery run and what each source answered. */
+export interface FoundRun {
+  id: string;
+  status: string;
+  started_at: string;
+  sources: {
+    source: string;
+    status: string;
+    detail: string | null;
+    counts: Record<string, number>;
+    items: { lead_id: string; what: string; label: string }[];
+  }[];
+}
+
 const post = <T>(path: string, json: unknown) => request<T>('POST', `${L}${path}`, { json });
 
 export const leadsApi = {
   list: () => request<{ leads: LeadSummary[] }>('GET', L),
+  found: () => request<{ runs: FoundRun[] }>('GET', '/api/discovery'),
   get: (id: string) => request<Lead>('GET', `${L}/${id}`),
   create: (body: {
     request_key: string;

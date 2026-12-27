@@ -8,6 +8,7 @@ import { ledgerRoutes } from './ledger-routes';
 import { leadRoutes } from './lead-routes';
 import { ownerProfileRoutes } from './owner-profile-routes';
 import { verificationRoutes } from './verification-routes';
+import { discoveryRoutes } from './discovery-routes';
 import { reportError, reportRoutes } from './report-routes';
 import { localStatusRoutes, sessionRoutes } from './session-routes';
 import { staticSite } from './static';
@@ -111,4 +112,5 @@ function mountPersonalRoutes(app: PersonalApp, opts: PersonalAppOptions): void {
   app.route('/api/owner-profile', ownerProfileRoutes());
   app.route('/api/leads', leadRoutes());
   app.route('/api/verification', verificationRoutes());
+  app.route('/api/discovery', discoveryRoutes());
 }

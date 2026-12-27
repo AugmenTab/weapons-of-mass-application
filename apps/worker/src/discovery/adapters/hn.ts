@@ -1,6 +1,7 @@
-import { Candidate, parseAtsJobUrl, type AtsId } from '@wma/shared';
+import { atsJobKey, Candidate, parseAtsJobUrl, readAtsLink, type AtsId } from '@wma/shared';
 import { HttpError, mapLimit } from '@wma/discovery';
-import { hrefs, htmlToText } from '../text';
+import { z } from 'zod';
+import { counted, hrefs, htmlToText } from '../text';
 import type { SourceAdapter, SourceContext, SourceResult } from '../types';
 
 const HN = 'https://hacker-news.firebaseio.com/v0';
@@ -21,15 +22,19 @@ const MONTHS = [
 const MAX_COMMENTS = 500;
 const MAX_THREADS_SCANNED = 8;
 
-interface HnItem {
-  id: number;
-  title?: string;
-  text?: string;
-  time?: number;
-  kids?: number[];
-  dead?: boolean;
-  deleted?: boolean;
-}
+const Id = z.number().int().positive();
+const HnItem = z.object({
+  id: Id,
+  title: z.string().optional(),
+  text: z.string().optional(),
+  time: z.number().optional(),
+  kids: z.array(Id).optional(),
+  dead: z.boolean().optional(),
+  deleted: z.boolean().optional(),
+});
+type HnItem = z.infer<typeof HnItem>;
+/** Null for an item that is not there. */
+const Answer = HnItem.nullable();
 
 /** `Ask HN: Who is hiring? (November 2026)` for the month of `now`. */
 export function isThreadFor(title: string | undefined, now: Date): boolean {
@@ -50,8 +55,8 @@ export function parseComment(item: HnItem): Candidate[] {
   const links = new Map<string, { ats: AtsId; atsJobId: string; url: string }>();
   for (const href of hrefs(item.text)) {
     const ref = parseAtsJobUrl(href);
-    if (ref && !links.has(`${ref.ats}:${ref.atsJobId}`)) {
-      links.set(`${ref.ats}:${ref.atsJobId}`, { ats: ref.ats, atsJobId: ref.atsJobId, url: href });
+    if (ref && !links.has(atsJobKey(ref))) {
+      links.set(atsJobKey(ref), { ats: ref.ats, atsJobId: ref.atsJobId, url: href });
     }
   }
   if (links.size === 0) return [];
@@ -85,11 +90,11 @@ export const hnAdapter: SourceAdapter = {
     const { http } = ctx;
     let thread: HnItem | null = null;
     try {
-      const user = await http.json<{ submitted?: number[] }>(`${HN}/user/whoishiring.json`, {
-        hostLimit: 8,
-      });
-      for (const id of (user.submitted ?? []).slice(0, MAX_THREADS_SCANNED)) {
-        const item = await http.json<HnItem | null>(`${HN}/item/${id}.json`);
+      const user = z
+        .object({ submitted: z.array(Id) })
+        .parse(await http.json<unknown>(`${HN}/user/whoishiring.json`, { hostLimit: 8 }));
+      for (const id of user.submitted.slice(0, MAX_THREADS_SCANNED)) {
+        const item = Answer.parse(await http.json<unknown>(`${HN}/item/${id}.json`));
         if (item && isThreadFor(item.title, ctx.now)) {
           thread = item;
           break;
@@ -98,16 +103,24 @@ export const hnAdapter: SourceAdapter = {
     } catch (e) {
       if (e instanceof HttpError)
         return { status: 'unavailable', candidates: [], detail: 'hacker news unreachable' };
+      if (e instanceof z.ZodError)
+        return { status: 'unavailable', candidates: [], detail: 'unexpected answer' };
       throw e;
     }
     if (!thread) return { status: 'ok', candidates: [], detail: 'no thread for the current month' };
 
     let failed = 0;
+    let unclearLinks = 0;
     const kids = (thread.kids ?? []).slice(0, MAX_COMMENTS);
     const parsed = await mapLimit(kids, 8, async (id) => {
       try {
-        const item = await http.json<HnItem | null>(`${HN}/item/${id}.json`);
-        return item ? parseComment(item) : [];
+        const item = Answer.parse(await http.json<unknown>(`${HN}/item/${id}.json`));
+        if (!item) return [];
+        const found = parseComment(item);
+        if (item.text && !item.dead && !item.deleted)
+          unclearLinks += new Set(hrefs(item.text).filter((u) => readAtsLink(u) === 'unresolved'))
+            .size;
+        return found;
       } catch {
         failed++;
         return [] as Candidate[];
@@ -118,7 +131,12 @@ export const hnAdapter: SourceAdapter = {
       return { status: 'unavailable', candidates: [], detail: 'no comment could be read' };
     }
     return failed
-      ? { status: 'partial', candidates, detail: `${failed} of ${kids.length} comments failed` }
-      : { status: 'ok', candidates };
+      ? {
+          status: 'partial',
+          candidates,
+          unclearLinks,
+          detail: `${failed} of ${counted(kids.length, 'comment')} failed`,
+        }
+      : { status: 'ok', candidates, unclearLinks };
   },
 };
