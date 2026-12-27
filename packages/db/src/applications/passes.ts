@@ -221,17 +221,25 @@ export async function lastTurns(h: TenantHandle, userId: string) {
 }
 
 /**
- * The last visit of each opening, newest first. One by lead alone and one with its opening are about
- * the same, so whichever came later counts.
+ * The last visit of each opening, newest first. One by lead alone gives way to any later one of that
+ * lead. Two openings stay two, also when one lead belonged to both.
  */
 const newestOf = <T extends { openingId: string | null; leadId: string }>(rows: T[]): T[] => {
   const seen = new Set<string>();
   return rows.filter((v) => {
-    const keys = [v.leadId, ...(v.openingId ? [v.openingId] : [])];
-    const old = keys.some((k) => seen.has(k));
-    keys.forEach((k) => seen.add(k));
+    const old = seen.has(v.openingId ?? v.leadId);
+    seen.add(v.leadId);
+    if (v.openingId) seen.add(v.openingId);
     return !old;
   });
+};
+/**
+ * Only the last visit by each lead. An earlier one may be about an opening the lead is not of any
+ * more. It is gone before anything is compared, so it hides no other lead of that opening.
+ */
+const lastOfLead = <T extends { leadId: string }>(rows: T[]): T[] => {
+  const seen = new Set<string>();
+  return rows.filter((v) => !seen.has(v.leadId) && seen.add(v.leadId));
 };
 export async function latestPass(h: TenantHandle, userId: string) {
   return h.run(async (tx) => {
@@ -300,7 +308,11 @@ export async function waitingOpenings(h: TenantHandle, userId: string, deps: Led
       )
       .orderBy(desc(applicationVisits.at), desc(applicationVisits.id));
     const tried = await tx
-      .select({ opening: applicationAttempts.openingId, lead: applicationPackets.leadId })
+      .select({
+        opening: applicationAttempts.openingId,
+        lead: applicationPackets.leadId,
+        at: applicationAttempts.reservedAt,
+      })
       .from(applicationAttempts)
       .innerJoin(
         applicationPackets,
@@ -316,7 +328,11 @@ export async function waitingOpenings(h: TenantHandle, userId: string, deps: Led
           ne(applicationAttempts.state, 'not_sent'),
         ),
       );
-    const done = new Set(tried.flatMap((t) => [t.opening, t.lead]));
+    // A lead that could not be read after something was sent may be of another opening by now.
+    const done = (v: (typeof rows)[number]) =>
+      tried.some((t) =>
+        v.openingId ? t.opening === v.openingId : t.lead === v.leadId && t.at >= v.at,
+      );
     // Every pass reads every lead, so one that could not be read then is named again by the next.
     const [full] = await tx
       .select({ at: applicationRuns.startedAt })
@@ -324,8 +340,8 @@ export async function waitingOpenings(h: TenantHandle, userId: string, deps: Led
       .where(and(own(h, userId), isNotNull(applicationRuns.finishedAt)))
       .orderBy(desc(applicationRuns.startedAt))
       .limit(1);
-    return newestOf(rows.filter((v) => v.openingId || !full || v.at >= full.at))
-      .filter((v) => !done.has(v.openingId ?? v.leadId))
+    return newestOf(lastOfLead(rows.filter((v) => v.openingId || !full || v.at >= full.at)))
+      .filter((v) => !done(v))
       .map((v) => ({
         lead_id: v.leadId,
         packet_id: v.packetId,

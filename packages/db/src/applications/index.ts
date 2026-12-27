@@ -1096,7 +1096,8 @@ export async function listAttempts(h: TenantHandle, userId: string) {
       state: a.state as AttemptState,
       packet: { revision: p.revision, sha256: p.sha256 },
       authorization_id: a.authorizationId,
-      by_grant: !!words.get(a.authorizationId)!.grantId,
+      /** The standing permission it is under. Null: the owner approved this one. */
+      grant_id: words.get(a.authorizationId)!.grantId,
       /** Only while it is under way: afterwards it changes nothing. */
       taken_back:
         ['reserved', 'sending'].includes(a.state) && !!words.get(a.authorizationId)!.revokedAt,

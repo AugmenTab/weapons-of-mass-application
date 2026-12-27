@@ -2,12 +2,12 @@ import { existsSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { applications, createDb } from '@wma/db';
 import { appUrl, personalPaths, readPersonalConfig } from '@wma/db/ops';
-import { prepare, sayPrepared, sendApproved } from '../../src/personal/apply-cli';
+import { prepare, sayPrepared, sendApproved, sendCovered } from '../../src/personal/apply-cli';
 import { MOVE, openEndpoint, parts } from './endpoint';
 
 /**
- * The two commands of `personal:apply` against a throwaway instance and an endpoint on this machine:
- * WMA_MODE=apply WMA_HOME=<instance> tsx test/personal/apply-cycle.ts <folder> <prepare <lead> [chosen]|send [unfiled|held]>
+ * The commands of `personal:apply` against a throwaway instance and an endpoint on this machine:
+ * WMA_MODE=apply WMA_HOME=<instance> tsx test/personal/apply-cycle.ts <folder> <prepare <lead> [chosen]|send [unfiled|held]|auto [held]>
  * `chosen`: the page has set two answers already.
  * `held`: with the form filled in, waits for a file `go` in the folder before the form may leave.
  * `unfiled`: from the moment the application arrived, there is no place for its receipt.
@@ -60,7 +60,12 @@ const watch = setInterval(() => {
     sending ||= all.some((a) => a.state === 'sending');
   });
 }, 50);
-const said = command === 'prepare' ? sayPrepared(await prepare(d, lead!)) : await sendApproved(d);
+const said =
+  command === 'prepare'
+    ? sayPrepared(await prepare(d, lead!))
+    : command === 'auto'
+      ? await sendCovered(d)
+      : await sendApproved(d);
 clearInterval(watch);
 const got = await Promise.all(
   end.posts().map(async (g) => ({

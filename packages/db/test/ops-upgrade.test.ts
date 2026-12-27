@@ -5,7 +5,16 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, createUser, leads, reports, verification, type TenantHandle } from '../src';
+import {
+  applications,
+  createDb,
+  createUser,
+  discovery,
+  leads,
+  reports,
+  verification,
+  type TenantHandle,
+} from '../src';
 import { canonicalJson, sha256Hex } from '../src/ledger/util';
 import { runMigrations } from '../src/migrate';
 import { createScratchDatabase, type ScratchDatabase } from '../src/ops/scratch-db';
@@ -157,6 +166,31 @@ async function seedRecords(pool: pg.Pool, o: { id: string; userId: string }) {
     );
 }
 
+/** A finished pass, and one that broke off after 24 openings. A form open at that moment left no trace. */
+async function seedPasses(pool: pg.Pool, o: { id: string; handle: TenantHandle; userId: string }) {
+  for (const [slot, hour] of [
+    ['old-1', '14'],
+    ['old-2', '15'],
+  ] as const) {
+    const deps = { now: () => new Date(`2026-12-21T${hour}:00:00Z`) };
+    const { run } = await discovery.claimRun(o.handle, o.userId, slot, deps);
+    await discovery.finishRun(o.handle, o.userId, run!, 'finished', deps);
+    const { rows } = await pool.query<{ id: string }>(
+      `insert into application_runs (tenant_id, user_id, discovery_run_id, started_at, finished_at, lease_token, lease_until)
+       select tenant_id, user_id, id, '2026-12-21T16:00:00Z', case when $1 = 'old-1' then now() end,
+              case when $1 = 'old-2' then gen_random_uuid() end, '2026-12-21T16:15:00Z'
+         from discovery_runs where tenant_id = $2 and slot = $1 returning id`,
+      [slot, o.id],
+    );
+    await pool.query(
+      `insert into application_visits (tenant_id, user_id, run_id, lead_id, result, at)
+       select l.tenant_id, l.user_id, $1, l.id, 'needs_you', '2026-12-21T16:01:00Z'
+         from leads l, generate_series(1, 24) where l.tenant_id = $2 and l.request_key = 'old-lead-1'`,
+      [rows[0]!.id, o.id],
+    );
+  }
+}
+
 /** A decision as `verification/1` made it: computed by the code of 6516c14 from its own test world. */
 const OLD = JSON.parse(
   readFileSync(join(import.meta.dirname, 'fixtures/decision-verification-1.json'), 'utf8'),
@@ -210,7 +244,8 @@ describe('upgrade of an instance already in use', () => {
       '0035_evidence_not_listing',
       ['application_visits'],
     ],
-    ['before a pass counted its forms', '0036_pass_progress', []],
+    ['with a pass that broke off before its forms were counted', '0036_pass_progress', []],
+    ['with a pass that broke off after they were', '0037_pass_ownership', []],
   ])(
     '%s: adds tables only, and every earlier row keeps every byte',
     async (_n, tag, expected) => {
@@ -261,6 +296,8 @@ describe('upgrade of an instance already in use', () => {
         if (tag >= '0027_leads') await seedLead(pool, o);
         if (tag >= '0028_verification') await seedAttempt(pool, o);
         if (tag === '0029_verification_claims') await seedRecords(pool, o);
+        const passes = tag >= '0036_pass_progress';
+        if (passes) await seedPasses(pool, o);
         const old1 = tag === '0028_verification' ? await seedDecision(pool, o, deps) : null;
         const everything = async () => {
           const { rows } = await pool.query<{ name: string }>(
@@ -299,13 +336,29 @@ describe('upgrade of an instance already in use', () => {
           organizations: { rule: null },
           openings: { rule: null },
           opening_links: { rule: null },
+          application_authorizations: { run_id: null, run_token: null },
         };
         for (const [t, rows] of Object.entries(before)) {
           const parse = (list: string[], extra = {}) =>
             sortRows(
               list.map((r) => ({ ...(JSON.parse(r) as Record<string, unknown>), ...extra })),
             );
-          expect([t, parse(after[t]!)]).toEqual([t, parse(rows, ADDED[t])]);
+          const want = parse(rows, ADDED[t]);
+          // Not known for one that broke off, so all of them count as opened.
+          if (t === 'application_runs')
+            for (const r of want) r.forms_opened = r.finished_at === null ? 25 : 0;
+          expect([t, parse(after[t]!)]).toEqual([t, want]);
+        }
+        if (passes) {
+          const [h, u] = [handle, user.id];
+          const a = await applications.claimPass(h, u, deps);
+          expect(await applications.takeForm(h, u, a!, 25, deps)).toBe('spent');
+          expect(await applications.finishPass(h, u, a!, {}, deps)).toBe(true);
+          const next = { now: () => new Date('2026-12-22T18:00:00Z') };
+          const { run } = await discovery.claimRun(h, u, 'new-1', next);
+          await discovery.finishRun(h, u, run!, 'finished', next);
+          const b = await applications.claimPass(h, u, next);
+          expect(await applications.takeForm(h, u, b!, 25, next)).toBe('taken');
         }
         if (old1) {
           // Shown as it was made, worth nothing until it is made again, and not computed by new rules.

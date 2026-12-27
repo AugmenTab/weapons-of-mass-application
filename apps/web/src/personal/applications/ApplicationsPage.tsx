@@ -30,7 +30,8 @@ export interface Packet {
   authorization: { id: string; expires_at: string } | null;
 }
 export interface Attempt {
-  by_grant: boolean;
+  /** The standing permission it is under. Null: the owner approved this one. */
+  grant_id: string | null;
   authorization_id: string;
   /** The owner took the approval back while this was under way. */
   taken_back: boolean;
@@ -145,7 +146,7 @@ export function ApplicationsPage() {
         <h2>Attempts</h2>
         {data?.attempts.length === 0 && <p className="muted">None yet.</p>}
         {data?.attempts.map((a) => (
-          <AttemptCard key={a.id} a={a} act={act} />
+          <AttemptCard key={a.id} a={a} grant={data.grant} act={act} />
         ))}
       </section>
     </div>
@@ -254,7 +255,7 @@ function PacketCard({ p, act }: { p: Packet; act: Act }) {
   );
 }
 
-function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
+function AttemptCard({ a, grant, act }: { a: Attempt; grant: Grant | null; act: Act }) {
   return (
     <article className="card stack" aria-label={`${a.title}, ${a.employer}`}>
       <h3>
@@ -262,7 +263,7 @@ function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
       </h3>
       <p>
         <strong>{STATE[a.state] ?? a.state}.</strong>
-        {a.by_grant && ' Under your standing permission.'}
+        {a.grant_id && ' Under your standing permission.'}
         {a.receipt && (
           <>
             {' '}
@@ -271,7 +272,7 @@ function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
         )}{' '}
         {a.activity_id && <Link to={`/ledger/activities/${a.activity_id}`}>Entry in history</Link>}
       </p>
-      {['reserved', 'sending'].includes(a.state) && <UnderWay a={a} act={act} />}
+      {['reserved', 'sending'].includes(a.state) && <UnderWay a={a} grant={grant} act={act} />}
       <details>
         <summary>What happened</summary>
         <ul>
@@ -297,8 +298,17 @@ function AttemptCard({ a, act }: { a: Attempt; act: Act }) {
 }
 
 /** What can still be done while it is filled in. Once the form has left, nothing calls it back. */
-function UnderWay({ a, act }: { a: Attempt; act: Act }) {
-  if (a.by_grant) return <p>To stop it before it leaves, turn off the permission above.</p>;
+function UnderWay({ a, grant, act }: { a: Attempt; grant: Grant | null; act: Act }) {
+  if (a.grant_id)
+    // The one above may be another one by now, given while this was under way.
+    return a.grant_id === grant?.id && grant.covers ? (
+      <p>To stop it before it leaves, turn off the permission above.</p>
+    ) : (
+      <p>
+        The permission it was under does not hold any more. Unless the form had already left, it is
+        not sent.
+      </p>
+    );
   if (a.taken_back)
     return <p>You took your approval back. Unless the form had already left, it is not sent.</p>;
   return (

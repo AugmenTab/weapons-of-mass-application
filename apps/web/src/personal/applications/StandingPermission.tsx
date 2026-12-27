@@ -9,6 +9,7 @@ interface Item {
   id: string;
 }
 export interface Grant {
+  id: string;
   per_day: number;
   expires_at: string;
   /** False once the profile or the rules are not those it was given under. */

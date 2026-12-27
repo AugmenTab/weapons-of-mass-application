@@ -49,7 +49,7 @@ async function ready(allow: object | null = ALLOW, fields = FIELDS) {
   const o = await env.makeTenant();
   const { lead, world, resume, decision } = await readyOwner(o, root, T0, LEVER);
   const [h, u] = [o.handle, o.userId];
-  const prepare = (id = lead.id, url = LEVER.url, f = fields, by = decision) =>
+  const prepare = (id = lead.id, url = LEVER.url, f = fields, by = decision, d = T0) =>
     apps.prepare(
       h,
       u,
@@ -59,7 +59,7 @@ async function ready(allow: object | null = ALLOW, fields = FIELDS) {
         form: { url: `${url}/apply`, action: `${url}/apply`, fields: f, hidden: [], wire: [] },
         resume_evidence_id: resume,
       },
-      T0,
+      d,
     );
   const packet = await prepare();
   if (allow) await give(h, u, allow);
@@ -100,7 +100,7 @@ it('is off until the owner gives it, and then covers one sending of one packet',
   const a = await r.reserve();
   await apps.begin(r.h, r.u, a.id, a.token, T0);
   expect((await apps.listAttempts(r.h, r.u))[0]).toMatchObject({
-    by_grant: true,
+    grant_id: expect.any(String) as unknown,
     state: 'sending',
   });
   await expect(r.reserve()).rejects.toEqual(refused('already_tried'));
@@ -122,7 +122,7 @@ it('is never taken for the word of the owner, nor shown as one', async () => {
     apps.reserve(r.h, r.u, { authorization_id, per_day: 5 }, T0);
   await expect(take(id)).rejects.toEqual(refused('not_authorized'));
   await take(own.id);
-  expect((await apps.listAttempts(r.h, r.u))[0]).toMatchObject({ by_grant: false });
+  expect((await apps.listAttempts(r.h, r.u))[0]).toMatchObject({ grant_id: null });
 });
 
 it('does not cover a packet of an earlier version', async () => {
@@ -520,10 +520,45 @@ it('names a lead that could not be read until the next whole pass, and never one
   await apps.noteVisit(h, u, b!, unread, at('2026-12-22T18:00:02Z'));
   expect(await waiting()).toEqual(['failed']);
   // Sent by the owner's own word, with no pass since.
-  const said = { sha256: r.packet.sha256, expires_at: '2026-12-22T18:00:00Z' };
-  const { id } = await apps.authorize(h, u, r.packet.id, said, T0);
-  await apps.reserve(h, u, { authorization_id: id, per_day: 5 }, T0);
+  const sent = at('2026-12-22T18:01:00Z');
+  const { id: again } = await verification.verify(h, u, r.lead.id, sent);
+  const p = await r.prepare(r.lead.id, LEVER.url, FIELDS, again, sent);
+  const said = { sha256: p.sha256, expires_at: '2026-12-23T18:00:00Z' };
+  const { id } = await apps.authorize(h, u, p.id, said, sent);
+  await apps.reserve(h, u, { authorization_id: id, per_day: 5 }, sent);
   expect(await waiting()).toEqual([]);
+  // Not read after that: it may be of another opening by now, so it is named.
+  await apps.noteVisit(h, u, b!, unread, at('2026-12-22T18:02:00Z'));
+  expect(await waiting()).toEqual(['failed']);
+});
+it('keeps an opening that waits when another lead of it moved on to one that was sent', async () => {
+  const r = await ready();
+  const { h, u } = r;
+  const [x, y] = ['X', 'Y'].map((_, i) => at(`2026-12-21T18:0${i + 1}:00Z`));
+  // B is of opening X. A was put to X as well, then corrected to Y.
+  const url = LEVER.url.replace(/1$/, '2');
+  const b = await addLead(r.o, T0, url);
+  const X = (await verifyAll(r.o, T0, b, { ...LEVER, url })).opening;
+  const Y = r.world.opening;
+  const pass = await r.pass();
+  const visit = (lead_id: string, opening_id: string | null, result: string, d: typeof T0) =>
+    apps.noteVisit(
+      h,
+      u,
+      pass,
+      { lead_id, opening_id, packet_id: null, result, why: null, asks: [] },
+      d,
+    );
+  const waiting = async () =>
+    (await apps.waitingOpenings(h, u, T0)).map((w) => [w.lead_id, w.result]);
+  await visit(b.id, X, 'not_sent', T0);
+  await visit(r.lead.id, X, 'needs_you', x!);
+  expect(await waiting()).toEqual([[r.lead.id, 'needs_you']]);
+  await visit(r.lead.id, Y, 'acknowledged', y!);
+  await r.reserve(y);
+  expect(await waiting()).toEqual([[b.id, 'not_sent']]);
+  // What was sent still counts for the pass, next to the other one.
+  expect((await apps.latestPass(h, u))!.counts).toEqual({ acknowledged: 1, needs_you: 1 });
 });
 it('drops a lead that could not be read once a whole pass did not name it', async () => {
   const r = await ready();
@@ -556,7 +591,7 @@ it('says of an attempt under way whether the owner took it back', async () => {
   const { id } = await apps.authorize(r.h, r.u, r.packet.id, said, T0);
   const a = await apps.reserve(r.h, r.u, { authorization_id: id, per_day: 5 }, T0);
   const seen = async () => (await apps.listAttempts(r.h, r.u))[0];
-  expect(await seen()).toMatchObject({ authorization_id: id, by_grant: false, taken_back: false });
+  expect(await seen()).toMatchObject({ authorization_id: id, grant_id: null, taken_back: false });
   await apps.revoke(r.h, r.u, id, T0);
   expect(await seen()).toMatchObject({ state: 'reserved', taken_back: true });
   await apps.settle(r.h, r.u, a.id, { state: 'not_sent', because: 'not_authorized' }, T0);

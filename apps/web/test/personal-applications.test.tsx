@@ -8,6 +8,7 @@ import {
   type Attempt,
   type Packet,
 } from '../src/personal/applications/ApplicationsPage';
+import type { Grant } from '../src/personal/applications/StandingPermission';
 import { server } from './server';
 
 const packet = (id: string, over: Partial<Packet['body']> = {}): Packet => ({
@@ -38,8 +39,19 @@ const packet = (id: string, over: Partial<Packet['body']> = {}): Packet => ({
   },
   authorization: null,
 });
+const standing = (id: string): Grant => ({
+  id,
+  per_day: 1,
+  expires_at: '2026-12-28T18:00:00Z',
+  covers: true,
+  body: {
+    employers: 'verified',
+    items: [{ section: 'facts', id: 'n' }],
+    resume: { display_name: 'cv.pdf' },
+  },
+});
 const attempt: Attempt = {
-  by_grant: false,
+  grant_id: null,
   authorization_id: 'w0',
   taken_back: false,
   id: 't1',
@@ -111,14 +123,16 @@ it('approves the version on screen, never one with open points, and settles an u
 it('takes an approval back while it is filled in, and leaves the standing permission apart', async () => {
   const sent: string[] = [];
   let taken_back = false;
+  let grant: Grant | null = standing('g1');
   const one = (id: string, over: Partial<Attempt>) => ({ ...attempt, id, title: id, ...over });
   server.use(
     http.get('/api/sending', () =>
       HttpResponse.json({
         packets: [],
+        grant,
         attempts: [
           one('mine', { state: 'sending', authorization_id: 'w1', taken_back }),
-          one('covered', { state: 'reserved', authorization_id: 'w2', by_grant: true }),
+          one('covered', { state: 'reserved', authorization_id: 'w2', grant_id: 'g1' }),
           one('done', {
             state: 'not_sent',
             events: [{ state: 'not_sent', detail: 'not_authorized', at: '2026-12-21T18:00:00Z' }],
@@ -132,11 +146,13 @@ it('takes an approval back while it is filled in, and leaves the standing permis
       return HttpResponse.json({});
     }),
   );
-  render(
-    <MemoryRouter>
-      <ApplicationsPage />
-    </MemoryRouter>,
-  );
+  const look = () =>
+    render(
+      <MemoryRouter>
+        <ApplicationsPage />
+      </MemoryRouter>,
+    );
+  const { unmount } = look();
   const mine = await screen.findByRole('article', { name: /^mine/ });
   const covered = screen.getByRole('article', { name: /^covered/ });
   expect(within(covered).queryByRole('button')).toBeNull();
@@ -148,6 +164,16 @@ it('takes an approval back while it is filled in, and leaves the standing permis
   await vi_wait(() => !within(mine).queryByRole('button'));
   expect(sent).toEqual(['/api/sending/authorizations/w1/revoke']);
   expect(mine).toHaveTextContent('Unless the form had already left, it is not sent.');
+  unmount();
+  // Turned off, replaced, or given for what has changed since: the one above is not to be blamed.
+  for (const now of [null, standing('g2'), { ...standing('g1'), covers: false }]) {
+    grant = now;
+    const page = look();
+    const it = await screen.findByRole('article', { name: /^covered/ });
+    expect(it).toHaveTextContent('The permission it was under does not hold any more.');
+    expect(it).not.toHaveTextContent('turn off');
+    page.unmount();
+  }
 });
 it('offers to file a receipt that was left out', async () => {
   const sent: string[] = [];

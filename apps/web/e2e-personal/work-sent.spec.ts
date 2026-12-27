@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { evidence, guardEgress, signIn } from './support';
@@ -199,22 +199,22 @@ test('07-A: one application, from the approved packet to its receipt in the hist
   type Entries = { items: { id: string }[] };
   const entries = async () => (await call<Entries>('GET', '/ledger/activities')).items.length;
   const before = await entries();
+  const go = join(dirname(HOME), 'go');
+  const newest = async () => {
+    const { attempts } = await call<{ attempts: { state: string }[] }>('GET', '/sending');
+    return attempts[0]!.state;
+  };
   const held = start('send', 'held');
-  await expect
-    .poll(async () => {
-      const { attempts } = await call<{ attempts: { state: string }[] }>('GET', '/sending');
-      return attempts[0]!.state;
-    })
-    .toBe('sending');
+  await expect.poll(newest).toBe('sending');
   await page.reload();
   await expect(card).toHaveCount(0);
-  const under = attempt.filter({ hasText: 'Platform Engineer' });
+  const under = attempt.filter({ hasText: 'Platform Engineer' }).first();
   await expect(under).toContainText('You can still stop it until the form leaves.');
   await page.screenshot({ path: evidence('07-5a-take-back.png'), fullPage: true });
   await under.getByRole('button', { name: 'Take back' }).click();
   await expect(under).toContainText('You took your approval back.');
   await page.screenshot({ path: evidence('07-5b-taken-back.png'), fullPage: true });
-  writeFileSync(join(dirname(HOME), 'go'), '');
+  writeFileSync(go, '');
   expect(await held).toEqual({ said: ['not sent: not authorized'], got: [] });
   expect(await entries()).toBe(before);
   await page.reload();
@@ -223,6 +223,51 @@ test('07-A: one application, from the approved packet to its receipt in the hist
   await under.getByText('What happened').click();
   await expect(under).toContainText('the approval ended before it left');
   await page.screenshot({ path: evidence('07-5c-not-sent.png'), fullPage: true });
+
+  // The same under a standing permission, which is turned off and then replaced meanwhile.
+  rmSync(go);
+  type Options = { version: string; items: { section: string; id: string }[] };
+  const allow = async () => {
+    const { version, items } = await call<Options>('GET', '/sending/grant/options');
+    await call('POST', '/sending/grant', {
+      version,
+      employers: ['hazel.example'],
+      items: items.map(({ section, id }) => ({ section, id })),
+      per_day: 5,
+      days: 1,
+    });
+  };
+  await allow();
+  const covered = start('auto', 'held');
+  await expect.poll(newest).toBe('sending');
+  await page.reload();
+  const panel = page.getByRole('region', { name: 'Standing permission' });
+  await expect(under).toContainText('turn off the permission above');
+  await page.screenshot({ path: evidence('07-5d-under-permission.png'), fullPage: true });
+  await panel.getByRole('button', { name: 'Turn off' }).click();
+  await expect(panel).toContainText('Off.');
+  const ended = 'The permission it was under does not hold any more.';
+  await expect(under).toContainText(ended);
+  await page.reload();
+  await expect(under).toContainText(ended);
+  await expect(under).not.toContainText('turn off');
+  await page.screenshot({ path: evidence('07-5e-turned-off.png'), fullPage: true });
+  await allow();
+  await page.reload();
+  await expect(panel).toContainText('On, until');
+  await expect(under).toContainText(ended);
+  await expect(under).not.toContainText('turn off');
+  await page.screenshot({ path: evidence('07-5f-replaced.png'), fullPage: true });
+  writeFileSync(go, '');
+  const pass = await covered;
+  expect(pass.got).toEqual([]);
+  expect(pass.said).toContain('not sent: 1');
+  expect(await entries()).toBe(before);
+  await page.reload();
+  await expect(under).toContainText('Not sent.');
+  await panel.getByRole('button', { name: 'Turn off' }).click();
+  await expect(panel).toContainText('Off.');
+
   // It can be approved again, which is a new decision.
   await card.getByRole('button', { name: 'Approve sending this version once' }).click();
   await expect(card).toContainText('You approved this version once');
