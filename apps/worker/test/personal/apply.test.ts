@@ -51,6 +51,9 @@ beforeEach(() => {
 });
 
 const START = new Date('2026-12-21T18:00:00Z').getTime();
+/** The browser shows "Weekly", then "Monthly". */
+const LABELLED =
+  '<select name="interests"><option value="1" label="Weekly" selected>Never</option><option value="2" label=" ">Monthly</option></select>';
 async function ready() {
   let ms = 0;
   let stop = false;
@@ -63,7 +66,13 @@ async function ready() {
     stopped: () => stop,
     endpoint: { ...end.way },
   };
-  const { lead, resume, decision } = await readyOwner(o, d.evidenceRoot, d, LEVER);
+  const { lead, resume, decision: first } = await readyOwner(o, d.evidenceRoot, d, LEVER);
+  let decision = first;
+  const answerToo = async (question: string, answer: string) => {
+    const item = { id: 'more', kind: 'answer', topic: 'other', question, answer };
+    await approveMore(o, d, 'answers', [item]);
+    decision = (await verification.verify(o.handle, o.userId, lead.id, d)).id;
+  };
   const prepare = async () => {
     const form = await readForm(d, LEVER.url);
     const input = { lead_id: lead.id, decision_id: decision, form, resume_evidence_id: resume };
@@ -90,6 +99,7 @@ async function ready() {
     lead: lead.id,
     prepare,
     approve,
+    answerToo,
     history,
     attempts: () => apps.listAttempts(o.handle, o.userId),
     later: (by: number) => (ms += by),
@@ -447,6 +457,11 @@ describe('stops with nothing sent', () => {
       '<label>Interests <select name="interests"><option value="1">Never</option><option value="1" selected>Weekly</option></select></label>',
       'Interests: Weekly',
     ],
+    [
+      'an option that is shown in other words than it holds',
+      `<label>Interests ${LABELLED}</label>`,
+      'Interests: Weekly',
+    ],
     ['a text', '<label>Source <input name="source" value="Referral"></label>', 'Source: Referral'],
   ])('before approval: a page that has chosen already, %s', async (_n, fields, question) => {
     page.fields = fields;
@@ -459,6 +474,49 @@ describe('stops with nothing sent', () => {
       code: 'packet_blocked',
     });
     expect(posts()).toEqual([]);
+  });
+  const interests = async (answer: string) => {
+    page.fields = `<label>Interests ${LABELLED}</label>`;
+    const r = await ready();
+    await r.answerToo('Interests', answer);
+    return r;
+  };
+  it('an answer in words the page holds but does not show', async () => {
+    const r = await interests('Never');
+    const p = await r.prepare();
+    expect(p.body.blocks).toMatchObject([{ code: 'answer_not_offered', question: 'Interests' }]);
+    expect(p.body.entries.map((e) => e.question)).not.toContain('Interests');
+    expect(p.body.form.wire.find((w) => w.name === 'interests')!.options).toEqual([
+      { label: 'Weekly', value: '1', on: true },
+      { label: 'Monthly', value: '2', on: true },
+    ]);
+    const said = { sha256: p.sha256, expires_at: '2026-12-22T18:00:00Z' };
+    await expect(apps.authorize(r.d.handle, r.d.userId, p.id, said, r.d)).rejects.toMatchObject({
+      code: 'packet_blocked',
+    });
+    expect([posts(), carries()]).toEqual([[], []]);
+  });
+  it.each([
+    ['Weekly', '1'],
+    ['Monthly', '2'],
+  ])('but the shown words %s send their own value', async (answer, value) => {
+    const r = await interests(answer);
+    expect(await sendApplication(r.d, await r.approve())).toMatchObject({ state: 'acknowledged' });
+    expect((await parts(posts()[0]!)).get('interests')).toBe(value);
+  });
+  it.each([
+    ['before it is opened again', '', 'the form is not the one that was approved'],
+    [
+      'while it is filled in',
+      "document.querySelector('[name=name]').addEventListener('input', () => ",
+      'the form changed while it was filled in',
+    ],
+  ])('after approval: only the shown words of an option change, %s', async (_n, when, detail) => {
+    const r = await interests('Weekly');
+    const auth = await r.approve();
+    page.script = `${when}document.querySelector('[name=interests]').options[0].setAttribute('label', 'Daily')${when && ')'};`;
+    expect(await sendApplication(r.d, auth)).toMatchObject({ state: 'not_sent', detail });
+    expect([posts(), carries(), await r.history()]).toEqual([[], [], []]);
   });
   it('the same box is left empty when it is not ticked', async () => {
     page.fields =

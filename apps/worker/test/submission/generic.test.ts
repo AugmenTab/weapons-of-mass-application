@@ -657,6 +657,25 @@ describe('native selects (rule 20, review)', () => {
     });
   }, 60_000);
 
+  it('goes by the words an option shows, not by the text it holds', async () => {
+    await withPage(async (page) => {
+      await open(page, 'large-select.html');
+      const label = (value: string, words: string) =>
+        page.evaluate(
+          `document.querySelector('#region option[value=${value}]').setAttribute('label', '${words}')`,
+        );
+      await label('us', 'Canada');
+      await label('ca', '  North  ');
+      const region = byLabel(await bare.fields(page), 'Region');
+      expect(region.options).toEqual(['Canada', 'North']);
+      const country = byLabel(await bare.fields(page), 'Country of residence').id;
+      await bare.fill(page, { [country]: 'Portugal', [region.id]: 'Canada' });
+      expect(await page.locator('#region').inputValue()).toBe('us');
+      await bare.fill(page, { [country]: 'Portugal', [region.id]: 'North' });
+      expect(await page.locator('#region').inputValue()).toBe('ca');
+    });
+  }, 60_000);
+
   it('a select chosen by value verifies by value (value us, label United States)', async () => {
     await withPage(async (page) => {
       await open(page, 'large-select.html');

@@ -8,7 +8,7 @@ import {
 import { SubmissionFailure } from '../failure';
 import type { CaptchaHandle, FieldDescriptor, FieldValues, FormNotice } from '../types';
 import { classifyField } from './classify';
-import { OPTIONS_SCRIPT, PROBE_SCRIPT, SCAN_SCRIPT } from './scan-script';
+import { OPTIONS_SCRIPT, PROBE_SCRIPT, SCAN_SCRIPT, SHOWN_OPTION } from './scan-script';
 
 /**
  * The generic page layer (docs/design/wave5-generic-submitter.md, Part A). It reads the form the
@@ -647,7 +647,7 @@ async function nativeSelect(page: Page, q: Question, intent: Intent): Promise<vo
   const options = await onControl<Array<{ i: number; t: string; v: string }>>(
     page,
     q.members[0]!.ref,
-    `(e) => Array.prototype.map.call(e.options, (o, i) => ({ i, t: (o.textContent || '').replace(/\\s+/g, ' ').trim(), v: o.value })).filter((o) => o.v !== '')`,
+    `(e) => Array.prototype.map.call(e.options, (o, i) => ({ i, t: ${SHOWN_OPTION}(o), v: o.value })).filter((o) => o.v !== '')`,
     [],
   );
   const w = low(text);

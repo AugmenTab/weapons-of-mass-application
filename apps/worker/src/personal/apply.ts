@@ -25,6 +25,7 @@ import {
   type PageScan,
   type Question,
 } from '../submission/adapters/generic';
+import { SHOWN_OPTION } from '../submission/adapters/scan-script';
 import { Exit, type Dial } from './exit';
 import { formAddress } from './pages';
 
@@ -284,11 +285,11 @@ const AROUND = `((ticks) => {
       // In the words of the page. A ticked box is set whatever it sends, and two options may send
       // the same, so neither can be told from the value.
       set: e.type === 'checkbox' || e.type === 'radio' ? (e.checked ? [''] : [])
-        : e.selectedOptions ? [...e.selectedOptions].filter((o) => !o.matches(':disabled') && o.value).map((o) => o.label || o.value)
+        : e.selectedOptions ? [...e.selectedOptions].filter((o) => !o.matches(':disabled') && o.value).map((o) => ${SHOWN_OPTION}(o) || o.value)
         : sends(e).filter(Boolean),
       name: e.name || '', type: e.type || '', on: !e.matches(':disabled'),
       value: e.type === 'checkbox' || e.type === 'radio' ? e.value : null,
-      options: e.options ? [...e.options].map((o) => ({ label: o.text, value: o.value, on: !o.matches(':disabled') })) : null,
+      options: e.options ? [...e.options].map((o) => ({ label: ${SHOWN_OPTION}(o), value: o.value, on: !o.matches(':disabled') })) : null,
     })),
   };
 })`;
