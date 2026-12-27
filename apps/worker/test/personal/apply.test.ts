@@ -432,6 +432,21 @@ describe('stops with nothing sent', () => {
       '<label><input type="checkbox" name="news" value="1" checked> Send me news</label>',
       'Send me news: ticked',
     ],
+    [
+      'a box that is ticked and sends nothing but its name',
+      '<label>Interests <input type="checkbox" name="interests" value="" checked></label>',
+      'Interests: ticked',
+    ],
+    [
+      'one of several buttons that sends an empty value',
+      '<fieldset><legend>How often?</legend><label><input type="radio" name="o" value="" checked> Weekly</label><label><input type="radio" name="o" value="n"> Never</label></fieldset>',
+      'How often?: Weekly',
+    ],
+    [
+      'the second of two options that send the same',
+      '<label>Interests <select name="interests"><option value="1">Never</option><option value="1" selected>Weekly</option></select></label>',
+      'Interests: Weekly',
+    ],
     ['a text', '<label>Source <input name="source" value="Referral"></label>', 'Source: Referral'],
   ])('before approval: a page that has chosen already, %s', async (_n, fields, question) => {
     page.fields = fields;
@@ -444,6 +459,16 @@ describe('stops with nothing sent', () => {
       code: 'packet_blocked',
     });
     expect(posts()).toEqual([]);
+  });
+  it('the same box is left empty when it is not ticked', async () => {
+    page.fields =
+      '<label>Interests <input type="checkbox" name="interests" value=""></label><label>Often <select name="often"><option value="" selected>Choose</option><option value="1">Never</option></select></label>';
+    const r = await ready();
+    const p = await r.prepare();
+    expect([p.body.blocks, p.body.blank]).toEqual([[], ['LinkedIn URL', 'Interests', 'Often']]);
+    expect(await sendApplication(r.d, await r.approve())).toMatchObject({ state: 'acknowledged' });
+    const sent = await parts(posts()[0]!);
+    expect([sent.has('interests'), sent.get('often')]).toEqual([false, '']);
   });
   it('before and after approval: a question and a hidden part under one name', async () => {
     const twice = `<input type="hidden" name="move" value="Yes">${MOVE}`;
@@ -790,6 +815,10 @@ it('works out what is sent from the approved version alone', () => {
   expect(of([...wire, radio('No', 'n2')], entries)).toBeNull();
   // Something set that nobody approved, and a name that two parts share.
   expect(of([...wire, control('list', { blank: ['', 'news'] })], entries)).toBeNull();
+  const box = (blank: string[]) =>
+    control('box', { type: 'checkbox', label: '', value: '', blank });
+  expect(of([...wire, box([''])], entries)).toBeNull();
+  expect(of([...wire, box([])], entries)).toHaveLength(6);
   expect(of([...wire, control('other', { name: 'origin' })], entries)).toBeNull();
 });
 

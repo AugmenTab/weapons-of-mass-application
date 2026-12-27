@@ -281,6 +281,11 @@ const AROUND = `((ticks) => {
       ref: Number(e.getAttribute('data-wma-c')),
       required: !!e.required,
       blank: sends(e),
+      // In the words of the page. A ticked box is set whatever it sends, and two options may send
+      // the same, so neither can be told from the value.
+      set: e.type === 'checkbox' || e.type === 'radio' ? (e.checked ? [''] : [])
+        : e.selectedOptions ? [...e.selectedOptions].filter((o) => !o.matches(':disabled') && o.value).map((o) => o.label || o.value)
+        : sends(e).filter(Boolean),
       name: e.name || '', type: e.type || '', on: !e.matches(':disabled'),
       value: e.type === 'checkbox' || e.type === 'radio' ? e.value : null,
       options: e.options ? [...e.options].map((o) => ({ label: o.text, value: o.value, on: !o.matches(':disabled') })) : null,
@@ -300,6 +305,8 @@ interface Around {
   controls: (Omit<applications.WireControl, 'field_id' | 'label'> & {
     ref: number;
     required: boolean;
+    /** What the page has set here: the words of each option, the text, or one entry for a tick. */
+    set: string[];
   })[];
 }
 
@@ -363,12 +370,12 @@ async function readPage(
     const sent = wire.filter((w) => w.field_id === q.id && w.on && w.name);
     if (!sent.length) return { ...fieldOf(q), hint: 'not-sent' };
     // Every value of it, since a list can have several set and show only the first.
-    const preset = sent.flatMap((w) =>
-      w.blank.filter(Boolean).map((v) => {
-        if (w.value !== null) return flat(w.label ?? '') || 'ticked';
-        return flat(w.options?.find((o) => o.value === v)?.label || v);
-      }),
-    );
+    const preset = around.controls
+      .filter((c) => c.on && c.name && q.members.some((m) => m.ref === c.ref))
+      .flatMap((c) => {
+        const label = flat(q.members.find((m) => m.ref === c.ref)!.label);
+        return c.set.map((v) => (c.value === null ? flat(v) || 'only spaces' : label || 'ticked'));
+      });
     return preset.length ? { ...fieldOf(q), preset } : fieldOf(q);
   });
   const agreed = (id: string, label: string): FormField => ({
@@ -504,7 +511,8 @@ export function approvedPairs(
     if (!w.on || !w.name) continue;
     const add = (v: string) => pairs.push([w.name, v]);
     if (!answers.has(w.field_id)) {
-      if (w.blank.some(Boolean)) return null;
+      // A tick that sends an empty value is a tick all the same.
+      if (w.value === null ? w.blank.some(Boolean) : w.blank.length) return null;
       w.blank.forEach(add);
       continue;
     }

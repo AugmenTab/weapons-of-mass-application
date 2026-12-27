@@ -102,14 +102,22 @@ test('07-A: one application, from the approved packet to its receipt in the hist
     expect(r.status, r.stderr).toBe(0);
   };
   judge();
-  expect(run('prepare', lead).said[0]).toContain('Nothing was sent');
+  expect(run('prepare', lead, 'chosen').said[0]).toContain('Nothing was sent');
   await page.goto('/applications');
   const card = page.getByRole('region', { name: 'Prepared' }).getByRole('article');
   await expect(card.getByRole('group', { name: 'Open points' })).toContainText(
     'You have no approved answer to this question: “Are you open to relocation?',
   );
   await expect(card.getByRole('button', { name: /Approve/ })).toHaveCount(0);
-  await page.screenshot({ path: evidence('07-1-open-point.png'), fullPage: true });
+  const points = card.getByRole('group', { name: 'Open points' });
+  await expect(points).toContainText('“Interests: A weekly letter about every open job');
+  await expect(points).toContainText('“Found through: https://jobs.example.test/campaign-');
+  await expect(card.getByText('Left empty: LinkedIn URL.')).toBeVisible();
+  // A long value stays inside the card.
+  const [inner, outer] = [await points.boundingBox(), await card.boundingBox()];
+  expect(inner!.x + inner!.width).toBeLessThanOrEqual(outer!.x + outer!.width);
+  expect(await points.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+  await page.screenshot({ path: evidence('07-1-open-points.png'), fullPage: true });
 
   await add('answers', [
     {

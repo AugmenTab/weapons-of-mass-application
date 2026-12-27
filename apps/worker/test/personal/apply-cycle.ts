@@ -7,16 +7,22 @@ import { MOVE, openEndpoint, parts } from './endpoint';
 
 /**
  * The two commands of `personal:apply` against a throwaway instance and an endpoint on this machine:
- * WMA_MODE=apply WMA_HOME=<instance> tsx test/personal/apply-cycle.ts <folder> <prepare <lead>|send [unfiled]>
+ * WMA_MODE=apply WMA_HOME=<instance> tsx test/personal/apply-cycle.ts <folder> <prepare <lead> [chosen]|send [unfiled]>
+ * `chosen`: the page has set two answers already.
  * `unfiled`: from the moment the application arrived, there is no place for its receipt.
  */
-const [folder, command, lead] = process.argv.slice(2);
+const [folder, command, lead, how] = process.argv.slice(2);
+const CHOSEN = `<label>Interests <select name="interests" multiple>
+<option value="1">Never</option>
+<option value="1" selected>A weekly letter about every open job, new office and event, and offers of partner companies</option>
+</select></label>
+<label>Found through <input name="found" value="https://jobs.example.test/${'campaign-'.repeat(14)}end"></label>`;
 const paths = personalPaths(process.env.WMA_HOME!);
 const cfg = readPersonalConfig(paths)!;
 if (!/^woma-(pt|demo)-/.test(cfg.WMA_COMPOSE_PROJECT)) throw new Error('not a throwaway instance');
 const end = await openEndpoint(mkdtempSync(join(folder!, 'endpoint-')));
 end.page = () => ({
-  fields: `${MOVE}<input type="hidden" name="origin" value="job-board">`,
+  fields: `${MOVE}<input type="hidden" name="origin" value="job-board">${how === 'chosen' ? CHOSEN : ''}`,
   script: '',
   after: '',
 });

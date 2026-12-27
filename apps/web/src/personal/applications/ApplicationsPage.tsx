@@ -157,7 +157,7 @@ function PacketCard({ p, act }: { p: Packet; act: Act }) {
           <h4>Open points. It cannot be sent like this</h4>
           <ul>
             {b.blocks.map((x, i) => (
-              <li key={i}>
+              <li key={i} className="break">
                 {BLOCK[x.code] ?? x.code}
                 {x.question && <>: “{x.question}”</>}
               </li>
