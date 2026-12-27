@@ -5,6 +5,7 @@ import { boardAddress } from '@wma/shared/verification';
 import { z } from 'zod';
 import { counted } from '../discovery/text';
 import {
+  allText,
   attr,
   type Block,
   blocksText,
@@ -16,6 +17,7 @@ import {
   parseHtml,
   readings,
   shownBlocks,
+  SPOKEN,
   spoken,
 } from './html';
 
@@ -58,12 +60,13 @@ export function pageText(html: string): string | null {
   if (!doc) return null;
   const boards = new Set<string>();
   // A warning counts wherever it stands, whether it is shown or not, and whatever hides in it.
-  const said = elements(doc).flatMap((el) =>
-    ['title', 'alt', 'aria-label', 'aria-description', 'placeholder', 'value'].map((a) =>
-      spoken(el, a),
-    ),
-  );
-  if (![...readings(doc), ...readings(doc, ' '), said.join(' ')].some((t) => WARNS.test(t))) {
+  const said = elements(doc).flatMap((el) => SPOKEN.map((a) => spoken(el, a)));
+  const read = (['', ' '] as const).flatMap((between) => [
+    ...readings(doc, between),
+    ...readings(doc, between, 'pictures'),
+    ...readings(doc, between, 'all'),
+  ]);
+  if (![...new Set(read), flat(said.join(' '))].some((t) => WARNS.test(t))) {
     const links: { url: string; label: string }[] = [];
     const blocks = shownBlocks(doc, (a) => {
       const label = shownBlocks(a).map(flatBlock).join(' ');
@@ -174,6 +177,7 @@ function controlType(el: El): string | null {
 const ASKED = /[*\u2217\u204E\u2731\uFF0A]|\b(?:required|mandatory)\b/i;
 const asked = (s: string) =>
   ASKED.test(s.replace(/\b(?:not|isn['\u2019]t) (?:required|mandatory)\b/gi, ''));
+const MARK_ONLY = /^(?:[*\u2731]|required|mandatory)$/i;
 /** What only explains the sign. */
 const LEGEND =
   /^(?:(?:all )?(?:fields|questions) (?:marked )?with (?:an? )?(?:[*\u2731]|asterisk(?: \([*\u2731]\))?) are (?:required|mandatory)|[*\u2731] ?(?:indicates|denotes|marks|means) (?:an? )?(?:required|mandatory)(?: (?:field|question)s?)?)\.?$/i;
@@ -198,7 +202,7 @@ function htmlFields(html: string): Field[] | null {
       return answer;
     };
   };
-  const signIn = once((el) => readings(el).some(asked));
+  const signIn = once((el) => [...readings(el), ...readings(el, '', 'pictures')].some(asked));
   const explains = once((el) => {
     const read = readings(el).filter(Boolean);
     return read.length > 0 && read.every((t) => LEGEND.test(t));
@@ -312,18 +316,26 @@ function htmlFields(html: string): Field[] | null {
   const says = (el: El) =>
     asked(ownText(el)) ||
     (signIn(el) && !elements(el).some((c) => parentOf(c) === el && signIn(c)));
+  /** Whether an element is a part of words that only explain the sign. */
+  const inLegend = (el: El): boolean => {
+    for (let at: El | null = el; at && at !== form; at = parentOf(at))
+      if (explains(at)) return true;
+    return false;
+  };
   const signs = all.filter((el) => {
     if (el === form || /^(?:option|optgroup|button)$/.test(el.tagName)) return false;
-    const up = parentOf(el);
-    if (explains(el) || (up && up !== form && explains(up))) return false;
-    const sign =
-      says(el) ||
-      ['title', 'alt', 'aria-label', 'aria-description', 'placeholder'].some((a) =>
-        asked(spoken(el, a)),
-      ) ||
+    if (formOf(el) !== form && !concerns(el)) return false;
+    // A legend takes back its own words, and the mark that it shows. A field beside it, or anything
+    // around one, still says for itself what it asks.
+    const showsMark = !within.has(el) && allText(el) !== '' && inLegend(el);
+    if (says(el) && !inLegend(el)) return true;
+    const attributes = SPOKEN.filter((a) => a !== 'value').map((a) => spoken(el, a));
+    if (attributes.some((t) => asked(t) && !(showsMark && MARK_ONLY.test(t)))) return true;
+    if (showsMark) return false;
+    return (
       (attr(el, 'class') ?? '').split(/\s+/).some((c) => /^(?:is-|field-)?required$/i.test(c)) ||
-      !/^(?:false)?$/i.test(attr(el, 'data-required') ?? '');
-    return sign && (formOf(el) === form || concerns(el));
+      !/^(?:false)?$/i.test(attr(el, 'data-required') ?? '')
+    );
   });
   if (signs.length > MOST) return null;
   const isSign = new Set(signs);

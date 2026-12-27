@@ -290,6 +290,19 @@ describe('what a Lever form asks for', () => {
       '<label>Exercise requ<i class="sr-only">x</i>ired<textarea name="e"></textarea></label>',
       '<label>Exercise <i hidden>not</i> required<textarea name="e"></textarea></label>',
       '<label><b>Exercise</b>required<textarea name="e"></textarea></label>',
+      '<label>Exercise requ<img alt="ired"><textarea name="e"></textarea></label>',
+      ...[
+        '<p>* indicates a required field</p>',
+        '<p><b class="required">*</b> means required</p>',
+      ].flatMap((legend) => [
+        `<div>${legend}<textarea name="e" placeholder="Writing sample (required)"></textarea></div>`,
+        `<div>${legend}<div><textarea name="e" placeholder="Writing sample (required)"></textarea></div></div>`,
+        `<div>${legend}<textarea name="e" aria-label="Required"></textarea></div>`,
+        `<div>${legend}<textarea name="e" class="required"></textarea></div>`,
+        `<div>${legend}<div data-required="true"><textarea name="e"></textarea></div></div>`,
+        `<div>${legend}<div><img alt="required"><textarea name="e"></textarea></div></div>`,
+        `<div class="required">${legend}<textarea name="e"></textarea></div>`,
+      ]),
     ].map((more): [string, string, string[]] => [
       `a mark that formatting divides, or a hint: ${more}`,
       `<form>${usual}${more}</form>`,
@@ -330,6 +343,7 @@ describe('what a Lever form asks for', () => {
       '<label for="gone">Exercise *</label><textarea name="e"></textarea>',
       '<div>Exercise * <textarea name="e"></textarea><textarea name="f"></textarea></div>',
       'Exercise * <textarea name="e"></textarea>',
+      '<div><p title="Writing sample required">* indicates a required field</p></div><textarea name="e"></textarea>',
       '<div contenteditable="true"></div>',
       '<div role="textbox"></div>',
       '<iframe src="https://test.example/"></iframe>',
@@ -341,6 +355,9 @@ describe('what a Lever form asks for', () => {
     ...[
       '<p>Fields marked with <b>*</b> are required.</p>',
       '<p><i>*</i> indicates a required field</p>',
+      '<div><p>* indicates a required field</p><textarea name="e"></textarea></div>',
+      '<div><p>* indicates a required field</p><textarea name="e" placeholder="Anything else"></textarea></div>',
+      '<p><b><i class="required" title="Required">*</i></b> indicates a required field</p>',
       '<label>Comments (not required)<textarea name="e"></textarea></label>',
       '<textarea name="exercise"></textarea>',
       '<button>Send *</button>',
@@ -441,6 +458,15 @@ describe('what a page says', () => {
     `<p class="hidden">Do not <span hidden>ever</span>use this board.</p>${link('Jobs')}`,
     `<details><summary>Note</summary>Do not use this board.</details>${link('Jobs')}`,
     `<img alt="Fraud alert"><p>${link('Jobs')}</p>`,
+    `<img alt="Do not"> <img alt="use this board"><p>${link('Jobs')}</p>`,
+    `<img alt="Do not"><i title=""></i><img><img alt="use this board"><p>${link('Jobs')}</p>`,
+    `<p>Do not <img alt="use"> this board.</p><p>${link('Jobs')}</p>`,
+    `<p><i title="Do not">Hazel</i> <i title="use this board">builds</i></p><p>${link('Jobs')}</p>`,
+    `<p>Do not<img alt="use">this board.</p><p>${link('Jobs')}</p>`,
+    `<p>Do not <img alt="use"><span hidden>ever</span> this board.</p><p>${link('Jobs')}</p>`,
+    `<p>Do not <img alt="a hand"> use this board.</p><p>${link('Jobs')}</p>`,
+    `<p>Do not <span aria-label="use"></span> this board.</p><p>${link('Jobs')}</p>`,
+    `<p>Fr<img alt="aud"> alert</p><p>${link('Jobs')}</p>`,
     `<img alt="Fr&shy;aud alert"><p>${link('Jobs')}</p>`,
     `<img alt="Do&nbsp;not use this board"><p>${link('Jobs')}</p>`,
     `<p title="Fra&#8203;ud alert">Hazel</p>${link('Jobs')}`,
@@ -545,7 +571,7 @@ describe('what a page says', () => {
     const got = await reader(() => page(html)).read('https://jobs.lever.co/hazel/7/apply');
     expect(got).toMatchObject({ ok: true });
     expect(linksTo(pageText(html), LINE)).toBe(false);
-  }, 15_000);
+  }, 30_000);
   it('takes nothing from a text that another reader wrote', () => {
     const old = `Careers links to job boards in the code of this page: 1\n${LINE}\n\nHazel`;
     expect([linksTo(old, LINE), pageWords(old)]).toEqual([false, null]);

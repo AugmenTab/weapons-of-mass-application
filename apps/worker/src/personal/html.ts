@@ -45,26 +45,47 @@ const saidBy = (n: T.TextNode) => plain(n.value);
 /** What an attribute that people read says. Never for an address, a name or a number. */
 export const spoken = (el: El, name: string) => flat(plain(attr(el, name) ?? ''));
 type Seen = 'yes' | 'no' | 'maybe';
-/** The words of a part, with `between` after each piece, and without what `leave` names. */
-const joined = (from: T.ParentNode, between: string, leave: readonly Seen[]): string =>
+/** What people may read or hear of an element beside its words. */
+export const SPOKEN = ['title', 'alt', 'aria-label', 'aria-description', 'placeholder', 'value'];
+/** Which of these stand among the words, in the order of the page. */
+type Voiced = 'none' | 'pictures' | 'all';
+interface Way {
+  /** After each piece. */
+  between: '' | ' ';
+  /** What is left out. */
+  leave: readonly Seen[];
+  voiced: Voiced;
+}
+const voice = (el: El, voiced: Voiced): string => {
+  if (voiced === 'none' || (voiced === 'pictures' && el.tagName !== 'img')) return '';
+  const names = voiced === 'pictures' ? ['alt'] : SPOKEN;
+  return names.map((a) => spoken(el, a)).join(voiced === 'pictures' ? '' : ' ');
+};
+const joined = (from: T.ParentNode, way: Way): string =>
   from.childNodes
     .map((n) => {
-      if (leave.length && leave.includes(seen(n))) return '';
-      if (isText(n)) return saidBy(n) + between;
+      if (way.leave.length && way.leave.includes(seen(n))) return '';
+      if (isText(n)) return saidBy(n) + way.between;
       if (!isEl(n) || CODE.has(n.tagName)) return '';
-      const inside = joined(n, between, leave);
+      const said = voice(n, way.voiced);
+      const inside = (said && said + way.between) + joined(n, way);
       return n.tagName === 'br' || BLOCK.has(n.tagName) ? ` ${inside} ` : inside;
     })
     .join('');
 /** All words of a part, shown or not. A word goes on where only its look changes. */
-export const allText = (from: T.ParentNode) => flat(joined(from, '', []));
+export const allText = (from: T.ParentNode) =>
+  flat(joined(from, { between: '', leave: [], voiced: 'none' }));
 /**
  * The ways to read a part: with everything in it, without what is hidden, and without what may be.
  * A sign counts if any of them has it, because hidden words must neither hide nor break it up.
  */
-export const readings = (from: T.ParentNode, between = ''): string[] => {
+export const readings = (
+  from: T.ParentNode,
+  between: '' | ' ' = '',
+  voiced: Voiced = 'none',
+): string[] => {
   const ways: Seen[][] = [[], ['no'], ['no', 'maybe']];
-  return [...new Set(ways.map((leave) => flat(joined(from, between, leave))))];
+  return [...new Set(ways.map((leave) => flat(joined(from, { between, leave, voiced }))))];
 };
 const HEADING = /^(?:h[1-6]|th|dt|caption|legend|summary)$/;
 /** What they hold is entered, chosen, struck out or drawn, and is not said by the page. */
@@ -86,6 +107,14 @@ function summaryOf(details: El): Node | null {
 }
 /** `no`: not on the page. `maybe`: written so that it may not be seen, which only a browser knows. */
 function seen(n: Node): Seen {
+  const known = states.get(n);
+  if (known) return known;
+  const state = look(n);
+  states.set(n, state);
+  return state;
+}
+const states = new WeakMap<Node, Seen>();
+function look(n: Node): Seen {
   const up = n.parentNode;
   // Folded away, only its first summary is seen. Words directly in it are not.
   if (isEl(up) && up.tagName === 'details' && attr(up, 'open') === null) {

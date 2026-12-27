@@ -19,7 +19,7 @@ import type { Employer, Reference } from './settings';
 const KEEP = 30;
 const AGAIN = 23;
 /** The version of the page reader. What an earlier one kept today is not taken for its answer. */
-const PAGES = 'page5';
+const PAGES = 'page6';
 const addDays = (day: string, n: number) =>
   new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
@@ -183,7 +183,7 @@ class Judge {
       for (const url of e.pages) {
         const page = await this.page(lead, url);
         if (!page || !linksTo(page.text, line)) continue;
-        await this.record(basis, 'board-link/5', page.id, line, KEEP, {
+        await this.record(basis, 'board-link/6', page.id, line, KEEP, {
           topic: 'board',
           organization_id: org,
           tenant,
@@ -191,7 +191,7 @@ class Judge {
         });
         // Its own site sends applicants there. That lets the board collect, whoever described it.
         if (authority)
-          await this.record(basis, 'board-link/5', page.id, line, KEEP, {
+          await this.record(basis, 'board-link/6', page.id, line, KEEP, {
             topic: 'authority',
             source_id: source.id,
             says: 'authorized',
@@ -205,7 +205,7 @@ class Judge {
       const page = await this.page(lead, filled(r.url, e, true));
       const words = filled(r.sentence, e);
       if (page && standsAlone(pageWords(page.text) ?? '', words))
-        await this.record(basis, 'reference-page/5', page.id, words, KEEP, check);
+        await this.record(basis, 'reference-page/6', page.id, words, KEEP, check);
     }
   }
 
@@ -295,7 +295,7 @@ class Judge {
       const page = form && (await this.page(lead, form));
       const asks = page && readFormText(page.text);
       if (page && asks)
-        await this.record(basis, 'form-fields/5', page.id, asks.quote, 14, {
+        await this.record(basis, 'form-fields/6', page.id, asks.quote, 14, {
           topic: 'burden',
           opening_id: opening,
           items: asks.items,
