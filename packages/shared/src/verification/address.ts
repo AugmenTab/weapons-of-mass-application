@@ -276,21 +276,40 @@ const QUOTED = new RegExp(
 /** What follows a quote that can close: the end of the word, or the signs of markup and lists. */
 const WORD_ENDS = new RegExp(`(?:[.,;:!?…)\\]}"'”’\`*]|${QUOTE})*(?:\\s|$)`, 'iy');
 const CLOSED = new RegExp(`${WORD_ENDS.source}|[,;:}\\])<&"'”’\`|\\\\]|/?>`, 'iy');
+const ANY_QUOTE = new RegExp(`["'\`“‘]|${QUOTE}`, 'iy');
+const ASSIGNED = new RegExp(String.raw`[^\s=:"'\u0060<>]["'\u0060]?\s*(?::|${EQUALS})\s*$`, 'i');
+const CLOSING: Record<string, string> = { '“': '”', '‘': '’' };
 /**
  * Where a quoted value ends: at its quote and not at a space. A quote with more of a word behind it
  * is an apostrophe, and when another one closes before a new one opens, the last of them counts:
- * `the dogs' secret'` is one value. Without any that closes, it is the rest of the line.
+ * `the dogs' secret'` is one value. Another field with a quoted value always ends the search,
+ * whatever that value begins with. Without any quote that closes, it is the rest of the line.
  */
 function quotedEnd(text: string, start: number, quote: string): number {
-  const curly = { '“': '”', '‘': '’' }[quote];
-  const close = curly ?? quote;
+  const rest = /[\r\n]/.exec(text.slice(start));
+  const line = rest ? start + rest.index : text.length;
+  const close = CLOSING[quote] ?? quote;
+  const curly = close !== quote;
+  /** The last place each quote stands on this line. One that nothing closes opens no field. */
+  const lasts = new Map<string, number>();
+  const closesAfter = (q: string, i: number) => {
+    const c = CLOSING[q] ?? q;
+    if (!lasts.has(c)) lasts.set(c, text.slice(0, line).lastIndexOf(c));
+    return lasts.get(c)! >= i;
+  };
   let last: number | null = null;
-  let i = start;
-  for (; i < text.length && !/[\r\n]/.test(text[i]!); i++) {
-    if (text[i] === '\\' && !curly && close.length === 1 && !/[\r\n]/.test(text[i + 1] ?? '\n')) {
+  for (let i = start; i < line; i++) {
+    if (text[i] === '\\' && !curly && close.length === 1) {
       i += 1;
       continue;
     }
+    const any = last === null ? undefined : at(ANY_QUOTE, text, i)?.[0];
+    if (
+      any &&
+      closesAfter(any, i + any.length) &&
+      ASSIGNED.test(text.slice(Math.max(0, i - 40), i))
+    )
+      return last!;
     if (curly && text[i] === quote && last !== null) return last;
     if (!text.startsWith(close, i)) continue;
     const next = i + close.length;
@@ -298,12 +317,12 @@ function quotedEnd(text: string, start: number, quote: string): number {
       !curly &&
       i > start &&
       /[\s([{=:,;>]/.test(text[i - 1]!) &&
-      /[\w$%([{<"'“‘/+.-]/.test(text[next] ?? '');
+      /[\w$%([{<"'“‘/+.#@~-]|(?![”’…»–—])[\u0080-\uFFFF]/.test(text[next] ?? '');
     if (opens && last !== null) return last;
     if (!opens && at(curly ? WORD_ENDS : CLOSED, text, next)) last = i;
     i = next - 1;
   }
-  return last ?? i;
+  return last ?? line;
 }
 /** Without quotes it ends at a space, or at a sign that no more of it follows. */
 const BARE = String.raw`(?:&(?:amp;)*(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);|[^\s"',;]|(?!,["'])["',;]+(?=[^\s"',;)\]}>]))+`;
