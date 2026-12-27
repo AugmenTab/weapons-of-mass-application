@@ -39,21 +39,33 @@ const BLOCK = new Set(
     ' ',
   ),
 );
-/** Characters that take no room, so a word goes on across them. */
-const saidBy = (n: T.TextNode) => n.value.replace(/[\u00AD\u200B-\u200F\u2060-\u2064\uFEFF]/g, '');
-const joined = (from: T.ParentNode, between: string): string =>
+/** Without characters that take no room, so a word goes on across them. */
+const plain = (s: string) => s.replace(/\p{Default_Ignorable_Code_Point}/gu, '');
+const saidBy = (n: T.TextNode) => plain(n.value);
+/** What an attribute that people read says. Never for an address, a name or a number. */
+export const spoken = (el: El, name: string) => flat(plain(attr(el, name) ?? ''));
+type Seen = 'yes' | 'no' | 'maybe';
+/** The words of a part, with `between` after each piece, and without what `leave` names. */
+const joined = (from: T.ParentNode, between: string, leave: readonly Seen[]): string =>
   from.childNodes
     .map((n) => {
+      if (leave.length && leave.includes(seen(n))) return '';
       if (isText(n)) return saidBy(n) + between;
       if (!isEl(n) || CODE.has(n.tagName)) return '';
-      const inside = joined(n, between);
+      const inside = joined(n, between, leave);
       return n.tagName === 'br' || BLOCK.has(n.tagName) ? ` ${inside} ` : inside;
     })
     .join('');
 /** All words of a part, shown or not. A word goes on where only its look changes. */
-export const allText = (from: T.ParentNode) => flat(joined(from, ''));
-/** The same, with every piece apart, for pages whose look alone keeps two words apart. */
-export const pieces = (from: T.ParentNode) => flat(joined(from, ' '));
+export const allText = (from: T.ParentNode) => flat(joined(from, '', []));
+/**
+ * The ways to read a part: with everything in it, without what is hidden, and without what may be.
+ * A sign counts if any of them has it, because hidden words must neither hide nor break it up.
+ */
+export const readings = (from: T.ParentNode, between = ''): string[] => {
+  const ways: Seen[][] = [[], ['no'], ['no', 'maybe']];
+  return [...new Set(ways.map((leave) => flat(joined(from, between, leave))))];
+};
 const HEADING = /^(?:h[1-6]|th|dt|caption|legend|summary)$/;
 /** What they hold is entered, chosen, struck out or drawn, and is not said by the page. */
 const NOT_SAID =
@@ -63,8 +75,25 @@ const HIDING_CLASS =
 const HIDING_STYLE =
   /visibility:(?:hidden|collapse)|content-visibility:|opacity:0?\.?0*(?:;|!|%|$)|(?:font-size|width|height):0|clip(?:-path)?:|text-indent:-|(?:left|top|right|bottom|margin[a-z-]*):-\d{2,}|scale\(0|color:transparent|text-decoration[a-z-]*:[^;]*line-through/i;
 
+/** Looked up once for each element, however many children ask. */
+const summaries = new WeakMap<El, Node | null>();
+function summaryOf(details: El): Node | null {
+  const known = summaries.get(details);
+  if (known !== undefined) return known;
+  const first = details.childNodes.find((c) => isEl(c) && c.tagName === 'summary') ?? null;
+  summaries.set(details, first);
+  return first;
+}
 /** `no`: not on the page. `maybe`: written so that it may not be seen, which only a browser knows. */
-function shown(el: El): 'yes' | 'no' | 'maybe' {
+function seen(n: Node): Seen {
+  const up = n.parentNode;
+  // Folded away, only its first summary is seen. Words directly in it are not.
+  if (isEl(up) && up.tagName === 'details' && attr(up, 'open') === null) {
+    if (n !== summaryOf(up)) return 'maybe';
+  }
+  return isEl(n) ? shown(n) : 'yes';
+}
+function shown(el: El): Seen {
   const style = (attr(el, 'style') ?? '').replace(/\/\*[\s\S]*?\*\/|\s+/g, '');
   if (attr(el, 'hidden') !== null || /display:none/i.test(style)) return 'no';
   if (el.tagName === 'dialog' && attr(el, 'open') === null) return 'no';
@@ -83,7 +112,7 @@ export interface Block {
   /** One paragraph. A line break inside it is a new line, and does not end what it says. */
   text: string;
 }
-export const NOT_SHOWN = '[not shown]';
+export const NOT_SHOWN = '[unseen]';
 
 /**
  * What a page shows, by paragraph. In the place of words that may not be seen stands a mark, so that
@@ -107,6 +136,7 @@ export function shownBlocks(doc: T.ParentNode, link?: (a: El) => string): Block[
   };
   const visit = (n: Node, inHeading: boolean): void => {
     if (isText(n)) {
+      if (seen(n) !== 'yes') return mark(saidBy(n));
       heading = inHeading;
       text += saidBy(n).replace(/\u2028/g, ' ');
       return;
@@ -117,24 +147,17 @@ export function shownBlocks(doc: T.ParentNode, link?: (a: El) => string): Block[
       return;
     }
     const block = BLOCK.has(n.tagName);
-    const seen = shown(n);
+    const state = seen(n);
     if (block) end();
-    if (seen !== 'yes') {
-      // A paragraph that is not on the page leaves nothing. Part of one leaves its mark.
-      if (seen === 'maybe' || !block) mark(allText(n));
+    // A paragraph that is not on the page leaves nothing. Part of one leaves its mark, and so does
+    // a picture that says something.
+    if (n.tagName === 'img') mark(spoken(n, 'alt'));
+    else if (state !== 'yes') {
+      if (state === 'maybe' || !block) mark(allText(n));
     } else if (link && n.tagName === 'a') {
       heading = inHeading;
       text += link(n);
-    } else {
-      // Folded away, only its first summary is seen. Words directly in it are not.
-      const folded = n.tagName === 'details' && attr(n, 'open') === null;
-      const summary = n.childNodes.find((c) => isEl(c) && c.tagName === 'summary');
-      for (const c of n.childNodes) {
-        if (!folded || c === summary) visit(c, inHeading || HEADING.test(n.tagName));
-        else if (isText(c)) mark(saidBy(c));
-        else if (isEl(c) && !CODE.has(c.tagName)) mark(allText(c));
-      }
-    }
+    } else for (const c of n.childNodes) visit(c, inHeading || HEADING.test(n.tagName));
     if (block) end();
   };
   for (const n of doc.childNodes) visit(n, false);

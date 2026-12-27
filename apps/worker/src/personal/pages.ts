@@ -5,7 +5,6 @@ import { boardAddress } from '@wma/shared/verification';
 import { z } from 'zod';
 import { counted } from '../discovery/text';
 import {
-  allText,
   attr,
   type Block,
   blocksText,
@@ -15,8 +14,9 @@ import {
   ownText,
   parentOf,
   parseHtml,
-  pieces,
+  readings,
   shownBlocks,
+  spoken,
 } from './html';
 
 /** Reading single pages: the ones the owner named, and what a public application form asks for. */
@@ -57,11 +57,13 @@ export function pageText(html: string): string | null {
   const doc = parseHtml(html.replace(/[\uE000\uE001]/g, ''));
   if (!doc) return null;
   const boards = new Set<string>();
-  // A warning counts wherever it stands, whether it is shown or not.
+  // A warning counts wherever it stands, whether it is shown or not, and whatever hides in it.
   const said = elements(doc).flatMap((el) =>
-    ['title', 'alt', 'aria-label'].map((a) => attr(el, a) ?? ''),
+    ['title', 'alt', 'aria-label', 'aria-description', 'placeholder', 'value'].map((a) =>
+      spoken(el, a),
+    ),
   );
-  if (![allText(doc), pieces(doc), flat(said.join(' '))].some((t) => WARNS.test(t))) {
+  if (![...readings(doc), ...readings(doc, ' '), said.join(' ')].some((t) => WARNS.test(t))) {
     const links: { url: string; label: string }[] = [];
     const blocks = shownBlocks(doc, (a) => {
       const label = shownBlocks(a).map(flatBlock).join(' ');
@@ -170,8 +172,8 @@ function controlType(el: El): string | null {
 }
 /** A sign that something is required, whatever it belongs to. */
 const ASKED = /[*\u2217\u204E\u2731\uFF0A]|\b(?:required|mandatory)\b/i;
-const asked = (s: string | null) =>
-  s !== null && ASKED.test(s.replace(/\b(?:not|isn['\u2019]t) (?:required|mandatory)\b/gi, ''));
+const asked = (s: string) =>
+  ASKED.test(s.replace(/\b(?:not|isn['\u2019]t) (?:required|mandatory)\b/gi, ''));
 /** What only explains the sign. */
 const LEGEND =
   /^(?:(?:all )?(?:fields|questions) (?:marked )?with (?:an? )?(?:[*\u2731]|asterisk(?: \([*\u2731]\))?) are (?:required|mandatory)|[*\u2731] ?(?:indicates|denotes|marks|means) (?:an? )?(?:required|mandatory)(?: (?:field|question)s?)?)\.?$/i;
@@ -187,6 +189,20 @@ function htmlFields(html: string): Field[] | null {
   const doc = parseHtml(html);
   if (!doc) return null;
   const all = elements(doc);
+  // Each part is read once. Asked for by every part in it, a long page would be read without end.
+  const once = (test: (el: El) => boolean) => {
+    const known = new Map<El, boolean>();
+    return (el: El) => {
+      const answer = known.get(el) ?? test(el);
+      known.set(el, answer);
+      return answer;
+    };
+  };
+  const signIn = once((el) => readings(el).some(asked));
+  const explains = once((el) => {
+    const read = readings(el).filter(Boolean);
+    return read.length > 0 && read.every((t) => LEGEND.test(t));
+  });
   const formOf = (el: El): El | null => {
     let at = parentOf(el);
     while (at && at.tagName !== 'form') at = parentOf(at);
@@ -272,7 +288,7 @@ function htmlFields(html: string): Field[] | null {
   /** Whether a sign in the words of an element stands behind a field that is in it as well. */
   const signBehind = (el: El) => {
     const at = el.childNodes.findIndex((n) => within.has(n as El));
-    return at >= 0 && asked(allText({ ...el, childNodes: el.childNodes.slice(at) }));
+    return at >= 0 && signIn({ ...el, childNodes: el.childNodes.slice(at) });
   };
   /** The question a sign belongs to. Null where it could be more than one, or none. */
   const questionOf = (sign: El): string | null => {
@@ -294,15 +310,17 @@ function htmlFields(html: string): Field[] | null {
   };
   /** Whether the words of an element are a sign, and not only those of one element in it. */
   const says = (el: El) =>
-    asked(allText(el)) &&
-    (asked(ownText(el)) || !elements(el).some((c) => parentOf(c) === el && asked(allText(c))));
+    asked(ownText(el)) ||
+    (signIn(el) && !elements(el).some((c) => parentOf(c) === el && signIn(c)));
   const signs = all.filter((el) => {
     if (el === form || /^(?:option|optgroup|button)$/.test(el.tagName)) return false;
     const up = parentOf(el);
-    if (LEGEND.test(allText(el)) || (up && up !== form && LEGEND.test(allText(up)))) return false;
+    if (explains(el) || (up && up !== form && explains(up))) return false;
     const sign =
       says(el) ||
-      ['title', 'alt', 'aria-label', 'placeholder'].some((a) => asked(attr(el, a))) ||
+      ['title', 'alt', 'aria-label', 'aria-description', 'placeholder'].some((a) =>
+        asked(spoken(el, a)),
+      ) ||
       (attr(el, 'class') ?? '').split(/\s+/).some((c) => /^(?:is-|field-)?required$/i.test(c)) ||
       !/^(?:false)?$/i.test(attr(el, 'data-required') ?? '');
     return sign && (formOf(el) === form || concerns(el));

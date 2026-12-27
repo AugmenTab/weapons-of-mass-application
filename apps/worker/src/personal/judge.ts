@@ -3,6 +3,7 @@ import { boardPublicUrl } from '@wma/discovery';
 import { discovery, leads, verification } from '@wma/db';
 import { partyKey } from '@wma/shared/screening';
 import type { CheckRule } from '@wma/shared/verification';
+import { NOT_SHOWN } from './html';
 import { boardLine, formAddress, linksTo, pageReader, pageWords, readFormText } from './pages';
 import { postingUrl } from '../discovery/alerts';
 import type { DiscoverDeps } from './discover';
@@ -18,7 +19,7 @@ import type { Employer, Reference } from './settings';
 const KEEP = 30;
 const AGAIN = 23;
 /** The version of the page reader. What an earlier one kept today is not taken for its answer. */
-const PAGES = 'page4';
+const PAGES = 'page5';
 const addDays = (day: string, n: number) =>
   new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
@@ -69,7 +70,8 @@ export function standsAlone(words: string, sentence: string): boolean {
     alone &&
     begins &&
     ends &&
-    ![before, after, previous, next, heading].some((around) => DOUBT.test(around))
+    // What may not be seen there could change what the rest of it says.
+    ![before, after, previous, next, heading].some((t) => t.includes(NOT_SHOWN) || DOUBT.test(t))
   );
 }
 export const filled = (s: string, e: Employer, encode = false) =>
@@ -181,7 +183,7 @@ class Judge {
       for (const url of e.pages) {
         const page = await this.page(lead, url);
         if (!page || !linksTo(page.text, line)) continue;
-        await this.record(basis, 'board-link/4', page.id, line, KEEP, {
+        await this.record(basis, 'board-link/5', page.id, line, KEEP, {
           topic: 'board',
           organization_id: org,
           tenant,
@@ -189,7 +191,7 @@ class Judge {
         });
         // Its own site sends applicants there. That lets the board collect, whoever described it.
         if (authority)
-          await this.record(basis, 'board-link/4', page.id, line, KEEP, {
+          await this.record(basis, 'board-link/5', page.id, line, KEEP, {
             topic: 'authority',
             source_id: source.id,
             says: 'authorized',
@@ -203,7 +205,7 @@ class Judge {
       const page = await this.page(lead, filled(r.url, e, true));
       const words = filled(r.sentence, e);
       if (page && standsAlone(pageWords(page.text) ?? '', words))
-        await this.record(basis, 'reference-page/4', page.id, words, KEEP, check);
+        await this.record(basis, 'reference-page/5', page.id, words, KEEP, check);
     }
   }
 
@@ -293,7 +295,7 @@ class Judge {
       const page = form && (await this.page(lead, form));
       const asks = page && readFormText(page.text);
       if (page && asks)
-        await this.record(basis, 'form-fields/4', page.id, asks.quote, 14, {
+        await this.record(basis, 'form-fields/5', page.id, asks.quote, 14, {
           topic: 'burden',
           opening_id: opening,
           items: asks.items,

@@ -144,9 +144,9 @@ describe('one opening from its board to a verified decision, with nobody’s hel
       (await decision())!.result.organization_id!,
     );
     expect(known.map((c) => [c.topic, c.rule]).sort()).toEqual([
-      ['board', 'board-link/4'],
-      ['conduct', 'reference-page/4'],
-      ['identity', 'reference-page/4'],
+      ['board', 'board-link/5'],
+      ['conduct', 'reference-page/5'],
+      ['identity', 'reference-page/5'],
     ]);
     // Only pages the owner named, and the form. Nothing that says who asks, and nothing sent.
     const pages = asked.filter((a) => !a.url.includes(BOARD));
@@ -324,6 +324,20 @@ describe('what stays open', () => {
         [SITE]: html(
           '<p>F<strong>raud</strong> alert</p><a href="https://jobs.lever.co/hazel">Jobs</a>',
         ),
+      },
+    ],
+    [
+      'the site warns around a hidden word',
+      {
+        [SITE]: html(
+          '<p>Do not <span hidden>ever</span>use this board.</p><a href="https://jobs.lever.co/hazel">Jobs</a>',
+        ),
+      },
+    ],
+    [
+      'an exercise with a divided word in its hint',
+      {
+        [FORM]: form('<textarea name="x" placeholder="Writing sample (requ&shy;ired)"></textarea>'),
       },
     ],
     [
@@ -736,7 +750,7 @@ describe('the owner’s word', () => {
   it('is not joined by a page that an earlier reader kept today', async () => {
     await run();
     const { rows } = await env.owner.query<{ topic: string }>(
-      `update verification_checks set body = jsonb_set(body, '{rule}', to_jsonb(replace(body->>'rule', '/4', '/3'))) where user_id = $1 and body->>'rule' like '%/4' returning topic`,
+      `update verification_checks set body = jsonb_set(body, '{rule}', to_jsonb(replace(body->>'rule', '/5', '/4'))) where user_id = $1 and body->>'rule' like '%/5' returning topic`,
       [o.userId],
     );
     expect(rows.map((x) => x.topic).sort()).toEqual(['board', 'burden', 'conduct', 'identity']);
@@ -745,7 +759,7 @@ describe('the owner’s word', () => {
     expect(again.standing).toBe('review');
     // Later that day the pages are read again, and not taken from what the earlier reader kept.
     await env.owner.query(
-      `update lead_attempts set request_key = replace(request_key, 'page4.', 'page3.') where user_id = $1`,
+      `update lead_attempts set request_key = replace(request_key, 'page5.', 'page4.') where user_id = $1`,
       [o.userId],
     );
     now = new Date('2026-12-21T16:30:00Z');
@@ -807,7 +821,7 @@ describe('the owner’s word', () => {
   it('is not faked: a check through the owner’s door names no rule', async () => {
     await expect(
       verification.recordCheck(o.handle, o.userId, {
-        rule: 'board-link/4',
+        rule: 'board-link/5',
         evidence: [{ observation_id: '00000000-0000-4000-8000-000000000001', quote: 'x' }],
         confidence: 'high',
         effective_from: null,

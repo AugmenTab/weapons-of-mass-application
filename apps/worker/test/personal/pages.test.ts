@@ -280,6 +280,16 @@ describe('what a Lever form asks for', () => {
       '<label>Exercise requi<b>red</b><textarea name="e"></textarea></label>',
       '<label>Exercise <b>re</b><i>quired</i><textarea name="e"></textarea></label>',
       '<textarea name="e" aria-describedby="h"></textarea><p id="h">Required</p>',
+      '<textarea name="e" placeholder="Writing sample (required)"></textarea>',
+      '<textarea name="e" placeholder="Writing sample (requ&shy;ired)"></textarea>',
+      '<textarea name="e" aria-label="Exercise required"></textarea>',
+      '<textarea name="e" aria-label="Exercise requ&#8203;ired"></textarea>',
+      '<textarea name="e" aria-description="Requ&#8288;ired"></textarea>',
+      '<textarea name="e" title="Man&zwnj;datory"></textarea>',
+      '<label>Exercise requ<i hidden>x</i>ired<textarea name="e"></textarea></label>',
+      '<label>Exercise requ<i class="sr-only">x</i>ired<textarea name="e"></textarea></label>',
+      '<label>Exercise <i hidden>not</i> required<textarea name="e"></textarea></label>',
+      '<label><b>Exercise</b>required<textarea name="e"></textarea></label>',
     ].map((more): [string, string, string[]] => [
       `a mark that formatting divides, or a hint: ${more}`,
       `<form>${usual}${more}</form>`,
@@ -420,6 +430,21 @@ describe('what a page says', () => {
     `<p>${link('Jobs')} <span hidden>of a stranger</span></p>`,
     `<div hidden>Beware of scams</div>${link('Jobs')}`,
     `<p>F<strong>raud</strong> alert</p>${link('Jobs')}`,
+    // Hidden words neither hide a warning nor break it up.
+    `<p>Do not use this board.</p>${link('Jobs')}`,
+    `<p>Do not <span hidden>ever</span>use this board.</p>${link('Jobs')}`,
+    `<p>Do not <span class="sr-only">ever </span>use this board.</p>${link('Jobs')}`,
+    `<p>Do not <span hidden>ever</span><i class="hidden">at all</i>use this board.</p>${link('Jobs')}`,
+    `<p>Fr<span style="display:none">x</span>aud alert</p>${link('Jobs')}`,
+    `<p hidden>Do not use this board.</p>${link('Jobs')}`,
+    `<p class="hidden">Do not use this board.</p>${link('Jobs')}`,
+    `<p class="hidden">Do not <span hidden>ever</span>use this board.</p>${link('Jobs')}`,
+    `<details><summary>Note</summary>Do not use this board.</details>${link('Jobs')}`,
+    `<img alt="Fraud alert"><p>${link('Jobs')}</p>`,
+    `<img alt="Fr&shy;aud alert"><p>${link('Jobs')}</p>`,
+    `<img alt="Do&nbsp;not use this board"><p>${link('Jobs')}</p>`,
+    `<p title="Fra&#8203;ud alert">Hazel</p>${link('Jobs')}`,
+    `<input value="Fraud alert"><p>${link('Jobs')}</p>`,
     `<p>Un<strong>authorized</strong> board</p>${link('Jobs')}`,
     `<p>S<!-- -->c<i><b>a</b></i>ms</p>${link('Jobs')}`,
     `<p>Fr&shy;au&#8203;d alert</p>${link('Jobs')}`,
@@ -439,6 +464,8 @@ describe('what a page says', () => {
     `<details open><summary>More</summary>${link('Jobs')}</details>`,
     `<p>We build relays.</p><div hidden>Menu</div>${link('Jobs')}`,
     `<p>See our open</p>${link('Jobs')}`,
+    `<p>We <span hidden>do not</span>build relays.</p>${link('Jobs')}`,
+    `<img alt="Hazel at work"><p>${link('Jobs')}</p>`,
     // Two words of two paragraphs are not one.
     `<div>Our sc</div><div>ams</div>${link('Jobs')}`,
   ])('reads the real address: %s', (html) => expect(linksTo(pageText(html), LINE)).toBe(true));
@@ -456,6 +483,7 @@ describe('what a page says', () => {
         `<table><tr><th>Status</th><td>${s}</td></tr></table>`,
         `<p>${s.replace(' ', ' <b>').replace(/\.$/, '</b>.')}</p>`,
         `<div hidden>It is false that</div><p>${s}</p>`,
+        `<p><img alt=""> ${s}</p>`,
         `<details open><summary>Status</summary>${s}</details>`,
         `<details open><summary>Status</summary><p>${s}</p></details>`,
         `<details><summary>${s}</summary></details>`,
@@ -482,6 +510,11 @@ describe('what a page says', () => {
         `<meter>${s}</meter>`,
         `<p>This is fal<b>se</b>.</p><p>${s}</p>`,
         `<p>This is fal&shy;se.</p><p>${s}</p>`,
+        `<p>This is fal<span hidden>x</span>se.</p><p>${s}</p>`,
+        `<p>${s}</p><p>That is un<span hidden>x</span>true.</p>`,
+        `<h2>Fal<span hidden>x</span>se claims</h2><p>We list them.</p><p>${s}</p>`,
+        `<p><img alt="It is false that"> ${s}</p>`,
+        `<div><img alt="It is false that"></div><p>${s}</p>`,
         `<div hidden><p>${s}</p></div>`,
         `<p style="visibility: hidden">${s}</p>`,
         `<p style="font-size:0">${s}</p>`,
@@ -497,6 +530,22 @@ describe('what a page says', () => {
         expect([html, standsAlone(wordsOf(html), s)]).toEqual([html, false]);
     },
   );
+  it('leaves names and addresses as they are written', async () => {
+    const odd = link('Jobs', 'https://jobs.lever.co/ha&#8203;zel');
+    expect(linksTo(pageText(odd), LINE)).toBe(false);
+    const form = '<form><input name="na&shy;me" required><input name="email" required></form>';
+    const got = await reader(() => page(form)).read('https://jobs.lever.co/hazel/7/apply');
+    expect(got).toMatchObject({ ok: false });
+  });
+  it('reads a page of almost the largest size in a moment', async () => {
+    const row = '<div><div><p>We <b>build</b> small <a href="/x">relays</a>.</p></div></div>';
+    const asks = '<div><label>Q <b>*</b><input name="q" required></label></div>'.repeat(200);
+    const form = `<form><input name="name" required><input name="email" required>${asks}</form>`;
+    const html = form + row.repeat(20_000) + `<details>${'<i>x</i>'.repeat(20_000)}</details>`;
+    const got = await reader(() => page(html)).read('https://jobs.lever.co/hazel/7/apply');
+    expect(got).toMatchObject({ ok: true });
+    expect(linksTo(pageText(html), LINE)).toBe(false);
+  }, 15_000);
   it('takes nothing from a text that another reader wrote', () => {
     const old = `Careers links to job boards in the code of this page: 1\n${LINE}\n\nHazel`;
     expect([linksTo(old, LINE), pageWords(old)]).toEqual([false, null]);
