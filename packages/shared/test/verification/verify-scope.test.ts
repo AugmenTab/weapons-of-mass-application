@@ -442,6 +442,15 @@ describe('conduct keeps its scope', () => {
     for (const other of ['no', 'unknown'] as const)
       for (const list of two(helps('yes'), helps(other), [9001, 9001]))
         expect(judge(list, null, { principles: [exclude[1]!] }).outcome).toBe('review');
+    // Nor may such a yes complete what another source says.
+    const elsewhere = said(
+      { relation: 'material_support', role_contributes: 'unknown' },
+      'register',
+    );
+    for (const list of two(helps('yes'), helps('unknown'), [9001, 9001]))
+      expect(judge([...list, elsewhere], null, { principles: [exclude[1]!] }).outcome).toBe(
+        'review',
+      );
     // The same said twice needs no order.
     for (const list of two(act(), act(), [9001, 9001]))
       expect(judge(list, null, { principles: [exclude[0]!] }).outcome).toBe('reject');
