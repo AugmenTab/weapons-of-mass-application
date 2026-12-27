@@ -17,16 +17,17 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { spawn } from 'node:child_process';
+import pg from 'pg';
 import { runMigrations } from '../migrate';
 import { ArchiveCipherError, decryptArchive, encryptArchive } from '../vault/archive';
 import { execSync } from './exec';
 import {
+  COMPOSE_FILE,
   ensureLayout,
   ensurePrivateDir,
   ensureWritableDir,
   initConfig,
   OpsError,
-  psqlOwner,
   startPostgres,
   stopPostgres,
   writePrivateFile,
@@ -47,6 +48,7 @@ import {
   raiseMaintenance,
   removeQuietly,
 } from './quiesce';
+import { journalTags } from './schema-state';
 import { endAllSessions, hashOwnerSecret, newOwnerSecret, rotateOwnerSecret } from './provision';
 
 export const BACKUP_FORMAT = 'woma-backup';
@@ -129,22 +131,16 @@ function walkFiles(root: string): string[] {
   return out.sort();
 }
 
-function journalTags(): string[] {
-  const j = JSON.parse(
-    readFileSync(resolve(import.meta.dirname, '../../drizzle/meta/_journal.json'), 'utf8'),
-  ) as { entries: Array<{ tag: string }> };
-  return j.entries.map((e) => e.tag);
-}
-
 function runToFile(
+  cmd: string,
   args: string[],
   file: string,
-  input?: string,
+  opts: { input?: string; env?: NodeJS.ProcessEnv } = {},
 ): Promise<{ code: number; stderr: string }> {
   return new Promise((res, rej) => {
     const fd = openSync(file, 'w', 0o600);
-    const inFd = input ? openSync(input, 'r') : 'ignore';
-    const child = spawn('docker', args, { stdio: [inFd, fd, 'pipe'] });
+    const inFd = opts.input ? openSync(opts.input, 'r') : 'ignore';
+    const child = spawn(cmd, args, { stdio: [inFd, fd, 'pipe'], env: opts.env ?? process.env });
     let stderr = '';
     child.stderr!.on('data', (d) => (stderr += d));
     child.on('error', rej);
@@ -160,7 +156,7 @@ function composeArgs(paths: PersonalPaths, cfg: PersonalConfig, rest: string[]):
   return [
     'compose',
     '-f',
-    resolve(import.meta.dirname, '../../../../deploy/personal/compose.yaml'),
+    COMPOSE_FILE,
     '-p',
     cfg.WMA_COMPOSE_PROJECT,
     '--env-file',
@@ -172,30 +168,69 @@ function composeArgs(paths: PersonalPaths, cfg: PersonalConfig, rest: string[]):
 /** The database part of a snapshot, written into `dir`; returns the applied migrations. */
 export type SnapshotDatabase = (dir: string) => Promise<{ migrations: number }>;
 
-function pgDumpSnapshot(paths: PersonalPaths, cfg: PersonalConfig): SnapshotDatabase {
-  return async (dir) => {
-    const dump = join(dir, 'db.dump');
-    const r = await runToFile(
-      composeArgs(paths, cfg, [
-        'exec',
-        '-T',
-        'postgres',
-        'pg_dump',
-        '-U',
-        cfg.WMA_PG_USER,
-        '-d',
-        cfg.WMA_PG_DB,
-        '-Fc',
-      ]),
-      dump,
-    );
-    if (r.code !== 0 || statSync(dump).size === 0) {
-      throw new OpsError(`pg_dump failed: ${r.stderr.trim()}`);
-    }
-    const [count] = psqlOwner(paths, cfg, 'select count(*) from drizzle.__drizzle_migrations');
-    return { migrations: Number(count) };
+/** `pg_dump` and `pg_restore`, wherever they are: beside this process, or in a container. */
+export interface PgTools {
+  dump(toFile: string): Promise<void>;
+  restore(fromFile: string, log: string): Promise<void>;
+}
+const lastLines = (t: string) => t.trim().split('\n').slice(-3).join(' ');
+/** `prefix` is what comes before the tool, `connect` how it finds the database. */
+function pgTools(
+  prefix: string[],
+  connect: string[],
+  user: string,
+  env?: NodeJS.ProcessEnv,
+): PgTools {
+  const run = (args: string[], file: string, input?: string) => {
+    const [cmd, ...rest] = [...prefix, ...args];
+    return runToFile(cmd!, rest, file, { input, env });
+  };
+  return {
+    async dump(file) {
+      const r = await run(['pg_dump', ...connect, '-Fc'], file);
+      if (r.code !== 0 || statSync(file).size === 0)
+        throw new OpsError(`pg_dump failed: ${r.stderr.trim()}`);
+    },
+    async restore(file, log) {
+      const how = ['--exit-on-error', '--no-owner', '--role', user];
+      const r = await run(['pg_restore', ...connect, ...how], log, file);
+      if (r.code !== 0) throw new OpsError(`pg_restore failed: ${lastLines(r.stderr)}`);
+    },
   };
 }
+/** The tools of this container, over the network. The password is not on the command line. */
+export function directPgTools(url: string): PgTools {
+  const u = new URL(url);
+  const user = decodeURIComponent(u.username);
+  const at = ['-h', u.hostname, '-p', u.port || '5432', '-U', user, '-d', u.pathname.slice(1)];
+  return pgTools([], at, user, {
+    PATH: process.env.PATH,
+    PGPASSWORD: decodeURIComponent(u.password),
+  });
+}
+const dockerPgTools = (paths: PersonalPaths, cfg: PersonalConfig): PgTools =>
+  pgTools(
+    ['docker', ...composeArgs(paths, cfg, ['exec', '-T', 'postgres'])],
+    ['-U', cfg.WMA_PG_USER, '-d', cfg.WMA_PG_DB],
+    cfg.WMA_PG_USER,
+  );
+
+async function ownerSql(url: string, sql: string): Promise<Record<string, unknown>[]> {
+  const c = new pg.Client({ connectionString: url });
+  await c.connect();
+  try {
+    return (await c.query<Record<string, unknown>>(sql)).rows;
+  } finally {
+    await c.end();
+  }
+}
+export const snapshotWith =
+  (url: string, tools: PgTools): SnapshotDatabase =>
+  async (dir) => {
+    await tools.dump(join(dir, 'db.dump'));
+    const [r] = await ownerSql(url, 'select count(*)::int n from drizzle.__drizzle_migrations');
+    return { migrations: r!.n as number };
+  };
 
 interface BackupCore {
   archive: string;
@@ -366,15 +401,13 @@ export function recoverInterruptedBackups(paths: PersonalPaths): RecoveryResult 
   return result;
 }
 
-/** Takes the backup lock and recovers interrupted backups; `pnpm personal:backup --recover`. */
+/** Takes the backup lock and recovers interrupted backups; `admin recover`. */
 export async function recoverBackup(
   paths: PersonalPaths,
-  cfg: PersonalConfig,
-  opts: { lockDatabaseUrl?: string; lockWaitMs?: number } = {},
+  databaseUrl: string,
+  opts: { lockWaitMs?: number } = {},
 ): Promise<RecoveryResult> {
-  const lock = await acquireBackupLock(opts.lockDatabaseUrl ?? ownerUrl(cfg), {
-    waitMs: opts.lockWaitMs ?? 0,
-  });
+  const lock = await acquireBackupLock(databaseUrl, { waitMs: opts.lockWaitMs ?? 0 });
   try {
     return recoverInterruptedBackups(paths);
   } finally {
@@ -393,16 +426,19 @@ export async function recoverBackup(
  */
 export async function createBackup(
   paths: PersonalPaths,
-  cfg: PersonalConfig,
+  cfg: PersonalConfig | null,
   opts: BackupOptions,
 ): Promise<BackupResult> {
+  const url = opts.lockDatabaseUrl ?? (cfg && ownerUrl(cfg));
+  const takeSnapshot =
+    opts.snapshotDatabase ?? (cfg && snapshotWith(ownerUrl(cfg), dockerPgTools(paths, cfg)));
+  if (!url || !takeSnapshot) throw new OpsError('no database was named to back up');
+  const snapshot: SnapshotDatabase = takeSnapshot;
   const outDir = opts.outDir ? resolveAbsolute(opts.outDir) : paths.backupsDir;
   if (opts.outDir) ensureWritableDir(outDir);
   else ensurePrivateDir(outDir); // the instance's own backups folder
   ensurePrivateDir(paths.runDir);
-  const lock = await acquireBackupLock(opts.lockDatabaseUrl ?? ownerUrl(cfg), {
-    waitMs: opts.lockWaitMs,
-  });
+  const lock = await acquireBackupLock(url, { waitMs: opts.lockWaitMs });
   let earlier: RecoveryResult | null = null;
   let record: BackupRunRecord | null = null;
   let outcome: { ok: true; value: BackupCore } | { ok: false; error: unknown };
@@ -459,7 +495,7 @@ export async function createBackup(
     let manifest: BackupManifest;
     try {
       await drainWriters(paths.inflightFile, { timeoutMs: opts.drainTimeoutMs });
-      const { migrations } = await (opts.snapshotDatabase ?? pgDumpSnapshot(paths, cfg))(content);
+      const { migrations } = await snapshot(content);
       if (existsSync(paths.filesDir))
         cpSync(paths.filesDir, join(content, 'files'), { recursive: true, verbatimSymlinks: true });
       const tags = journalTags();
@@ -608,56 +644,48 @@ export async function restoreBackup(
     const { cfg } = await initConfig(paths, opts.env ?? process.env);
     ensureLayout(paths);
     await startPostgres(paths, cfg);
-    psqlOwner(
-      paths,
-      cfg,
-      `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'wma_app') THEN EXECUTE format('CREATE ROLE wma_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', '${cfg.WMA_APP_DB_PASSWORD}'); END IF; END $$`,
-    );
-    const out = join(opened.dir, 'restore.log');
-    const r = await runToFile(
-      composeArgs(paths, cfg, [
-        'exec',
-        '-T',
-        'postgres',
-        'pg_restore',
-        '-U',
-        cfg.WMA_PG_USER,
-        '-d',
-        cfg.WMA_PG_DB,
-        '--exit-on-error',
-        '--no-owner',
-        '--role',
-        cfg.WMA_PG_USER,
-      ]),
-      out,
-      join(opened.dir, 'db.dump'),
-    );
-    if (r.code !== 0)
-      throw new OpsError(`pg_restore failed: ${r.stderr.trim().split('\n').slice(-3).join(' ')}`);
-    psqlOwner(paths, cfg, `GRANT CONNECT ON DATABASE "${cfg.WMA_PG_DB}" TO wma_app`);
-    await runMigrations({ url: ownerUrl(cfg), appPassword: cfg.WMA_APP_DB_PASSWORD });
-    const files = join(opened.dir, 'files');
-    if (existsSync(files)) cpSync(files, paths.filesDir, { recursive: true });
-    for (const c of opened.manifest.components.filter((x) => x.path.startsWith('files/'))) {
-      const f = join(paths.filesDir, c.path.slice('files/'.length));
-      if (!existsSync(f) || (await sha256File(f)) !== c.sha256) {
-        throw new BackupError('integrity', `restored file differs: ${c.path}`);
-      }
-    }
-    // What was approved before the backup may have been sent since, and this copy cannot know.
-    for (const t of ['application_authorizations', 'application_grants'])
-      psqlOwner(paths, cfg, `update ${t} set revoked_at = now() where revoked_at is null`);
-    await endAllSessions(ownerUrl(cfg));
-    const secret = newOwnerSecret();
-    writePrivateFile(paths.ownerSecretFile, secret + '\n');
-    await rotateOwnerSecret(ownerUrl(cfg), hashOwnerSecret(secret));
-    const counts: Record<string, number> = {};
-    for (const t of ['users', 'local_installation', 'sessions']) {
-      counts[t] = Number(psqlOwner(paths, cfg, `select count(*) from ${t}`)[0]);
-    }
+    const counts = await restoreInto(opened, paths, {
+      url: ownerUrl(cfg),
+      appPassword: cfg.WMA_APP_DB_PASSWORD,
+      tools: dockerPgTools(paths, cfg),
+    });
     stopPostgres(paths, cfg);
     return { home, manifest: opened.manifest, counts };
   } finally {
     opened.cleanup();
   }
+}
+
+/** Fills an empty database and an empty file store from an archive that was opened and verified. */
+export async function restoreInto(
+  opened: { dir: string; manifest: BackupManifest },
+  paths: PersonalPaths,
+  to: { url: string; appPassword: string; tools: PgTools },
+): Promise<Record<string, number>> {
+  const sql = (q: string) => ownerSql(to.url, q);
+  await sql(
+    `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'wma_app') THEN EXECUTE format('CREATE ROLE wma_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', '${to.appPassword}'); END IF; END $$`,
+  );
+  await to.tools.restore(join(opened.dir, 'db.dump'), join(opened.dir, 'restore.log'));
+  await sql(`GRANT CONNECT ON DATABASE "${new URL(to.url).pathname.slice(1)}" TO wma_app`);
+  await runMigrations({ url: to.url, appPassword: to.appPassword });
+  const files = join(opened.dir, 'files');
+  if (existsSync(files)) cpSync(files, paths.filesDir, { recursive: true });
+  for (const c of opened.manifest.components.filter((x) => x.path.startsWith('files/'))) {
+    const f = join(paths.filesDir, c.path.slice('files/'.length));
+    if (!existsSync(f) || (await sha256File(f)) !== c.sha256) {
+      throw new BackupError('integrity', `restored file differs: ${c.path}`);
+    }
+  }
+  // What was approved before the backup may have been sent since, and this copy cannot know.
+  for (const t of ['application_authorizations', 'application_grants'])
+    await sql(`update ${t} set revoked_at = now() where revoked_at is null`);
+  await endAllSessions(to.url);
+  const secret = newOwnerSecret();
+  writePrivateFile(paths.ownerSecretFile, secret + '\n');
+  await rotateOwnerSecret(to.url, hashOwnerSecret(secret));
+  const counts: Record<string, number> = {};
+  for (const t of ['users', 'local_installation', 'sessions'])
+    counts[t] = (await sql(`select count(*)::int n from ${t}`))[0]!.n as number;
+  return counts;
 }

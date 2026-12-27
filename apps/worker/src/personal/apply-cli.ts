@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { applications, createDb, leads, verification } from '@wma/db';
-import { appUrl, personalPaths, readPersonalConfig, stopFlagPresent } from '@wma/db/ops';
+import { appConnection, NOT_READY, personalPaths, schemaReady, stopFlagPresent } from '@wma/db/ops';
 import { FormStop, readForm, sendApplication, type ApplyDeps } from './apply';
 
 export class ApplyError extends Error {
@@ -176,7 +176,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
   const known =
     ['send', 'auto', 'status'].includes(command ?? '') || (command === 'prepare' && lead);
   if (!known) {
-    out('usage: pnpm personal:apply <prepare <lead>|send|auto|status>');
+    out('usage: docker compose run --rm applications <prepare LEAD_ID|send|auto|status>');
     return 2;
   }
   if (stopped && command !== 'status') {
@@ -184,17 +184,18 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
     return 0;
   }
   const paths = personalPaths(process.env.WMA_HOME!);
-  const cfg = readPersonalConfig(paths);
-  if (!cfg) throw new ApplyError('there is no personal instance yet; run pnpm personal:up');
-  const busy = () => existsSync(paths.maintenanceFile);
+  const at = appConnection(paths);
+  if (!at) throw new ApplyError('there is no personal instance yet; run docker compose up -d');
+  if (!schemaReady(paths)) throw new ApplyError(NOT_READY);
+  const busy = () => existsSync(paths.maintenanceFile) || !schemaReady(paths);
   if (busy() && command !== 'status') {
     out('a backup is running; try again later');
     return 0;
   }
-  const db = createDb(appUrl(cfg));
+  const db = createDb(at.url);
   try {
     const owner = await db.localOwner();
-    if (!owner) throw new ApplyError('no owner yet; run pnpm personal:up');
+    if (!owner) throw new ApplyError('no owner yet; run docker compose up -d');
     const handle = db.forTenant(owner.tenantId);
     if (command === 'status') {
       const all = await applications.listAttempts(handle, owner.userId);

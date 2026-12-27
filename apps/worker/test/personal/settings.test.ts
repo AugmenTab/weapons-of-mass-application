@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { dueSlot, readSettings, SettingsError } from '../../src/personal/settings';
-import { removeUnits, units, writeUnits } from '../../src/personal/timer';
+import { SCHEDULES, untilNext } from '../../src/personal/schedule';
 
 let dir: string;
 beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'woma-settings-'))));
@@ -57,29 +58,28 @@ describe('settings', () => {
   });
 });
 
-describe('the timer', () => {
-  const o = { worker: '/srv/woma/apps/worker', node: '/usr/bin/node', home: '/home/x/woma' };
-  it('starts the two personal commands, each in its own mode', () => {
-    const f = units(o);
-    expect(f['woma-discover.service']).toContain('Environment=WMA_MODE=discover\n');
-    expect(f['woma-discover.service']).toMatch(
-      /ExecStart=\S+ --import tsx src\/personal\/main\.ts due\n/,
-    );
-    expect(f['woma-discover.service']!.match(/^ExecStart=.*$/gm)).toEqual([
-      'ExecStart=/usr/bin/node --import tsx src/personal/main.ts due',
-      'ExecStart=/usr/bin/env WMA_MODE=apply /usr/bin/node --import tsx src/personal/apply-main.ts auto',
-    ]);
-    expect(f['woma-discover.timer']).toContain('Persistent=true');
-    expect(JSON.stringify(f)).not.toContain('legacy');
-    expect(() => units({ ...o, home: '/x\nExecStart=/bin/false' })).toThrow();
+describe('the schedules', () => {
+  it('ask the two personal commands, each in its own mode', () => {
+    expect(SCHEDULES).toEqual({
+      discovery: { mode: 'discover', run: ['src/personal/main.ts', 'due'], minutes: 15 },
+      applications: { mode: 'apply', run: ['src/personal/apply-main.ts', 'auto'], minutes: 5 },
+    });
   });
-  it('never replaces a file that is there, and removes only its own', () => {
-    const d = join(dir, 'user');
-    mkdirSync(d);
-    writeFileSync(join(d, 'other.timer'), '');
-    writeUnits(d, units(o));
-    expect(() => writeUnits(d, units(o))).toThrow('already there');
-    removeUnits(d);
-    expect(readdirSync(d)).toEqual(['other.timer']);
+  it('ask on the clock, not some time after the last answer', () => {
+    const at = (iso: string) => untilNext(new Date(iso).getTime(), 15) / 1000;
+    expect(at('2026-12-26T14:01:00Z')).toBe(14 * 60);
+    expect(at('2026-12-26T14:14:59Z')).toBe(1);
+    // Never zero, or it would ask without a pause.
+    expect(at('2026-12-26T14:15:00Z')).toBe(15 * 60);
+  });
+  it.each([[[]], [['both']], [['constructor']]])('start for no other name: %j', (args) => {
+    const cwd = join(import.meta.dirname, '../..');
+    const run = ['--import', 'tsx', 'src/personal/schedule.ts', ...args];
+    const r = spawnSync(process.execPath, run, { cwd, encoding: 'utf8', timeout: 20_000 });
+    expect([r.status, r.stdout, r.stderr]).toEqual([
+      2,
+      '',
+      'schedule: discovery or applications\n',
+    ]);
   });
 });

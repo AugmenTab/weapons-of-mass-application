@@ -48,11 +48,6 @@ describe('the command', () => {
       expect.stringContaining('nothing was read'),
     ]);
   });
-  it('prints the timer without installing it', async () => {
-    const r = await entry(['timer'], { WMA_HOME: home, WMA_MODE: 'discover' });
-    expect([r.status, r.report]).toEqual([0, QUIET]);
-    expect(r.out).toContain('Nothing was installed');
-  });
   it('does not start the old worker in this mode', async () => {
     const r = await entry([], { WMA_HOME: home, WMA_MODE: 'discover', ...NO_KEYS }, 'src/main.ts');
     expect([r.status, r.report]).toEqual([1, QUIET]);

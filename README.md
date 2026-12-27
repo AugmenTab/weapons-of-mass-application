@@ -7,11 +7,12 @@ Hackathon MVP of a multi-tenant SaaS.
 ## Personal instance (Record mode)
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm personal:up        # private local workspace on 127.0.0.1; prints the URL and secret file location
+cd deploy/personal
+docker compose up -d --build            # http://127.0.0.1:4317, on this machine only
+docker compose run --rm admin secret    # what to sign in with
 ```
 
-A local, single-owner record of employment and commercial activity that needs no provider login and performs no external actions. Start with [docs/personal/README.md](docs/personal/README.md).
+A local, single-owner record of employment and commercial activity that needs no provider login and performs no external actions by itself. Docker with Compose is all the host needs. Start with [docs/personal/operating.md](docs/personal/operating.md).
 
 ## Documents
 

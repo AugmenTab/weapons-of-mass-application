@@ -6,8 +6,6 @@
   "scripts": {
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
-    "personal:discover": "WMA_MODE=discover tsx src/personal/main.ts",
-    "personal:apply": "WMA_MODE=apply tsx src/personal/apply-main.ts",
     "typecheck": "tsc -p .",
     "test": "vitest run"
   },

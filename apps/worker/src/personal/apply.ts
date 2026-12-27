@@ -58,6 +58,11 @@ function launch(key: string | undefined): Promise<Browser> {
   assertExternalCapability('browser_action');
   return chromium.launch({
     headless: true,
+    // Being asked to end is handled in signals.ts. Otherwise the browser would go first, in the
+    // middle of a request that is already on its way.
+    handleSIGTERM: false,
+    handleSIGINT: false,
+    handleSIGHUP: false,
     args: [
       // It finds nothing by itself. Everything goes through the tunnel.
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',

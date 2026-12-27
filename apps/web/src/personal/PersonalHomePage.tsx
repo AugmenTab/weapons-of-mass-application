@@ -56,15 +56,23 @@ export function PersonalHomePage() {
       )}
       <section className="card" aria-labelledby="local-heading">
         <h2 id="local-heading">Local commands</h2>
+        <p className="muted">
+          In the folder <code>deploy/personal</code>:
+        </p>
         <ul>
           <li>
-            <code>pnpm personal:status</code> shows health, listeners and storage.
+            <code>docker compose run --rm admin status</code> shows what runs, what is stopped and
+            what may be sent.
           </li>
           <li>
-            <code>pnpm personal:backup</code> writes an encrypted backup of the database and files.
+            <code>docker compose run --rm admin backup</code> makes an encrypted backup of the
+            database and files.
           </li>
           <li>
-            <code>pnpm personal:down</code> stops this instance and keeps its data.
+            <code>docker compose run --rm admin stop</code> keeps anything from being read or sent.
+          </li>
+          <li>
+            <code>docker compose down</code> ends this instance and keeps its data.
           </li>
         </ul>
       </section>

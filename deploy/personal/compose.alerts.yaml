@@ -1,0 +1,15 @@
+# Job alerts: gives discovery one mail folder, to read only. Turn it on in .env:
+#   COMPOSE_FILE=compose.yaml:compose.alerts.yaml
+#   WOMA_ALERTS=/full/path/of/that/folder
+# and say "alerts_folder": "/alerts" in the settings. See docs/personal/discovery.md.
+x-alerts: &alerts
+  volumes:
+    - type: bind
+      source: ${WOMA_ALERTS:?the full path of the folder with the job alerts}
+      target: /alerts
+      read_only: true
+      # A wrong path is an error, not a new empty folder.
+      bind: { create_host_path: false }
+services:
+  discovery: *alerts
+  discovery-schedule: *alerts

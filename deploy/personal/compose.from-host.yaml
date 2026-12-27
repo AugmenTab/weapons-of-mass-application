@@ -1,0 +1,34 @@
+# Once, to move an instance that ran on the host itself (`pnpm personal:up`) into this project. It
+# makes one encrypted backup of it and changes nothing else there. Its database has to be running.
+# The steps are in docs/personal/operating.md, "An older installation".
+services:
+  from-host:
+    image: ${COMPOSE_PROJECT_NAME}
+    profiles: [by-name]
+    # With rootless Docker your own account is 0 in a container. Otherwise it is its number (id -u).
+    user: ${WOMA_OLD_USER:-0:0}
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    logging: { driver: none }
+    environment: { WMA_DEPLOYMENT: compose }
+    working_dir: /app/packages/db
+    entrypoint: [node, --import, tsx, src/ops/admin.ts]
+    command: [from-host]
+    networks: [older]
+    volumes:
+      - type: bind
+        source: ${WOMA_OLD_HOME:?the folder of the older instance, usually ~/.local/share/woma}
+        target: /old
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${WOMA_OLD_KEY_DIR:?the folder with its backup.key, usually ~/.config/woma}
+        target: /old-key
+        bind: { create_host_path: false }
+networks:
+  # Where the old database is. It exists as long as that container does.
+  older:
+    external: true
+    name: ${WOMA_OLD_PROJECT:?the name of its database container without -postgres-1}_default

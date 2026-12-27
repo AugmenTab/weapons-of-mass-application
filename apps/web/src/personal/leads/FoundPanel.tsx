@@ -128,7 +128,8 @@ export function FoundPanel({ leads }: { leads: LeadSummary[] | null }) {
       <h2>Found automatically</h2>
       {!last ? (
         <p className="muted">
-          No run yet. <code>pnpm personal:discover run</code> reads public job sources once.
+          No run yet. <code>docker compose run --rm discovery run</code> reads public job sources
+          once.
         </p>
       ) : (
         <>

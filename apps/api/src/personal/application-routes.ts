@@ -28,7 +28,7 @@ const SAID: Partial<Record<applications.RefusalCode, string>> = {
 
 /**
  * /api/sending: packets, the owner's word for them and what became of them, owner session
- * required. This server opens no form and sends nothing. That is `pnpm personal:apply`.
+ * required. This server opens no form and sends nothing. That is the `applications` service.
  */
 export function applicationRoutes(filesDir: string | null | undefined): Hono<PersonalEnv> {
   const r = new Hono<PersonalEnv>();

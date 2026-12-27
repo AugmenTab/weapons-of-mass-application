@@ -7,12 +7,12 @@ Record mode is the only mode the personal app runs in. The separate commands for
 | `WMA_MODE` | Result |
 |---|---|
 | `record` | Personal instance. Local capabilities only. |
-| `discover` | Only for `pnpm personal:discover`, and only with `WMA_HOME`. Adds `external_read`, `lead_fetch` and `scheduler_dispatch` to the local capabilities; everything else stays denied. The API and the old worker refuse to start in it. |
-| `apply` | Only for `pnpm personal:apply`, and only with `WMA_HOME`. Adds `external_read`, `browser_action` and `job_board_write`; mail, accounts, models and accepting terms stay denied. The API and the old worker refuse to start in it. |
+| `discover` | Only for the `discovery` services, and only with `WMA_HOME`. Adds `external_read`, `lead_fetch` and `scheduler_dispatch` to the local capabilities; everything else stays denied. The API and the old worker refuse to start in it. |
+| `apply` | Only for the `applications` services, and only with `WMA_HOME`. Adds `external_read`, `browser_action` and `job_board_write`; mail, accounts, models and accepting terms stay denied. The API and the old worker refuse to start in it. |
 | `legacy` | The original multi-tenant app, by deliberate opt-in only. It is refused when `WMA_HOME` is set, meaning a personal configuration is present. |
 | missing, empty, misspelled, other | The API and worker exit non-zero before constructing anything. Every external guard denies. |
 
-The stop flag is `WMA_STOP=1`, or a file at `WMA_STOP_FILE`, or `<WMA_HOME>/STOP`. It wins over any mode: the worker starts nothing, and every external guard denies, even in legacy mode. A stop file created while a process runs takes effect at the next guarded call.
+The stop flag is `WMA_STOP=1`, or a file at `WMA_STOP_FILE`, or `<WMA_HOME>/STOP`; with Compose, `admin stop` makes `run/STOP`. It wins over any mode: the worker starts nothing, and every external guard denies, even in legacy mode. A stop file created while a process runs takes effect at the next guarded call.
 
 ## Allowed and denied
 
@@ -22,7 +22,7 @@ The stop flag is `WMA_STOP=1`, or a file at `WMA_STOP_FILE`, or `<WMA_HOME>/STOP
 
 The denials are enforced at three layers:
 
-1. **Startup.** The API loads only the personal app. It skips `.env`, needs no vault key, session secret or Google configuration, and binds to 127.0.0.1. The worker exits before constructing pg-boss, the model client, job handlers, schedules, the pending-job dispatcher or demo forms.
+1. **Startup.** The API loads only the personal app. It skips `.env`, needs no vault key, session secret or Google configuration, and binds to 127.0.0.1. In its container it listens inside, and Docker publishes that port on 127.0.0.1 only. The worker exits before constructing pg-boss, the model client, job handlers, schedules, the pending-job dispatcher or demo forms.
 2. **Routes.** Legacy route families are absent and return 404, exactly like an unknown path. Each probe is audited in `capability_denials` with category, surface and time only. Mutations require one of the instance's own origins, every request must use a loopback host name, and writes pause while a backup holds the maintenance flag.
 3. **Constructors.** Every external client and dispatcher calls `assertExternalCapability` before it exists. See [capability-inventory.md](capability-inventory.md).
 

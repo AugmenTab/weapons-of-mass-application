@@ -80,6 +80,15 @@ h3 {
   font-size: 1.05rem;
   margin: 0;
 }
+/* The text around a command is monospace too, so the command needs its own ground. */
+code {
+  padding: 0.1em 0.3em;
+  border-radius: var(--radius-sm);
+  background: rgb(0 0 0 / 7%);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
 a {
   color: var(--action);
   text-decoration-thickness: 1px;

@@ -135,5 +135,5 @@ installed instance.
 - `pnpm test:personal` covers the browser flows: timed quick entry with a receipt, every manual
   entry path and import. It also checks that the ledger and its files are byte-identical after a
   restart and after an encrypted backup is restored.
-- `pnpm personal:reconcile-files` reports stored files that are missing or damaged. It deletes
+- `docker compose run --rm admin check-files` reports stored files that are missing or damaged. It deletes
   nothing.

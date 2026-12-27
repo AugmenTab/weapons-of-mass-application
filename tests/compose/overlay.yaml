@@ -1,0 +1,47 @@
+# Laid over deploy/personal/compose.yaml by the checks in this folder, never by hand. The services
+# are the real ones. Only the network they reach is made up, and it has no way out.
+x-net: &net
+  NODE_OPTIONS: --import tsx --import /app/apps/worker/test/compose/net.ts
+  WMA_SYNTHETIC: '1'
+x-tests: &tests
+  - ../../apps/worker/test:/app/apps/worker/test:ro
+  - ../../packages/db/test:/app/packages/db/test:ro
+  - ../../packages/shared/test:/app/packages/shared/test:ro
+services:
+  setup: { build: !reset null }
+  discovery: { environment: *net, volumes: *tests }
+  applications: { environment: *net, volumes: *tests }
+  discovery-schedule: { environment: *net, volumes: *tests }
+  applications-schedule: { environment: *net, volumes: *tests }
+  board:
+    image: ${COMPOSE_PROJECT_NAME}
+    init: true
+    tmpfs: [/tmp]
+    working_dir: /app/apps/worker
+    entrypoint: [node, --import, tsx, test/compose/board.ts]
+    volumes: *tests
+    networks: [outside]
+  probe:
+    image: ${COMPOSE_PROJECT_NAME}
+    init: true
+    tmpfs: [/tmp]
+    working_dir: /app/apps/worker
+    entrypoint: [sleep, infinity]
+    environment:
+      WMA_DEPLOYMENT: compose
+      WMA_HOME: /woma
+      WMA_API_PORT: ${WOMA_PORT:-4317}
+    networks: [db, outside]
+    volumes:
+      - ../../apps/worker/test:/app/apps/worker/test:ro
+      - ../../packages/db/test:/app/packages/db/test:ro
+      - ../../packages/shared/test:/app/packages/shared/test:ro
+      - db-app:/secrets/db-app:ro
+      - access:/woma/access:ro
+    depends_on: { app: { condition: service_healthy } }
+# Small and fixed, because Docker has only about thirty networks to give away by itself, and the
+# checks should not take the last ones from whatever else runs on this machine.
+networks:
+  db: { ipam: { config: [{ subnet: '10.213.${WOMA_CT_NET:-0}.0/28' }] } }
+  front: { ipam: { config: [{ subnet: '10.213.${WOMA_CT_NET:-0}.16/28' }] } }
+  outside: { internal: true, ipam: { config: [{ subnet: '10.213.${WOMA_CT_NET:-0}.32/28' }] } }

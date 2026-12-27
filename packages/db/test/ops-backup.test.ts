@@ -488,7 +488,7 @@ await createBackup(personalPaths(process.env.W_HOME!), {} as never, {
     );
     expect(records(s.paths)).toHaveLength(1);
 
-    const r = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
+    const r = await recoverBackup(s.paths, DB);
     expect(r).toEqual({
       recovered: true,
       stagingRemoved: [join(s.out, abandoned!)],
@@ -500,7 +500,7 @@ await createBackup(personalPaths(process.env.W_HOME!), {} as never, {
     expect(records(s.paths)).toEqual([]);
     expectOthersIntact(s);
     // Nothing left to recover the second time.
-    expect((await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB })).recovered).toBe(false);
+    expect((await recoverBackup(s.paths, DB)).recovered).toBe(false);
   });
 
   it('the next backup recovers first on its own, then succeeds', async () => {
@@ -530,7 +530,7 @@ await createBackup(personalPaths(process.env.W_HOME!), {} as never, {
 
     // The drive is gone: nothing at the path.
     renameSync(s.out, away);
-    const gone = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
+    const gone = await recoverBackup(s.paths, DB);
     expect(gone.flagLowered).toBe(true);
     expect(gone.stagingRemoved).toEqual([]);
     expect(gone.pending).toEqual([
@@ -544,7 +544,7 @@ await createBackup(personalPaths(process.env.W_HOME!), {} as never, {
 
     // An empty mount point where the drive used to be is not the same folder either.
     mkdirSync(s.out);
-    const mountPoint = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
+    const mountPoint = await recoverBackup(s.paths, DB);
     expect(mountPoint.pending[0]?.reason).toMatch(/is not the folder the backup wrote to/);
     expect(records(s.paths)).toHaveLength(1);
     rmSync(s.out, { recursive: true });
@@ -552,7 +552,7 @@ await createBackup(personalPaths(process.env.W_HOME!), {} as never, {
     // The drive returns: the original staging folder is removed, and only that.
     renameSync(away, s.out);
     expect(ownStaging(s.out)).toEqual([abandoned]);
-    const back = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
+    const back = await recoverBackup(s.paths, DB);
     expect(back).toEqual({
       recovered: true,
       stagingRemoved: [join(s.out, abandoned!)],
@@ -590,7 +590,7 @@ await createBackup(personalPaths(process.env.W_HOME!), {} as never, {
     } finally {
       chmodSync(s.out, 0o750);
     }
-    const r = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
+    const r = await recoverBackup(s.paths, DB);
     expect(r.stagingRemoved).toEqual([join(s.out, abandoned!)]);
     expect(r.pending).toEqual([]);
     expect(ownStaging(s.out)).toEqual([]);
@@ -617,7 +617,7 @@ await createBackup(personalPaths(process.env.W_HOME!), {} as never, {
     } finally {
       chmodSync(s.out, 0o750);
     }
-    const r = await recoverBackup(s.paths, cfg, { lockDatabaseUrl: DB });
+    const r = await recoverBackup(s.paths, DB);
     expect(r.stagingRemoved).toHaveLength(1);
     expect(ownStaging(s.out)).toEqual([]);
     expect(records(s.paths)).toEqual([]);

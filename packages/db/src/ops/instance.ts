@@ -30,7 +30,7 @@ import {
 } from './paths';
 
 export const REPO_ROOT = resolve(import.meta.dirname, '../../../..');
-export const COMPOSE_FILE = resolve(REPO_ROOT, 'deploy/personal/compose.yaml');
+export const COMPOSE_FILE = resolve(REPO_ROOT, 'deploy/test/personal-postgres.yaml');
 export const API_DIR = resolve(REPO_ROOT, 'apps/api');
 export const WEB_DIR = resolve(REPO_ROOT, 'apps/web');
 
@@ -327,7 +327,7 @@ export function loadInstance(home: string): { paths: PersonalPaths; cfg: Persona
   const cfg = readPersonalConfig(paths);
   if (!cfg) {
     throw new OpsError(
-      `no personal instance at ${displayPath(paths.home)}. Run pnpm personal:up first.`,
+      `no personal instance at ${displayPath(paths.home)}. Run pnpm -F @wma/db personal up first.`,
     );
   }
   return { paths, cfg };
