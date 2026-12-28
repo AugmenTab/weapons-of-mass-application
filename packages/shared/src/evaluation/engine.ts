@@ -27,7 +27,7 @@ import {
 } from './extraction';
 import { blocksRole } from './decide';
 import { FORMS_READER, provenanceOf } from './forms';
-import { SEMANTIC_READER, semanticHolds, together } from './semantic';
+import { readByModel, semanticHolds, together } from './semantic';
 import { missingApprovals, type SkippedCheck } from './input';
 import { readingGaps, toCapture } from './capture';
 import { legacyPayArea, type PayArea } from './legacy-places';
@@ -171,7 +171,7 @@ function readEvidence(r: Reader) {
   if (!x.reviewed) {
     // Drafts were left out before. From `evaluation/5` on, what is left here was read by rules.
     const byRules = since(r.ruleset, 5);
-    const byModel = x.producer === SEMANTIC_READER;
+    const byModel = readByModel(x.producer);
     r.add(
       'evidence',
       byModel ? 'read_by_model' : byRules ? 'read_by_rules' : 'not_checked_by_owner',
@@ -210,6 +210,7 @@ const GAPS: Record<string, 'years' | 'skills'> = {
   time_precision: 'years',
   skill_absent: 'skills',
   skill_not_recorded: 'skills',
+  interest_not_recorded: 'skills',
 };
 
 /** What a requirement names, when it names something. */
@@ -217,6 +218,7 @@ function named(needs: Of<'requirement'>['needs']): string | null {
   switch (needs.test) {
     case 'experience':
     case 'skill':
+    case 'interest':
       return needs.competency;
     case 'education':
       return needs.field;
@@ -234,6 +236,8 @@ function readRequirements(r: Reader): RequirementResult {
     facts: profile.items.facts,
     answers: profile.items.answers,
     eligibility: since(r.ruleset, 7) ? r.pref('eligibility')[0] : undefined,
+    willing: r.pref('hand_coding')[0]?.willing,
+    not_learning: r.pref('stack').flatMap((s) => (s.veto_required_learning ? [s.technology] : [])),
   });
   const gaps = since(r.ruleset, 7) ? r.pref('gaps')[0] : undefined;
   const byId = new Map(r.all('requirement').map((a) => [a.id, a]));

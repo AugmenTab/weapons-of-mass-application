@@ -16,13 +16,18 @@ import { sentences } from './statements';
 
 /**
  * What a model read in a posting, and what this program makes of it. The model says which words
- * state which fact, and which passages state none. Everything here is checked against the stored
- * text: a claim counts only while it stands in the words it cites. What does not pass is left
+ * state which fact, and which passages state none. It points at words by their numbers and never
+ * writes them out, so what is cited, and the name of what is asked for, always come from the stored
+ * text. A claim counts only while it stands in the words it cites. What does not pass is left
  * unread, and an unread passage keeps a lead from being cleared.
  *
  * Saved readings count only while these checks pass them again, so a change needs a new version.
  */
-export const SEMANTIC_READER = 'posting-model/3';
+export const SEMANTIC_READER = 'posting-model/4';
+/** Readings that still count when they pass today's checks. The last one quoted the text itself. */
+export const SEMANTIC_READERS: readonly string[] = [SEMANTIC_READER, 'posting-model/3'];
+export const readByModel = (producer: string | null): boolean =>
+  producer !== null && SEMANTIC_READERS.includes(producer);
 const TOO_MANY = 400;
 
 /** The passages of a text, numbered from one. One sentence or one line each. */
@@ -32,6 +37,126 @@ export function passagesOf(text: string): { words: string; at: Range }[] {
     for (const s of sentences(m[0], m.index)) if (/[\p{L}\p{N}]/u.test(s.words)) out.push(s);
   }
   return out;
+}
+
+/** Addresses, numbers and links of people. They are no part of what a posting asks for. */
+const PRIVATE: [RegExp, string][] = [
+  [/https?:\/\/\S+/gi, '[link]'],
+  [/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[address]'],
+  [/(?:\+\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g, '[phone]'],
+];
+const hidden = (words: string): (Range & { as: string })[] => {
+  const out: (Range & { as: string })[] = [];
+  for (const [what, as] of PRIVATE)
+    for (const m of words.matchAll(what)) {
+      const r = { start: m.index, end: m.index + m[0].length, as };
+      if (!out.some((o) => o.start < r.end && r.start < o.end)) out.push(r);
+    }
+  return out.sort((a, b) => a.start - b.start);
+};
+/** Nothing in the words may pass for the end of them, or for the number of a word. */
+const plain = (s: string) =>
+  s.replaceAll('<', '\u2039').replaceAll('>', '\u203a').replaceAll('{', '(').replaceAll('}', ')');
+/** The words as they are sent, with `mark` put in front of each place it names. */
+function shown(words: string, marks: ReadonlyMap<number, string> = new Map()): string {
+  let out = '';
+  let at = 0;
+  const upTo = (end: number) => {
+    for (const [i, mark] of marks)
+      if (i >= at && i < end) {
+        out += plain(words.slice(at, i)) + mark;
+        at = i;
+      }
+    out += plain(words.slice(at, end));
+    at = end;
+  };
+  for (const h of hidden(words)) {
+    upTo(h.start);
+    out += h.as;
+    at = h.end;
+  }
+  upTo(words.length);
+  return out;
+}
+export const masked = (words: string): string => shown(words);
+
+const WORD =
+  /(?:(?<![^\s(/])\.(?=\p{L}))?[$€£]?[\p{L}\p{N}\p{M}]+(?:['’]\p{L}+|\.[\p{L}\p{N}]+|,\d{3}(?!\d))*[+#%]*/gu;
+/** The words of a passage that can be pointed at, numbered from one. Nothing private is among them. */
+export function wordsOf(passage: string): Range[] {
+  const no = hidden(passage);
+  return [...passage.matchAll(WORD)]
+    .map((m) => ({ start: m.index, end: m.index + m[0].length }))
+    .filter((r) => !no.some((h) => h.start < r.end && r.start < h.end));
+}
+/** A passage with the number of each word in front of it: `{1}Haskell {2}or {3}Rust.` */
+export const numberedWords = (passage: string): string =>
+  shown(passage, new Map(wordsOf(passage).map((r, i) => [r.start, `{${i + 1}}`])));
+
+/** The part of a passage from one word to another. Null when there are no such words. */
+function spanOf(passage: string, list: readonly Range[], from: unknown, to: unknown): Range | null {
+  if (!Number.isInteger(from) || !Number.isInteger(to)) return null;
+  const [a, b] = [list[(from as number) - 1], list[(to as number) - 1]];
+  return a && b && a.start <= b.start ? { start: a.start, end: b.end } : null;
+}
+
+/** Fields that hold a name out of the text. A reply gives the words it stands in, never the name. */
+export const NAMES = ['competency', 'name', 'field', 'summary', 'location'] as const;
+/** The object in a fact that holds its names. */
+const naming = (fact: Record<string, unknown>) => record(fact.needs) ?? fact;
+
+/** Puts the names into a fact, from the words that a reply points at. Null when one is not there. */
+function named(
+  passage: string,
+  list: readonly Range[],
+  value: unknown,
+): { fact: unknown; at: Range[] } | null {
+  const fact = record(value);
+  if (!fact) return { fact: value, at: [] };
+  const holder = naming(fact);
+  const at: Range[] = [];
+  const given: Record<string, string> = {};
+  for (const k of NAMES) {
+    const v = holder[k];
+    if (v === undefined || v === null) continue;
+    const r = Array.isArray(v) && v.length === 2 ? spanOf(passage, list, v[0], v[1]) : null;
+    // A link in the middle of a name is no name.
+    if (!r || hidden(passage).some((h) => h.start < r.end && r.start < h.end)) return null;
+    at.push(r);
+    given[k] = passage.slice(r.start, r.end);
+  }
+  const filled = { ...holder, ...given };
+  return { fact: holder === fact ? filled : { ...fact, needs: filled }, at };
+}
+
+/** The other way round: a quote and a fact with its names written out, as a reply points at them. */
+export function pointed(
+  passage: string,
+  said: { quote: string; fact: object },
+): { from: number; to: number; fact: string } | null {
+  const list = wordsOf(passage);
+  const find = (words: string, after = 0): [number, number] | null => {
+    const start = passage.indexOf(words, after);
+    const end = start + words.length;
+    const inside = list.flatMap((r, i) => (r.start < end && start < r.end ? [i + 1] : []));
+    return start < 0 || !inside.length ? null : [inside[0]!, inside.at(-1)!];
+  };
+  const at = find(said.quote);
+  if (!at) return null;
+  const fact = { ...said.fact } as Record<string, unknown>;
+  const holder = { ...naming(fact) };
+  for (const k of NAMES) {
+    const v = holder[k];
+    if (typeof v !== 'string') continue;
+    const words = find(v, passage.indexOf(said.quote)) ?? find(v);
+    if (!words) return null;
+    holder[k] = words;
+  }
+  return {
+    from: at[0],
+    to: at[1],
+    fact: JSON.stringify(record(fact.needs) ? { ...fact, needs: holder } : holder),
+  };
 }
 
 /** Why a passage, or the rest of one, states nothing that matters. `unclear` leaves it unread. */
@@ -47,7 +172,9 @@ export const RestKind = z.enum([
   'how_to_apply',
   'unclear',
 ]);
-const Said = z.strictObject({ quote: z.string().max(2000), fact: z.string().max(4000) });
+const Place = z.number().int().min(1).max(5000);
+/** The words that state a fact, by the number of the first and the last. */
+const Said = z.strictObject({ from: Place, to: Place, fact: z.string().max(4000) });
 const Member = z.strictObject({ n: z.number().int(), fact: z.number().int() });
 const FACTS = 20;
 const N = z.number().int().min(1).max(5000);
@@ -62,7 +189,10 @@ export const PostingReply = z.strictObject({
     .array(
       z.strictObject({
         n: N,
-        /** `fact` holds one JSON object as text: the strict output format has no open objects. */
+        /**
+         * `fact` holds one JSON object as text: the strict output format has no open objects. A
+         * name in it is given as the numbers of its first and last word.
+         */
         facts: z.array(Said).max(FACTS),
         rest: RestKind,
       }),
@@ -194,6 +324,34 @@ const namesCity = (quote: string, city: string) =>
     CITY.reduce((q, [short, full]) => (short.test(q) ? `${q} ${full}` : q), quote),
     city,
   );
+/** The part of a sentence around some words, up to the next comma, semicolon, colon or dash. */
+function clause(passage: string, at: Range): { before: string; whole: string } {
+  const EDGE = /[;:()]|,(?!\d)|\s[-–—]\s|—/g;
+  const start = Math.max(
+    0,
+    ...[...passage.slice(0, at.start).matchAll(EDGE)].map((m) => m.index + m[0].length),
+  );
+  const next = passage.slice(at.end).search(EDGE);
+  const end = next < 0 ? passage.length : at.end + next;
+  return { before: passage.slice(start, at.end), whole: passage.slice(start, end) };
+}
+const DENIES =
+  /\b(?:no|not|never|without|nor|neither|cannot)\b(?!-)(?!\s+(?:only|just|merely|limited)\b)|n['’]t\b/i;
+const WAIVES =
+  /(?:\bnot|n['’]t)\b[^,;]*\b(?:required|necessary|needed|expected|mandatory)\b|\boptional\b/i;
+/**
+ * Whether the words beside a demand take it back, as in "no Rust needed" where only "Rust" was
+ * pointed at. It can refuse a demand that is there, which leaves the passage unread.
+ */
+export function takenBack(passage: string, at: Range, a: Annotation): boolean {
+  const demand =
+    a.kind === 'requirement' || a.kind === 'technology'
+      ? a.strength === 'required'
+      : a.kind === 'workload' && a.value !== 0 && a.obligation === 'required';
+  if (!demand) return false;
+  const { before, whole } = clause(passage, at);
+  return DENIES.test(before) || WAIVES.test(whole);
+}
 const NOT = /\b(?:no|not|never|without|none|cannot|nor|neither|zero|optional)\b|n['’]t\b/i;
 
 const LOAD: Partial<Record<string, RegExp>> = {
@@ -245,6 +403,13 @@ export function bears(quote: string, a: Annotation): boolean {
         );
       }
       if (t.test === 'skill') return names(quote, t.competency);
+      if (t.test === 'interest')
+        return (
+          names(quote, t.competency) &&
+          /\b(?:learn|willing|excite|eager|keen|interest|curio|enthusias|open to|ready to|pick(?:ing)? up|comfortable)/i.test(
+            quote,
+          )
+        );
       if (t.test === 'education')
         return /degree|diploma|bachelor|master|ph\.?d|doctor|\b[BM]\.?(?:S|A|Sc)\b|graduate/i.test(
           quote,
@@ -332,7 +497,7 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
   };
   const ids = new Map<string, string>();
   const said = new Set<number>();
-  const QUOTE = 'passages[].facts[].quote';
+  const QUOTE = 'passages[].facts[].from';
   const JSON_AT = 'passages[].facts[].fact';
   const FACT = ['passages', 0, 'facts', 0, 'fact'];
   for (const p of parts.passages) {
@@ -343,6 +508,7 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
     }
     said.add(p.n);
     const cited: Range[] = [];
+    const list = wordsOf(passage.words);
     let sound = p.whole;
     if (!sound) refuse('passage_malformed', 'shape', 'passages[]');
     p.facts.forEach((f, i) => {
@@ -351,26 +517,33 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
         sound = false;
         refuse(why, path === QUOTE ? 'evidence' : 'fact', path);
       };
-      const at = passage.words.indexOf(f.quote);
-      if (!f.quote.trim() || at < 0) return no('unsupported_claim');
-      // Twice in one sentence: which one is meant cannot be told.
-      if (passage.words.indexOf(f.quote, at + 1) >= 0) return no('quote_repeated');
+      const at = spanOf(passage.words, list, f.from, f.to);
+      if (!at) return no('no_such_words');
       let value: unknown;
       try {
         value = JSON.parse(f.fact);
       } catch {
         return no('fact_not_json', JSON_AT);
       }
-      const fact = FactPayload.safeParse(value);
+      const whole = named(passage.words, list, value);
+      if (!whole) return no('name_not_in_text', JSON_AT);
+      const fact = FactPayload.safeParse(whole.fact);
       if (!fact.success || repeatedKey(f.fact)) {
         if (fact.error) issues.push(...issuesOf('fact', fact.error, FACT));
         return no('invalid_fact', JSON_AT);
       }
-      const start = passage.at.start + at;
-      const range = { start, end: start + f.quote.length };
+      // The words it names belong to what it cites, wherever they stand in the passage.
+      const cite = [at, ...whole.at];
+      let start = Math.min(...cite.map((r) => r.start));
+      let end = Math.max(...cite.map((r) => r.end));
+      const outside = passage.words.slice(0, start) + passage.words.slice(end);
+      // All the words of a passage are the passage, with its bullet and its full stop.
+      if (!/[\p{L}\p{N}]/u.test(outside)) [start, end] = [0, passage.words.length];
+      const range = { start: passage.at.start + start, end: passage.at.start + end };
       const id = `m${out.annotations.length}`;
       const a = { ...fact.data, id, evidence: [range] } as unknown as Annotation;
-      if (!bears(f.quote, a)) return no('words_do_not_say_it');
+      if (!bears(passage.words.slice(start, end), a)) return no('words_do_not_say_it');
+      if (takenBack(passage.words, { start, end }, a)) return no('words_take_it_back');
       if (out.annotations.length >= TOO_MANY) return no('too_many');
       ids.set(`${p.n}.${i + 1}`, id);
       out.annotations.push(a);
@@ -477,7 +650,14 @@ export function claimsOf(text: string, r: SemanticReading): SemanticClaim[] {
   const around = (at: Range) =>
     passages.find((p) => p.at.start <= at.start && at.end <= p.at.end)?.words ??
     text.slice(at.start, at.end);
-  const headings = r.asides.filter((h) => h.kind === 'heading').map((h) => h.at);
+  // A line that ends in a colon speaks of what follows it, whatever it was taken for.
+  const headings = passages
+    .map((p) => p.at)
+    .filter(
+      (at) =>
+        /:\s*$/.test(text.slice(at.start, at.end)) ||
+        r.asides.some((h) => h.kind === 'heading' && at.start <= h.at.start && h.at.end <= at.end),
+    );
   const under = (at: Range) => {
     const above = headings.filter((h) => h.end <= at.start).at(-1);
     return above ? text.slice(above.start, above.end) : null;
@@ -577,16 +757,24 @@ export function confirmed(
 
 /** Whether a saved reading still passes every check that can be made without the model. */
 export function semanticHolds(text: string, x: Extraction): boolean {
+  const passages = passagesOf(text);
+  const denied = (a: Annotation, { start, end }: Range) => {
+    const p = passages.find((q) => q.at.start <= start && end <= q.at.end);
+    if (!p) return true;
+    return takenBack(p.words, { start: start - p.at.start, end: end - p.at.start }, a);
+  };
   return (
     x.method === 'model' &&
-    x.producer === SEMANTIC_READER &&
+    readByModel(x.producer) &&
     !x.reviewed &&
     x.form === 'listing' &&
     x.completeness === 'partial' &&
     checkExtraction(text, x).length === 0 &&
     x.annotations.every(
       (a) =>
-        a.evidence.length === 1 && bears(text.slice(a.evidence[0]!.start, a.evidence[0]!.end), a),
+        a.evidence.length === 1 &&
+        bears(text.slice(a.evidence[0]!.start, a.evidence[0]!.end), a) &&
+        !denied(a, a.evidence[0]!),
     )
   );
 }

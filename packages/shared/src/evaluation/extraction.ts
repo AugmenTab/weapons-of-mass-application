@@ -129,6 +129,8 @@ export const RequirementTest = z.discriminatedUnion('test', [
     competency: short,
     level: z.enum(['familiar', 'proficient', 'independent']),
   }),
+  /** Wanting to learn something. It asks for no knowledge of it. */
+  z.strictObject({ test: z.literal('interest'), competency: short }),
   z.strictObject({
     test: z.literal('education'),
     level: z.enum(['secondary', 'associate', 'bachelor', 'master', 'doctorate']),

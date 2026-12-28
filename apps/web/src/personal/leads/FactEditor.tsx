@@ -3,7 +3,7 @@ import {
   Annotation,
   detach,
   FORMS_READER,
-  SEMANTIC_READER,
+  readByModel,
   mergeDraft,
   Strength,
   uncoveredPassages,
@@ -22,6 +22,7 @@ const NAMED: Record<string, string> = {
   party: 'name',
   technology: 'name',
   skill: 'needs.competency',
+  interest: 'needs.competency',
   credential: 'needs.name',
 };
 
@@ -572,7 +573,7 @@ export function FactEditor({
             <span className="muted small">
               {!dirty && x.producer === FORMS_READER
                 ? 'Read by fixed rules, not checked by you. These facts count until you save your own.'
-                : !dirty && x.producer === SEMANTIC_READER
+                : !dirty && readByModel(x.producer)
                   ? 'Read by fixed rules and by Codex, not checked by you. These facts count until you save your own.'
                   : 'Facts you have not checked never decide anything.'}
             </span>

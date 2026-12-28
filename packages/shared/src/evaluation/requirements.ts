@@ -217,6 +217,16 @@ function check(needs: RequirementTest, p: RequirementProfile): Leaf {
         ? leaf('unmet', 'reject', 'skill_absent', t.fact_ids)
         : leaf('unknown', 'unknown', 'skill_not_recorded', t.fact_ids);
     }
+    case 'interest': {
+      const t = competencyTenure(p.facts, needs.competency, p.as_of);
+      const among = (names: readonly string[] = []) =>
+        names.some((n) => nameKey(n) === nameKey(needs.competency));
+      if (p.facts.some((f) => t.fact_ids.includes(f.id) && f.state === 'stated'))
+        return leaf('met', 'clear', 'skill_recorded', t.fact_ids);
+      if (among(p.not_learning)) return leaf('unmet', 'reject', 'vetoed_learning');
+      if (among(p.willing)) return leaf('met', 'clear', 'willing_to_learn');
+      return leaf('unknown', 'unknown', 'interest_not_recorded');
+    }
     case 'education':
       return education(p.facts, needs.level, needs.field);
     case 'credential':
@@ -244,6 +254,9 @@ export interface RequirementProfile {
   facts: readonly FactItem[];
   answers: readonly AnswerItem[];
   eligibility?: Extract<PreferenceItem, { kind: 'eligibility' }>;
+  /** What the owner takes on by hand, and what they refuse to learn, by name. */
+  willing?: readonly string[];
+  not_learning?: readonly string[];
 }
 
 /** Preferred never counts against. Ambiguous wording can ask, but it cannot reject. */
@@ -263,6 +276,20 @@ export function checkRequirements(
     strength: a.strength,
     ...check(a.needs, profile),
   }));
+  // "Knowledge of X, or keen to learn it": who will not learn X has to know it already. That the
+  // profile does not mention X leaves nothing open then.
+  const about = new Map(
+    needs.map((a) => [a.id, 'competency' in a.needs ? nameKey(a.needs.competency ?? '') : '']),
+  );
+  for (const g of x.groups.filter((q) => q.op === 'any'))
+    for (const v of leaves.filter((l) => g.members.includes(l.id) && l.code === 'vetoed_learning'))
+      for (const l of leaves)
+        if (
+          g.members.includes(l.id) &&
+          l.standing !== 'clear' &&
+          about.get(l.id) === about.get(v.id)
+        )
+          Object.assign(l, { status: 'unmet', standing: 'reject', code: v.code });
   const byLeaf = new Map(leaves.map((l) => [l.id, l]));
   const byGroup = new Map(x.groups.map((g) => [g.id, g]));
   const groups: GroupResult[] = [];

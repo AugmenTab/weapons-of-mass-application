@@ -509,6 +509,12 @@ describe('ledger commands: identity, replay, corrections', () => {
       [gh('elm'), gh('%65lm'), [gh('oak'), gh('elm').replace('boards.', 'boards.eu.')]],
       [indeed('a'), indeed('a').replace('viewjob', 'rc/clk'), [indeed('b')]],
       [hn(20), `${hn(20)}#x`, [hn(21)]],
+      [
+        gh('elm'),
+        'https://elm.com/jobs/tools?gh_jid=42',
+        ['https://elm.com/jobs/tools?gh_jid=43', 'https://oak.com/jobs/tools?gh_jid=42'],
+      ],
+      ['https://www.elm.com/jobs?gh_jid=42', gh('elm'), [gh('oak')]],
     ] as const) {
       const t = await env.makeTenant();
       const opening = { role_title: 'Engineer', url: submitted };
@@ -554,6 +560,40 @@ describe('ledger commands: identity, replay, corrections', () => {
       expect(await leads.findDuplicate(t.handle, t.userId, randomUUID(), [url])).toMatchObject({
         kind: 'submitted',
       });
+  });
+
+  it('an application sent on an unknown day keeps its posting closed and enters no week', async () => {
+    const t = await env.makeTenant();
+    const url = 'https://boards.greenhouse.io/elm/jobs/42';
+    const old = app({
+      new_opportunity: { role_title: 'Engineer', url },
+      facts: { occurred: { precision: 'unknown' }, result: 'submitted' },
+    });
+    const { activity_id: id } = await ledger.recordActivity(t.handle, t.userId, old, deps);
+    const seen = await ledger.getActivityDetail(t.handle, t.userId, id);
+    expect(JSON.stringify(seen)).not.toMatch(/"(?:occurred_at|local_date)":"/);
+    const row = await env.owner.query(
+      `select time_precision, occurred_at, local_date, evidence_claim, method
+         from ledger_events where activity_id = $1`,
+      [id],
+    );
+    expect(row.rows).toEqual([
+      {
+        time_precision: 'unknown',
+        occurred_at: null,
+        local_date: null,
+        evidence_claim: null,
+        method: 'unknown',
+      },
+    ]);
+    // Entered again under the employer's own address, it is asked about and not recorded twice.
+    const again = app({
+      new_opportunity: { role_title: 'Tools', url: 'https://elm.com/jobs?gh_jid=42' },
+    });
+    expect(await err(ledger.recordActivity(t.handle, t.userId, again, deps))).toMatchObject({
+      code: 'possible_duplicate',
+    });
+    expect(await count('ledger_activities', t.id)).toBe(1);
   });
 
   it('stale corrections conflict; corrections, voids and restores append; the cursor freezes history', async () => {

@@ -1,6 +1,6 @@
-import { and, asc, count, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { tidyIssues, type InferenceReason, type ReplyIssue } from '@wma/shared';
-import { SEMANTIC_READER, type EvaluationResult, type Extraction } from '@wma/shared/evaluation';
+import { SEMANTIC_READERS, type EvaluationResult, type Extraction } from '@wma/shared/evaluation';
 import type { TenantHandle } from '../client';
 import { LedgerConflictError, LedgerValidationError } from '../ledger/errors';
 import {
@@ -294,7 +294,7 @@ export async function liveProof(
             eq(leadExtractions.observationId, observationId),
             // Kept after the calls, so a reading from before this build does not pass for its own.
             gte(leadExtractions.createdAt, mineToo.at(-1)!.startedAt),
-            sql`${leadExtractions.body}->>'producer' = ${SEMANTIC_READER}`,
+            inArray(sql`${leadExtractions.body}->>'producer'`, [...SEMANTIC_READERS]),
           ),
         )
         .orderBy(desc(leadExtractions.revision))

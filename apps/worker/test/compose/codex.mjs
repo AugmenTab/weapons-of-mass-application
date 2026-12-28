@@ -36,19 +36,22 @@ if (args[0] === 'app-server') {
   const hours = { kind: 'workload', what: 'on_call', value: null, obligation: 'required' };
   const reply = mine.startsWith('<posting>')
     ? {
-        passages: [...mine.matchAll(/^\[(\d+)\] (.*)$/gm)].flatMap(([, n, words]) =>
-          words === DUTY
-            ? [
-                {
-                  n: Number(n),
-                  facts: [{ quote: DUTY, fact: JSON.stringify(hours) }],
-                  rest: 'all_cited',
-                },
-              ]
-            : words === 'We like tea.' || words.endsWith('Paid leave')
-              ? [{ n: Number(n), facts: [], rest: 'about_company' }]
-              : [],
-        ),
+        // Each word has its number in front of it.
+        passages: [...mine.matchAll(/^\[(\d+)\] (.*)$/gm)]
+          .map(([, n, words]) => [n, words.replace(/\{\d+\}/g, '')])
+          .flatMap(([n, words]) =>
+            words === DUTY
+              ? [
+                  {
+                    n: Number(n),
+                    facts: [{ from: 1, to: 8, fact: JSON.stringify(hours) }],
+                    rest: 'all_cited',
+                  },
+                ]
+              : words === 'We like tea.' || words.endsWith('Paid leave')
+                ? [{ n: Number(n), facts: [], rest: 'about_company' }]
+                : [],
+          ),
         alternatives: [],
       }
     : mine.startsWith('The organization:')

@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { inference, leads, schema } from '@wma/db';
 import type { AccessSnapshot, CodexPort } from '@wma/llm';
 import { setStopProbe } from '@wma/shared';
-import type { Extraction } from '@wma/shared/evaluation';
+import { pointed, type Extraction } from '@wma/shared/evaluation';
 import { liveClient, readOpenPostings, runLimit } from '../../src/personal/semantic';
 import { approve } from './approve';
 import { setupEnv, type TestEnv, type TestTenant } from '../helpers';
@@ -125,8 +125,12 @@ function codex({
         return { ok: true, reply: { answers }, usage: null };
       }
       const passages = [...mine.matchAll(/^\[(\d+)\] (.*)$/gm)].flatMap(([, i, w]) => {
-        const s = say[w!];
-        const facts = (s?.facts ?? []).map((f) => ({ ...f, fact: JSON.stringify(f.fact) }));
+        const words = w!.replace(/\{\d+\}/g, '');
+        const s = say[words];
+        // Words that are not there have no number, so a reply can only make one up.
+        const facts = (s?.facts ?? []).map(
+          (f) => pointed(words, f) ?? { from: 90, to: 91, fact: JSON.stringify(f.fact) },
+        );
         return s ? [{ n: Number(i), facts, rest: s.rest ?? 'all_cited' }] : [];
       });
       return { ok: true, reply: { passages, alternatives: [] }, usage: null };
@@ -170,7 +174,7 @@ describe('a posting that rules cannot read in full', () => {
       [l.obs, 'm-1', 'done'],
       [l.obs, 'm-1', 'done'],
     ]);
-    expect(rows.map((r) => r.prompt).sort()).toEqual(['posting-check/3', 'posting-read/4']);
+    expect(rows.map((r) => r.prompt).sort()).toEqual(['posting-check/4', 'posting-read/5']);
     // Decided, so nothing is left to ask.
     expect(await go(c)).toMatchObject({ outcomes: {}, ended: null });
     expect(c.sent).toHaveLength(2);
@@ -229,7 +233,7 @@ describe('a posting that rules cannot read in full', () => {
     await allow();
     const c = codex();
     await go(c);
-    expect(c.sent[0]).toContain(DUTY);
+    expect(c.sent[0]!.replace(/\{\d+\}/g, '')).toContain(DUTY);
     for (const s of c.sent)
       for (const mine of ['Synthetic', 'Example Mill', 'exclude', o.userId, o.id])
         expect(s).not.toContain(mine);
@@ -287,7 +291,7 @@ describe('what counts as shown to work', () => {
       before: 'review',
       after: 'reject',
     });
-    expect(got!.calls.map((c) => c.prompt).sort()).toEqual(['posting-check/3', 'posting-read/4']);
+    expect(got!.calls.map((c) => c.prompt).sort()).toEqual(['posting-check/4', 'posting-read/5']);
     for (const other of [{ build: 'build-2' }, { cli: 'cli-2' }, { model: 'm-2' }])
       expect(await proof(other)).toBeNull();
   });
@@ -351,7 +355,7 @@ describe('a reply is never more than a claim', () => {
           if (i > 1) return undefined;
           const got = (await inner.port.run({ stdin: `\n---\n${stdin}` } as never)) as { reply: R };
           const number = (w: string) =>
-            Number(new RegExp(`^\\[(\\d+)\\] ${w}`, 'm').exec(stdin)![1]);
+            Number(new RegExp(`^\\[(\\d+)\\] ${w}`, 'm').exec(stdin.replace(/\{\d+\}/g, ''))![1]);
           spoil(got.reply, (w) => got.reply.passages.find((p) => p.n === number(w))!);
           return got;
         },
@@ -373,7 +377,7 @@ describe('a reply is never more than a claim', () => {
       ['groups that are no list', (r) => (r.alternatives = 'zebra')],
       [
         'too many facts',
-        (_r, at) => (at(TEA).facts = Array(21).fill({ quote: 'We like', fact: '{}' })),
+        (_r, at) => (at(TEA).facts = Array(21).fill({ from: 1, to: 2, fact: '{}' })),
       ],
       ['a fact of another shape', (_r, at) => (at(TEA).facts = [{ zebra: 1 }])],
       ['an unknown word for the rest', (_r, at) => (at(TEA).rest = 'zebra')],

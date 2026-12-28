@@ -6,7 +6,13 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReplyIssue } from '@wma/shared';
-import { PostingReply, readForms, together, uncoveredPassages } from '@wma/shared/evaluation';
+import {
+  pointed,
+  PostingReply,
+  readForms,
+  together,
+  uncoveredPassages,
+} from '@wma/shared/evaluation';
 import { z } from 'zod';
 import {
   CheckReply,
@@ -36,19 +42,20 @@ const onCall = JSON.stringify({
   value: null,
   obligation: 'required',
 });
-const skill = (c: string) => ({
-  quote: c,
-  fact: JSON.stringify({
-    kind: 'requirement',
-    strength: 'required',
-    needs: { test: 'skill', competency: c, level: 'proficient' },
-  }),
-});
+const skill = (c: string) =>
+  pointed(SKILLS, {
+    quote: c,
+    fact: {
+      kind: 'requirement',
+      strength: 'required',
+      needs: { test: 'skill', competency: c, level: 'proficient' },
+    },
+  });
 /** A sound reply. Each case below breaks one thing in a copy of it. */
 const sound = () => ({
   passages: [
     { n: 1, facts: [] as unknown[], rest: 'about_company' },
-    { n: 2, facts: [{ quote: PAGER, fact: onCall }] as unknown[], rest: 'all_cited' },
+    { n: 2, facts: [{ from: 1, to: 8, fact: onCall }] as unknown[], rest: 'all_cited' },
     { n: 3, facts: [] as unknown[], rest: 'about_company' },
     { n: 4, facts: [skill('Haskell'), skill('Rust')] as unknown[], rest: 'all_cited' },
   ] as Record<string, unknown>[],
@@ -153,7 +160,7 @@ describe('a reply on its whole way', () => {
   it('one that is sound loses nothing and leaves no issue', async () => {
     const g = await go(sound());
     expect(g.facts).toEqual([PAGER, 'Haskell', 'Rust']);
-    expect([g.groups, g.logged, g.calls]).toEqual([1, [], ['posting-read/4', 'posting-check/3']]);
+    expect([g.groups, g.logged, g.calls]).toEqual([1, [], ['posting-read/5', 'posting-check/4']]);
     expect(g.left).not.toContain(PAGER);
     expect(g.left).not.toContain(TEA);
   });
@@ -186,17 +193,17 @@ describe('a reply on its whole way', () => {
     ],
     [
       'more facts than a passage may have',
-      (r) => (r.passages[2]!.facts = Array(21).fill({ quote: 'We', fact: onCall })),
+      (r) => (r.passages[2]!.facts = Array(21).fill({ from: 1, to: 1, fact: onCall })),
       [PAGER, 'Haskell', 'Rust'],
       TEA,
       { stage: 'shape', code: 'too_big', path: 'passages[].facts', constraint: 'maximum 20 array' },
     ],
     [
-      'a quote that is too long',
-      (r) => (r.passages[2]!.facts = [{ quote: SECRET.repeat(200), fact: onCall }]),
+      'words written out',
+      (r) => (r.passages[2]!.facts = [{ from: SECRET, to: 3, fact: onCall }]),
       [PAGER, 'Haskell', 'Rust'],
       TEA,
-      { stage: 'shape', code: 'too_big', constraint: 'maximum 2000 string' },
+      { stage: 'shape', code: 'invalid_type', path: 'passages[].facts[].from' },
     ],
     [
       'a word for the rest that is not agreed',
@@ -217,21 +224,40 @@ describe('a reply on its whole way', () => {
       (r) => (r.passages[1]!.facts as unknown[]).push({ fact: SECRET }),
       [PAGER, 'Haskell', 'Rust'],
       PAGER,
-      { stage: 'shape', code: 'invalid_type', path: 'passages[].facts[].quote' },
+      { stage: 'shape', code: 'invalid_type', path: 'passages[].facts[].from' },
     ],
     [
       'a fact that is no JSON',
-      (r) => (r.passages[2]!.facts = [{ quote: TEA, fact: SECRET }]),
+      (r) => (r.passages[2]!.facts = [{ from: 1, to: 3, fact: SECRET }]),
       [PAGER, 'Haskell', 'Rust'],
       TEA,
       { stage: 'fact', code: 'fact_not_json', path: 'passages[].facts[].fact' },
     ],
     [
       'words that the posting does not have',
-      (r) => (r.passages[2]!.facts = [{ quote: SECRET, fact: onCall }]),
+      (r) => (r.passages[2]!.facts = [{ from: 2, to: 77, fact: onCall }]),
       [PAGER, 'Haskell', 'Rust'],
       TEA,
-      { stage: 'evidence', code: 'unsupported_claim' },
+      { stage: 'evidence', code: 'no_such_words' },
+    ],
+    [
+      'a name in words of its own',
+      (r) =>
+        (r.passages[2]!.facts = [
+          {
+            from: 1,
+            to: 3,
+            fact: JSON.stringify({
+              kind: 'technology',
+              name: SECRET,
+              demand: 'in_use',
+              strength: 'unclear',
+            }),
+          },
+        ]),
+      [PAGER, 'Haskell', 'Rust'],
+      TEA,
+      { stage: 'fact', code: 'name_not_in_text', path: 'passages[].facts[].fact' },
     ],
     [
       'a passage spoken of twice',
@@ -346,11 +372,7 @@ const keywords = (node: unknown): string[] => {
 
 describe('the format that is sent and the format that is accepted', () => {
   it.each<[string, z.ZodType, string[]]>([
-    [
-      'posting',
-      PostingReply,
-      ['.passages[].facts[].quote maxLength', '.passages[].facts[].fact maxLength'],
-    ],
+    ['posting', PostingReply, ['.passages[].facts[].fact maxLength']],
     ['posting check', CheckReply, []],
     ['employer', EmployerReply, []],
     ['employer check', EmployerCheck, []],

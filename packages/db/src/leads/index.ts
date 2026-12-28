@@ -21,6 +21,7 @@ import {
   pointOf,
   resolveDraft,
   SEMANTIC_READER,
+  SEMANTIC_READERS,
   semanticHolds,
   together,
   uncoveredPassages,
@@ -569,7 +570,8 @@ export async function unreadTexts(
       const o = await own(tx, h, userId, leadObservations, at.id);
       if (o.method !== 'api' || o.body === null || sha256Hex(o.body) !== o.sha256) continue;
       const newest = (await newestReading(tx, h, userId, o.id))?.body as Extraction | undefined;
-      if (newest && semanticHolds(o.body, newest)) continue;
+      // One of an earlier reader still counts, and may be read again.
+      if (newest?.producer === SEMANTIC_READER && semanticHolds(o.body, newest)) continue;
       const last = isProposal(newest)
         ? ((await newestReading(tx, h, userId, o.id, false))?.body as Extraction | undefined)
         : newest;
@@ -904,7 +906,7 @@ export async function evaluate(
                 observationId: leadExtractions.observationId,
                 reviewed: sql<boolean>`(${leadExtractions.body}->>'reviewed')::boolean`,
                 byRules: sql<boolean>`coalesce(${leadExtractions.body}->>'producer' like 'posting-forms/%', false)`,
-                byModel: sql<boolean>`${leadExtractions.body}->>'method' = 'model' and ${leadExtractions.body}->>'producer' = ${SEMANTIC_READER}`,
+                byModel: sql<boolean>`${leadExtractions.body}->>'method' = 'model' and ${inArray(sql`${leadExtractions.body}->>'producer'`, [...SEMANTIC_READERS])}`,
               })
               .from(leadExtractions)
               .where(

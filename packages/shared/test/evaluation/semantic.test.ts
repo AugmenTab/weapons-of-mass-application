@@ -4,7 +4,9 @@ import {
   bears,
   claimsOf,
   confirmed,
+  numberedWords,
   passagesOf,
+  pointed,
   readForms,
   readReply,
   SEMANTIC_READER,
@@ -30,7 +32,12 @@ function reply(t: string, entries: Entry[], alternatives: unknown[] = []) {
       if (!n) throw new Error(words);
       return {
         n,
-        facts: facts.map((f) => ({ quote: f.quote ?? words, fact: JSON.stringify(f.fact) })),
+        // Words that are not there have no number, so a reply can only make one up.
+        facts: facts.map((f) => {
+          const quote = f.quote ?? words;
+          const fact = JSON.stringify(f.fact);
+          return pointed(words, { quote, fact: f.fact }) ?? { from: 900, to: 901, fact };
+        }),
         rest,
       };
     }),
@@ -133,10 +140,7 @@ describe('a reply about a text', () => {
     expect(semanticHolds(t, x)).toBe(true);
   });
   it.each<[string, unknown, string]>([
-    ['words that are not there', { quote: 'You are on call.', ...onCall() }, 'unsupported_claim'],
-    ['words of another passage', { quote: 'We like tea.', ...onCall() }, 'unsupported_claim'],
-    ['no words', { quote: ' ', ...onCall() }, 'unsupported_claim'],
-    ['words said twice', { quote: 'e', ...onCall() }, 'quote_repeated'],
+    ['words that are not there', { quote: 'You are on call.', ...onCall() }, 'no_such_words'],
     ['a fact nobody knows', { fact: { kind: 'approve' } }, 'invalid_fact'],
     ['a verdict', { fact: { ...onCall().fact, reviewed: true } }, 'invalid_fact'],
     ['another number', onCall(12), 'words_do_not_say_it'],
@@ -314,23 +318,23 @@ describe('a reply about a text', () => {
       [
         'one member',
         [group(at(2, 1))],
-        ['Rust', 'You work in our office in Fargo', 'Bachelor degree'],
+        ['Rust', 'You work in our office in Fargo', 'Bachelor degree.'],
       ],
       [
         'a strength of no known kind',
         [{ strength: 'maybe', members: [at(2, 1), at(2, 2)] }],
-        ['You work in our office in Fargo', 'Bachelor degree'],
+        ['You work in our office in Fargo', 'Bachelor degree.'],
       ],
       [
         'a member without its place',
         [group(at(2, 1), { n: 2 })],
-        ['You work in our office in Fargo', 'Bachelor degree'],
+        ['You work in our office in Fargo', 'Bachelor degree.'],
       ],
-      ['a place to work', [group(at(3, 1), at(3, 1))], ['Haskell', 'Rust', 'Bachelor degree']],
+      ['a place to work', [group(at(3, 1), at(3, 1))], ['Haskell', 'Rust', 'Bachelor degree.']],
       [
         'too many members',
         [group(...Array(21).fill(at(2, 1)))],
-        ['Rust', 'You work in our office in Fargo', 'Bachelor degree'],
+        ['Rust', 'You work in our office in Fargo', 'Bachelor degree.'],
       ],
       // Nobody can tell what these joined, so no requirement is left standing alone.
       ['no members', [group()], ['You work in our office in Fargo']],
@@ -343,7 +347,7 @@ describe('a reply about a text', () => {
     ])('%s: what it joined is dropped and stays unread', (_n, alternatives, kept) => {
       const r = got(alternatives);
       expect([r.kept, r.groups]).toEqual([kept, 0]);
-      const all = ['Haskell', 'Rust', 'You work in our office in Fargo', 'Bachelor degree'];
+      const all = ['Haskell', 'Rust', 'You work in our office in Fargo', 'Bachelor degree.'];
       expect(r.unread.sort()).toEqual(all.filter((q) => !kept.includes(q)).sort());
     });
     it('a sound group beside a broken one stays', () => {
@@ -356,12 +360,239 @@ describe('a reply about a text', () => {
   });
   it('words of a lost claim stay unread even where another fact cites them', () => {
     const r = read(t, [
-      [PAGER, [onCall(), { quote: PAGER.slice(0, 12), fact: { kind: 'approve' } }]],
+      [PAGER, [onCall(), { quote: PAGER.slice(0, 11), fact: { kind: 'approve' } }]],
     ]);
     expect(r.x.annotations).toHaveLength(1);
     expect(r.x.unread).toHaveLength(1);
     const left = uncoveredPassages(t, together(t, readForms(t), r.x));
     expect(left.map((q) => t.slice(q.start, q.end))).toContain(PAGER);
+  });
+});
+
+describe('pointing at words', () => {
+  const need = (competency: unknown, over: object = {}) => ({
+    kind: 'requirement',
+    strength: 'required',
+    needs: { test: 'skill', competency, level: 'proficient', ...over },
+  });
+  /** One fact about one line, with the numbers a reply gives. */
+  const point = (line: string, from: unknown, to: unknown, fact: object) => {
+    const t = text(line);
+    const n = passagesOf(t).findIndex((p) => p.words === line) + 1;
+    const passages = [{ n, facts: [{ from, to, fact: JSON.stringify(fact) }], rest: 'all_cited' }];
+    const r = readReply(t, { passages, alternatives: [] })!;
+    const [a] = r.annotations;
+    const at = a?.evidence[0];
+    return {
+      cited: at ? t.slice(at.start, at.end) : null,
+      name: a?.kind === 'requirement' && 'competency' in a.needs ? a.needs.competency : null,
+      why: Object.keys(r.refused),
+    };
+  };
+  it.each<[string, string, string]>([
+    ['a bullet', '- Knows Haskell, and C++.', '- {1}Knows {2}Haskell, {3}and {4}C++.'],
+    ['joined words', 'Full-stack Go/Java', '{1}Full-{2}stack {3}Go/{4}Java'],
+    ['names with signs', '.NET, F# (Node.js)', '{1}.NET, {2}F# ({3}Node.js)'],
+    ['figures', '$120,000-$150,000, 3-7 years', '{1}$120,000-{2}$150,000, {3}3-{4}7 {5}years'],
+    ['odd spaces', 'Haskell  \t and\u00a0Rust', '{1}Haskell  \t {2}and\u00a0{3}Rust'],
+    ['what is private', 'Write to jo@hazel.example now', '{1}Write {2}to [address] {3}now'],
+    ['a link', 'See https://a.example/x?y=1 today', '{1}See [link] {2}today'],
+    ['made-up numbers', 'Say {7}yes <now>', '{1}Say ({2}7){3}yes \u2039{4}now\u203a'],
+    ['an apostrophe', 'Don\u2019t worry', '{1}Don\u2019t {2}worry'],
+  ])('numbers the words of %s', (_n, words, shown) => expect(numberedWords(words)).toBe(shown));
+
+  it.each<[string, string, [number, number], [number, number], string, string]>([
+    [
+      'an ending that a name would drop',
+      '- Empathizes with users daily.',
+      [1, 3],
+      [1, 3],
+      'Empathizes with users',
+      'Empathizes with users',
+    ],
+    [
+      'odd spaces as they are',
+      'Strong  data   modeling needed',
+      [1, 3],
+      [2, 3],
+      'Strong  data   modeling',
+      'data   modeling',
+    ],
+    [
+      'the second of two equal words',
+      'Rust tools, and Rust itself',
+      [4, 5],
+      [4, 4],
+      'Rust itself',
+      'Rust',
+    ],
+    [
+      'a name outside the words that were cited',
+      '- Knowledge of modern Haskell',
+      [1, 2],
+      [4, 4],
+      '- Knowledge of modern Haskell',
+      'Haskell',
+    ],
+  ])('takes %s from the text', (_n, line, [from, to], name, cited, competency) => {
+    expect(point(line, from, to, need(name))).toEqual({ cited, name: competency, why: [] });
+  });
+
+  it.each<[string, string, unknown, unknown, object, string]>([
+    [
+      'a name in other words',
+      'Empathizes with users',
+      1,
+      3,
+      need('empathizing with users'),
+      'name_not_in_text',
+    ],
+    ['a name written out', 'Knows Haskell', 1, 2, need('Haskell'), 'name_not_in_text'],
+    ['a name that ends before it starts', 'Knows Haskell', 1, 2, need([2, 1]), 'name_not_in_text'],
+    ['a name with a number too many', 'Knows Haskell', 1, 2, need([2, 2, 2]), 'name_not_in_text'],
+    ['a name beyond the passage', 'Knows Haskell', 1, 2, need([2, 3]), 'name_not_in_text'],
+    [
+      'a name with a link in it',
+      'Knows Haskell https://a.example well',
+      1,
+      3,
+      need([2, 3]),
+      'name_not_in_text',
+    ],
+    ['words beyond the passage', 'Knows Haskell', 1, 3, need([2, 2]), 'no_such_words'],
+    ['words the wrong way round', 'Knows Haskell', 2, 1, need([2, 2]), 'no_such_words'],
+    ['a number that is none', 'Knows Haskell', 0, 2, need([2, 2]), 'passage_malformed'],
+    [
+      'a denial left out',
+      'No previous Rust experience needed',
+      3,
+      4,
+      need([3, 3]),
+      'words_take_it_back',
+    ],
+    ['a denial after it', 'Rust is not required', 1, 1, need([1, 1]), 'words_take_it_back'],
+    ['a contraction', 'You don\u2019t need Rust', 4, 4, need([4, 4]), 'words_take_it_back'],
+    [
+      'a number that is not there',
+      'Two years of Rust',
+      1,
+      4,
+      need([4, 4], { test: 'experience', level: undefined, months: 36, wording: 'at_least' }),
+      'words_do_not_say_it',
+    ],
+    [
+      'a wish to learn that nobody states',
+      'Knows Haskell',
+      1,
+      2,
+      need([2, 2], { test: 'interest', level: undefined }),
+      'words_do_not_say_it',
+    ],
+  ])('refuses %s', (_n, line, from, to, fact, why) => {
+    expect(point(line, from, to, fact)).toEqual({ cited: null, name: null, why: [why] });
+  });
+  it.each([
+    ['Not only Rust but Go too', 3],
+    ['Never dull, and Rust all day', 4],
+    ['No-code tools and Rust', 5],
+  ])('takes no other word for a denial: %s', (line, n) =>
+    expect(point(line, n, n, need([n, n])).why).toEqual([]),
+  );
+  it('may cite a demand that is taken back as one that is only preferred', () => {
+    const fact = { ...need([1, 1]), strength: 'preferred' };
+    expect(point('Rust is not required but welcome', 1, 6, fact).why).toEqual([]);
+  });
+  it('still counts a reading of the version before, if it passes these checks', () => {
+    const t = text('Knows Haskell', 'No Rust needed');
+    const saved = (words: string, competency: string) => {
+      const { x } = read(t, []);
+      const start = t.indexOf(words);
+      const a = { ...need(competency), id: 'm0', evidence: [{ start, end: start + words.length }] };
+      return { ...x, producer: 'posting-model/3', annotations: [a] } as unknown as Extraction;
+    };
+    expect(semanticHolds(t, saved('Haskell', 'Haskell'))).toBe(true);
+    expect(semanticHolds(t, saved('Rust', 'Rust'))).toBe(false);
+    expect(semanticHolds(t, { ...saved('Haskell', 'Haskell'), producer: 'posting-model/2' })).toBe(
+      false,
+    );
+  });
+  it('shows the second look a line that ends in a colon, whatever it was taken for', () => {
+    const t = text('Pay', 'Staff in Ohio:', '$90,000 a year');
+    const pay = {
+      kind: 'pay',
+      min: '90000',
+      max: null,
+      currency: 'USD',
+      basis: 'base',
+      period: 'year',
+      top: 'maximum',
+      location: null,
+      scope: { applies: 'included', states: ['OH'] },
+    };
+    const { claims } = read(t, [
+      ['Pay', [], 'heading'],
+      ['Staff in Ohio:', [], 'unclear'],
+      ['$90,000 a year', [{ fact: pay }]],
+    ]);
+    expect(claims).toMatchObject([{ under: 'Staff in Ohio:' }]);
+  });
+});
+
+describe('knowing something or wanting to learn it', () => {
+  const line = '- Knowledge of or excitement to learn Idris, and proficiency in SQL.';
+  const t = text('Company: Juniper Example', REMOTE, line);
+  const n = passagesOf(t).findIndex((p) => p.words === line) + 1;
+  const need = (needs: object) =>
+    JSON.stringify({ kind: 'requirement', strength: 'required', needs });
+  /** {1}Knowledge {2}of {3}or {4}excitement {5}to {6}learn {7}Idris, {8}and {9}proficiency {10}in {11}SQL. */
+  const said = (interest: object) => ({
+    passages: [
+      {
+        n,
+        facts: [
+          { from: 1, to: 2, fact: need({ test: 'skill', competency: [7, 7], level: 'familiar' }) },
+          { from: 4, to: 7, fact: need(interest) },
+          {
+            from: 9,
+            to: 11,
+            fact: need({ test: 'skill', competency: [11, 11], level: 'proficient' }),
+          },
+        ],
+        rest: 'all_cited',
+      },
+    ],
+    alternatives: [
+      {
+        strength: 'required',
+        members: [
+          { n, fact: 1 },
+          { n, fact: 2 },
+        ],
+      },
+    ],
+  });
+  it('is one demand that either meets, beside the one that always applies', () => {
+    const r = readReply(t, said({ test: 'interest', competency: [7, 7] }))!;
+    expect([r.refused, r.groups.map((g) => g.members)]).toEqual([{}, [['m0', 'm1']]]);
+    const claims = claimsOf(t, r);
+    expect(claims.map((c) => c.of)).toEqual(['fact', 'group']);
+    const cited = r.annotations.map((a) => t.slice(a.evidence[0]!.start, a.evidence[0]!.end));
+    expect(cited).toEqual([
+      'Knowledge of or excitement to learn Idris',
+      'excitement to learn Idris',
+      'proficiency in SQL',
+    ]);
+    // With the first half alone the job would demand it, so a lost half takes the other along.
+    const half = readReply(t, said({ test: 'interest', competency: 'Idris' }))!;
+    expect(half.annotations.map((a) => a.kind === 'requirement' && a.needs)).toMatchObject([
+      { competency: 'SQL' },
+    ]);
+    const denied = confirmed(
+      r,
+      claims,
+      claims.map((c) => c.of !== 'group'),
+    );
+    expect(denied.annotations).toHaveLength(1);
   });
 });
 

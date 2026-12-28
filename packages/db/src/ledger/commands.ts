@@ -717,7 +717,7 @@ async function findPossibleDuplicates(
     ? [
         ...new Set(
           (await employmentPostings(tx, tenantId, userId))
-            .filter((r) => r.key === matchKey && !r.voided)
+            .filter((r) => r.key && sameJobKey(r.key, matchKey) && !r.voided)
             .map((r) => r.opportunity_id),
         ),
       ]

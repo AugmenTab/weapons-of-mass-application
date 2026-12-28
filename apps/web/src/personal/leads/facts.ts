@@ -181,6 +181,9 @@ export const FACTS: Record<string, FactForm> = {
     text('needs.competency', 'Skill'),
     pick('needs.level', 'Level', ['familiar', 'proficient', 'independent']),
   ]),
+  interest: need('Interest in learning', { test: 'interest', competency: '' }, [
+    text('needs.competency', 'In what'),
+  ]),
   education: need('Degree', { test: 'education', level: 'bachelor', field: null }, [
     pick('needs.level', 'Level', ['secondary', 'associate', 'bachelor', 'master', 'doctorate']),
     text('needs.field', 'Subject', true),

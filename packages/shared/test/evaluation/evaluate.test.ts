@@ -14,6 +14,67 @@ const outcome = (...lines: Line[]) => {
 };
 const known = { state: 'stated', confidence: 'documented', sources: [] };
 
+describe('knowing something or wanting to learn it', () => {
+  const PREFS = (gaps?: object) =>
+    profile({
+      preferences: [
+        ...(profile().preferences as object[]),
+        {
+          ...known,
+          id: 'no-zig',
+          kind: 'stack',
+          technology: 'ZigKit',
+          interest: 'unwanted',
+          veto_hand_coding: true,
+          veto_required_learning: true,
+        },
+        {
+          ...known,
+          id: 'hand',
+          kind: 'hand_coding',
+          willing: ['Idris'],
+          ask: [],
+          others: 'review',
+        },
+        ...(gaps ? [{ ...known, id: 'gaps', kind: 'gaps', ...gaps }] : []),
+      ],
+    });
+  const judge = (name: string, items = PREFS(), joined = true) => {
+    const p = post(
+      [
+        `Knowledge of ${name}`,
+        fact.need({ test: 'skill', competency: name, level: 'familiar' }, 'required', 'knows'),
+      ],
+      [
+        `or excitement to learn ${name}.`,
+        fact.need({ test: 'interest', competency: name }, 'required', 'learns'),
+      ],
+    );
+    if (joined)
+      p.groups = [{ id: 'g', op: 'any', strength: 'required', members: ['knows', 'learns'] }];
+    const r = run(p, { items });
+    return [r.action, why(r)];
+  };
+  it('is met by either, so no experience is demanded', () => {
+    // The profile does not mention Idris. The owner works in it gladly.
+    expect(judge('Idris')).toEqual(['continue', []]);
+    // Both demanded: then the missing knowledge counts.
+    expect(judge('Idris', PREFS(), false)).toEqual(['review', ['skill_not_recorded']]);
+    expect(judge('Python')).toEqual(['continue', []]);
+  });
+  it('is open where the profile says neither, and a gap the owner accepts is only noted', () => {
+    expect(judge('Forth')).toEqual(['review', ['no_alternative_met']]);
+    expect(judge('Forth', PREFS({ years: 'accept', skills: 'accept' }))).toEqual(['continue', []]);
+  });
+  it('rules the job out for what the owner will not learn, whatever they say about gaps', () => {
+    expect(judge('ZigKit')).toEqual(['reject', ['no_alternative_met']]);
+    expect(judge('ZigKit', PREFS({ years: 'accept', skills: 'accept' }))).toEqual([
+      'reject',
+      ['no_alternative_met'],
+    ]);
+  });
+});
+
 describe('requirements against approved facts', () => {
   it('a clean posting continues to verification and says what was not checked', () => {
     const r = run(

@@ -1,4 +1,4 @@
-import { dedupeKey } from '../jobs';
+import { dedupeKey, sameJobKey } from '../jobs';
 import { nameKey } from '../owner-profile/rules';
 
 export interface Listing {
@@ -32,7 +32,11 @@ export function suggestMatches(listings: readonly Listing[]): Match[] {
         out.push({ source_id: a.source_id, other_id: b.source_id, strength, because });
       if (sameOrg && both) {
         if (nameKey(a.requisition!) === nameKey(b.requisition!)) add('same', 'requisition');
-      } else if (a.url && b.url && dedupeKey({ url: a.url }) === dedupeKey({ url: b.url })) {
+      } else if (
+        a.url &&
+        b.url &&
+        sameJobKey(dedupeKey({ url: a.url }), dedupeKey({ url: b.url }))
+      ) {
         add(sameOrg ? 'same' : 'possible', 'address');
       } else if (sameOrg && a.title && b.title && nameKey(a.title) === nameKey(b.title)) {
         add('possible', 'title');

@@ -9,6 +9,7 @@ import {
   createLlmClient,
   EXAMPLES,
   FACT_SHAPES,
+  REPLY_SHAPES,
   FakeLlm,
   outputJsonSchema,
   readPosting,
@@ -139,7 +140,9 @@ describe('model reading (fake only)', () => {
     const llm = new FakeLlm([{ passages: [], alternatives: [] }]);
     await readPosting(llm, TEXT);
     const { system } = llm.calls[0]!;
-    for (const s of FACT_SHAPES) expect(system).toContain(s);
+    for (const s of REPLY_SHAPES) expect(system).toContain(s);
+    // A name is asked for by the numbers of its words, and never written out.
+    expect(system).not.toContain('competency: text');
     expect(system).toContain('months: integer 1-600');
     for (const e of EXAMPLES) {
       const r = await readPosting(

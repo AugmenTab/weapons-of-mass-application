@@ -266,6 +266,53 @@ describe('one identity for a posting', () => {
   ])('%s and %s: %s', (a, b, same) => {
     expect([sameJobKey(key(a), key(b)), key(a) === key(b)]).toEqual([same, same]);
   });
+  describe("an employer's own address for a posting on its board", () => {
+    const BOARD = 'https://boards.greenhouse.io/acme/jobs/4200042';
+    const same = (a: string, b: string) => {
+      const [x, y] = [key(a), key(b)];
+      expect(sameJobKey(x, y)).toBe(sameJobKey(y, x));
+      return sameJobKey(x, y);
+    };
+    it.each([
+      'https://acme.com/jobs?gh_jid=4200042',
+      'https://www.acme.com/jobs/tools-engineer/?gh_jid=4200042&utm_source=x',
+      'https://careers.acme.co.uk/open?gh_jid=4200042#apply',
+      'https://acme.com/jobs/4200042?gh_jid=4200042',
+      'https://acme.com/jobs?gh_jid=4200042&gh_jid=4200042',
+    ])('%s is the same posting', (own) => {
+      expect(same(own, BOARD)).toBe(true);
+      expect(same(own, 'https://job-boards.greenhouse.io/Acme/jobs/4200042?gh_src=z')).toBe(true);
+      expect(same(own, 'https://boards.greenhouse.io/embed/job_app?for=acme&token=4200042')).toBe(
+        true,
+      );
+      // The number alone was recorded, without its board.
+      expect(sameJobKey(key(own), 'greenhouse:4200042')).toBe(true);
+    });
+    it.each([
+      ['another requisition', 'https://acme.com/jobs?gh_jid=4200043'],
+      ['another employer', 'https://oak.com/jobs?gh_jid=4200042'],
+      ['a name that only starts alike', 'https://acme-labs.com/jobs?gh_jid=4200042'],
+      ['a site of many tenants', 'https://acme.sites.example/jobs?gh_jid=4200042'],
+      ['a tenant of a site called the same', 'https://oak.acme.com/jobs?gh_jid=4200042'],
+      ['the name in the path only', 'https://jobs.example/acme/jobs?gh_jid=4200042'],
+      ['a name in front of another', 'https://acme.com.example/jobs?gh_jid=4200042'],
+      ['a number of its own', 'https://acme.com/jobs/4200042'],
+      ['a number by another name', 'https://acme.com/jobs?id=4200042'],
+      ['another provider', `https://jobs.lever.co/acme/${uuid}`],
+      ['two numbers', 'https://acme.com/jobs?gh_jid=4200042&gh_jid=4200043'],
+      ['a second number of another kind', 'https://acme.com/jobs?gh_jid=4200042&id=7'],
+      ['a number in the path against it', 'https://acme.com/jobs/7?gh_jid=4200042'],
+      ['no number', 'https://acme.com/jobs?gh_jid='],
+      ['no whole number', 'https://acme.com/jobs?gh_jid=42x'],
+      ['a port', 'https://acme.com:8443/jobs?gh_jid=4200042'],
+    ])('%s is not', (_n, url) => expect(same(url, BOARD)).toBe(false));
+    it('does not guess the region, and holds between two pages of one site', () => {
+      const own = 'https://acme.com/jobs?gh_jid=4200042';
+      expect(same(own, BOARD.replace('boards.', 'boards.eu.'))).toBe(false);
+      expect(same(own, 'https://www.acme.com/careers/tools?gh_jid=4200042')).toBe(true);
+      expect(same(own, 'https://acme.org/jobs?gh_jid=4200042')).toBe(false);
+    });
+  });
   it('fits a number without a board to any board, and never two boards to each other', () => {
     const bare = dedupeKey({ ats: 'greenhouse', atsJobId: '42', url: '' });
     expect(bare).toBe('greenhouse:42');
