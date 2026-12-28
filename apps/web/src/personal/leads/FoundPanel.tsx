@@ -79,7 +79,7 @@ function Judged({ s }: { s: FoundRun['sources'][number] }) {
         {JUDGED.filter(([k]) => s.counts[k])
           .map(([k, many, one = many]) => `${s.counts[k]} ${s.counts[k] === 1 ? one : many}`)
           .join(', ')}
-        .{s.detail && ` ${s.detail}.`} No model was used.
+        .{s.detail && ` ${s.detail}.`} The run called no model.
       </p>
       {open.length > 0 && (
         <details>

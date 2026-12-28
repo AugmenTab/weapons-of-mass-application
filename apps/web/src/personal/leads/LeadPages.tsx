@@ -278,8 +278,9 @@ export function LeadPage() {
       <Problem text={error} />
       {done && <p role="status">{done}</p>}
       <p className="muted small">
-        WoMA does not read postings for you: reading by a model is switched off. Record what the
-        text says below, or import a draft, and evaluate. All of it works offline.
+        Postings that discovery found are read by fixed rules, and by Codex if you permitted it. You
+        can record or correct what the text says below, or import a draft. What you save yourself
+        comes first.
       </p>
       <div className="row">
         <button

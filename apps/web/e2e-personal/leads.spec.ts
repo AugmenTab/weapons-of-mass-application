@@ -29,7 +29,9 @@ test('04-A: paste a synthetic posting, read it, evaluate, decide, and compute it
   const first = page.getByRole('region', { name: 'Evaluation 1', exact: true });
   await expect(first.getByRole('heading', { level: 3 })).toHaveText('Review: look something up');
 
-  await expect(page.getByText(/reading by a model is switched off/)).toBeVisible();
+  await expect(
+    page.getByText(/read by fixed rules, and by Codex if you permitted it/),
+  ).toBeVisible();
   await selectWords(page, 'Fully remote in Ohio');
   await page.getByRole('button', { name: 'Record a fact' }).click();
   const place = page.getByRole('form', { name: 'Fact in the selected words' });
