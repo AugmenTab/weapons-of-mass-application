@@ -119,6 +119,9 @@ function makeInTxHandle(tx: Tx, tenantId: string): TenantHandle {
 /** `url` must connect as the non-owner application role (wma_app) for RLS to apply. */
 export function createDb(url: string): Db {
   const pool = new pg.Pool({ connectionString: url });
+  // When the database goes away, idle connections report it here, and an event nobody listens to
+  // ends the process. The pool drops them by itself, and the next query says what is wrong.
+  pool.on('error', () => undefined);
   const db = drizzle(pool, { schema });
   const forTenant = (tenantId: string): TenantHandle => {
     if (!UUID_RE.test(tenantId)) throw new TypeError('forTenant: tenantId must be a uuid');

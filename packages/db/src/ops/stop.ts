@@ -1,15 +1,28 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { personalPaths, scheduleTurn } from './paths';
 
-/** The stop file: WMA_STOP_FILE, else <WMA_HOME>/STOP for a personal instance. */
+/** The stop file: WMA_STOP_FILE, else the one of the personal instance in WMA_HOME. */
 export function stopFilePath(env: NodeJS.ProcessEnv = process.env): string | null {
   if (env.WMA_STOP_FILE) return env.WMA_STOP_FILE;
-  return env.WMA_HOME ? join(env.WMA_HOME, 'STOP') : null;
+  return env.WMA_HOME ? personalPaths(env.WMA_HOME, env).stopFile : null;
 }
 
-/** WMA_STOP=1 or an existing stop file. Wins over any configured mode. */
+/** Given by a schedule to what it starts, `<schedule>:<turn>`. A command of the owner has none. */
+export const TURN_ENV = 'WMA_SCHEDULE_TURN';
+function turnIsOver(env: NodeJS.ProcessEnv): boolean {
+  const mine = env[TURN_ENV];
+  if (mine === undefined) return false;
+  const [, name, turn] = /^(discovery|applications):(.+)$/.exec(mine) ?? [];
+  if (!name || !env.WMA_HOME) return true;
+  return scheduleTurn(personalPaths(env.WMA_HOME, env), name as 'discovery') !== turn;
+}
+
+/**
+ * WMA_STOP=1, an existing stop file, or, for what a schedule started, that the owner turned that
+ * schedule off since. Wins over any configured mode.
+ */
 export function stopFlagPresent(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.WMA_STOP === '1') return true;
+  if (env.WMA_STOP === '1' || turnIsOver(env)) return true;
   const f = stopFilePath(env);
   return f !== null && existsSync(f);
 }

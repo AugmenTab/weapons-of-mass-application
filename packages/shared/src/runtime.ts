@@ -9,8 +9,8 @@
  * only displays what the server reports.
  *
  * `discover` is the one personal mode that reads outside: public job sources, for
- * `personal:discover` only. `apply` is the one that opens and sends an application form, for
- * `personal:apply` only. Neither starts the API or the old worker.
+ * the `discovery` service only. `apply` is the one that opens and sends an application form, for
+ * the `applications` service only. Neither starts the API or the old worker.
  */
 
 export const LOCAL_CAPABILITIES = [

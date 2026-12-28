@@ -1,5 +1,6 @@
 /**
- * Personal instance operations: pnpm personal:<command>.
+ * A throwaway instance on a development machine, for `pnpm test:personal` and `pnpm personal:demo`.
+ * WoMA itself is run with Docker Compose (deploy/personal), where `admin.ts` does these things.
  *
  *   up             preflight, settings once, Postgres, migrate, owner, web build, API
  *   status         sanitized mode, listeners, readiness, database and storage checks
@@ -12,7 +13,7 @@
  * WMA_HOME selects the storage root (default ~/.local/share/woma). Secrets are never printed;
  * paths under the home directory are shown as ~/…
  */
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { createDb } from '../client';
 import { reconcileEvidence } from '../ledger/evidence';
 import { runMigrations } from '../migrate';
@@ -45,15 +46,9 @@ import {
   startPostgres,
   stopApi,
   stopPostgres,
-  writePrivateFile,
 } from './instance';
 import { appUrl, defaultPersonalHome, displayPath, ownerUrl, personalPaths } from './paths';
-import {
-  hashOwnerSecret,
-  newOwnerSecret,
-  provisionLocalOwner,
-  rotateOwnerSecret,
-} from './provision';
+import { ensureOwner, replaceOwnerSecret } from './owner';
 import { stopFlagPresent } from './stop';
 
 const out = (s = '') => process.stdout.write(s + '\n');
@@ -81,29 +76,12 @@ export async function up(home: string): Promise<{ url: string; secretFile: strin
   // An interrupted backup leaves writes paused and plain text in its staging folder: undo it,
   // unless a backup is running right now (it then cleans up after itself).
   try {
-    reportRecovery(await recoverBackup(paths, cfg, { lockWaitMs: 0 }));
+    reportRecovery(await recoverBackup(paths, ownerUrl(cfg), { lockWaitMs: 0 }));
   } catch (e) {
     if (!(e instanceof QuiesceError)) throw e;
     out('a backup is running; writes resume when it finishes');
   }
-  let secretHash: string;
-  if (existsSync(paths.ownerSecretFile)) {
-    secretHash = hashOwnerSecret(readFileSync(paths.ownerSecretFile, 'utf8').trim());
-  } else {
-    const owners = Number(psqlOwner(paths, cfg, 'select count(*) from local_installation')[0]);
-    if (owners > 0) {
-      throw new OpsError(
-        `the owner secret file ${displayPath(paths.ownerSecretFile)} is missing. Run pnpm personal:rotate-secret to issue a new one.`,
-      );
-    }
-    const secret = newOwnerSecret();
-    writePrivateFile(paths.ownerSecretFile, secret + '\n');
-    secretHash = hashOwnerSecret(secret);
-  }
-  const owner = await provisionLocalOwner(ownerUrl(cfg), {
-    secretHash,
-    timezone: cfg.WMA_TIMEZONE,
-  });
+  const owner = await ensureOwner(paths, ownerUrl(cfg), cfg.WMA_TIMEZONE);
   out(owner.created ? 'owner provisioned' : 'owner present');
   ensureWebBuild();
   const pid = await startApi(paths, cfg);
@@ -129,7 +107,9 @@ function reportPending(pending: PendingCleanup[]): void {
     out(`  NOT YET REMOVED: unencrypted staging folder ${displayPath(p.staging)}: ${p.reason}.`);
   }
   if (pending.length) {
-    out('  Reconnect or fix that folder, then run pnpm personal:backup --recover (also retried on');
+    out(
+      '  Reconnect or fix that folder, then run pnpm -F @wma/db personal backup --recover (also retried on',
+    );
     out('  every backup and start). Its record is kept until the folder is verifiably gone.');
   }
 }
@@ -179,7 +159,7 @@ export async function status(home: string): Promise<{ ok: boolean; lines: string
   const runs = backupRunRecords(paths);
   if (runs > 0) {
     lines.push(
-      `backup runs     ${runs} in progress or awaiting cleanup: if no backup is running, run pnpm personal:backup --recover`,
+      `backup runs     ${runs} in progress or awaiting cleanup: if no backup is running, run pnpm -F @wma/db personal backup --recover`,
     );
   }
   const ls = listeners([cfg.WMA_API_PORT, cfg.WMA_PG_PORT]);
@@ -232,11 +212,13 @@ async function main(argv: string[]): Promise<number> {
         }
         const { paths, cfg } = loadInstance(home);
         if (rest.includes('--recover')) {
-          const rec = await recoverBackup(paths, cfg, { lockWaitMs: 0 }).catch((e: unknown) => {
-            if (e instanceof QuiesceError)
-              throw new OpsError('a backup is running; nothing to recover');
-            throw e;
-          });
+          const rec = await recoverBackup(paths, ownerUrl(cfg), { lockWaitMs: 0 }).catch(
+            (e: unknown) => {
+              if (e instanceof QuiesceError)
+                throw new OpsError('a backup is running; nothing to recover');
+              throw e;
+            },
+          );
           if (rec.recovered) reportRecovery(rec);
           if (rec.pending.length) return 1;
           else out('no interrupted backup found');
@@ -267,7 +249,7 @@ async function main(argv: string[]): Promise<number> {
         );
         const target = arg(rest, '--target');
         if (!archive || !target) {
-          out('usage: pnpm personal:restore ARCHIVE --target NEW_DIR [--key-file FILE]');
+          out('usage: pnpm -F @wma/db personal restore ARCHIVE --target NEW_DIR [--key-file FILE]');
           return 2;
         }
         const r = await restoreBackup(archive, target, {
@@ -281,15 +263,13 @@ async function main(argv: string[]): Promise<number> {
           `  owners ${r.counts.local_installation}, sessions ${r.counts.sessions} (live sessions are not restored)`,
         );
         out(`  a new owner secret is in ${displayPath(personalPaths(r.home).ownerSecretFile)}`);
-        out(`Start it with: WMA_HOME=${displayPath(r.home)} pnpm personal:up`);
+        out(`Start it with: WMA_HOME=${displayPath(r.home)} pnpm -F @wma/db personal up`);
         return 0;
       }
       case 'rotate-secret': {
         const { paths, cfg } = loadInstance(home);
         await startPostgres(paths, cfg);
-        const secret = newOwnerSecret();
-        await rotateOwnerSecret(ownerUrl(cfg), hashOwnerSecret(secret));
-        writePrivateFile(paths.ownerSecretFile, secret + '\n');
+        await replaceOwnerSecret(paths, ownerUrl(cfg));
         out(
           `new owner secret written to ${displayPath(paths.ownerSecretFile)}; every session ended`,
         );
@@ -301,7 +281,10 @@ async function main(argv: string[]): Promise<number> {
         const db = createDb(appUrl(cfg));
         try {
           const owner = await db.localOwner();
-          if (!owner) throw new OpsError('no owner is provisioned yet; run pnpm personal:up first');
+          if (!owner)
+            throw new OpsError(
+              'no owner is provisioned yet; run pnpm -F @wma/db personal up first',
+            );
           const r = await reconcileEvidence(
             db.forTenant(owner.tenantId),
             owner.userId,
@@ -322,7 +305,9 @@ async function main(argv: string[]): Promise<number> {
         }
       }
       default:
-        out('usage: pnpm personal:<up|status|down|backup|restore|rotate-secret|reconcile-files>');
+        out(
+          'usage: pnpm -F @wma/db personal <up|status|down|backup|restore|rotate-secret|reconcile-files>',
+        );
         return 2;
     }
   } catch (e) {

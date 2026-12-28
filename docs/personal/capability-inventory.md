@@ -6,7 +6,7 @@ Traced from the root `package.json` through `apps/api/src/main.ts`, `apps/worker
 
 | Entry | What it did before phase 00 | Record mode |
 |---|---|---|
-| `pnpm dev` | Runs API, worker and the web dev server together. | Not used. `pnpm personal:up` starts only Postgres and the API, which serves the built web app. |
+| `pnpm dev` | Runs API, worker and the web dev server together. | Not used. `docker compose up -d` in `deploy/personal` starts only Postgres and the API, which serves the built web app. |
 | `apps/api/src/main.ts` | Loads `.env`, requires the vault key and `SESSION_SECRET`, counts demo tenants and serves every route on all interfaces. | Starts only with `WMA_MODE=record`. Doesn't load `.env` or need the vault or Google, and binds to 127.0.0.1. Mounts only local routes. |
 | `apps/worker/src/main.ts` | Constructs the model client, starts pg-boss, registers every job handler and schedule, starts the pending-job dispatcher and optionally the demo forms server. | Exits before constructing anything. A missing or unknown mode exits non-zero. The stop flag wins over any mode. |
 | `apps/worker/src/personal/main.ts` | Added in phase 06. | Not part of Record mode. Starts only with `WMA_MODE=discover`, reads public job interfaces and the pages named in its settings, saves leads and judges them by fixed rules. Loads no `.env`, mail, model, browser or queue client. See [discovery.md](discovery.md). |

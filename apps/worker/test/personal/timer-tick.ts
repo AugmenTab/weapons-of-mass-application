@@ -2,13 +2,13 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { personalPaths } from '@wma/db/ops';
-import { units } from '../../src/personal/timer';
+import { SCHEDULES } from '../../src/personal/schedule';
 import { MOVE, openEndpoint, parts } from './endpoint';
 import { LICENCE, MIXED_SETTINGS, NEW_QUESTION, NOT_ALLOWED, PERSON_ONLY } from './mixed';
 
 /**
- * What the timer does once, against a throwaway instance: the commands of the unit file as it would
- * be installed, one after the other. Only the network under them is made up. systemd is not used.
+ * What the two schedules do once, against a throwaway instance: their commands, one after the other.
+ * Only the network under them is made up.
  * WMA_HOME=<instance> tsx test/personal/timer-tick.ts <folder> <category>
  */
 const [folder, category] = process.argv.slice(2);
@@ -33,21 +33,17 @@ const settings = join(personalPaths(home).configDir, 'discovery.json');
 if (!existsSync(settings))
   writeFileSync(settings, JSON.stringify(MIXED_SETTINGS(category!)), { mode: 0o600 });
 
-const unit = units({ worker, node: process.execPath, home })['woma-discover.service']!;
-const env = Object.fromEntries(
-  [...unit.matchAll(/^Environment=(\w+)=(.*)$/gm)].map((m) => [m[1]!, m[2]!]),
-);
 const asked = join(dir, 'asked.txt');
 writeFileSync(asked, '');
 const commands: { command: string; status: number; said: string[] }[] = [];
-for (const [, line] of unit.matchAll(/^ExecStart=(.*)$/gm)) {
-  const [file, ...args] = line!.split(' ');
-  const p = spawn(file!, args, {
+for (const { mode, run } of [SCHEDULES.discovery, SCHEDULES.applications]) {
+  const p = spawn(process.execPath, ['--import', 'tsx', ...run], {
     cwd: worker,
     env: {
       PATH: process.env.PATH,
       HOME: process.env.HOME,
-      ...env,
+      WMA_MODE: mode,
+      WMA_HOME: home,
       NODE_OPTIONS: `--import tsx --import ${join(import.meta.dirname, 'synthetic-net.ts')}`,
       TICK_PORT: String(end.port),
       TICK_KEY: end.way.key,
@@ -58,7 +54,7 @@ for (const [, line] of unit.matchAll(/^ExecStart=(.*)$/gm)) {
   for (const s of [p.stdout, p.stderr]) s.on('data', (d) => (out += d));
   const status = await new Promise<number>((r) => p.on('close', (c) => r(c ?? 1)));
   commands.push({
-    command: args.slice(args.indexOf('tsx') + 1).join(' '),
+    command: run.join(' '),
     status,
     // Node's own notice about how the TypeScript loader is loaded is not what a command says.
     said: out

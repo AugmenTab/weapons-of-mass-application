@@ -33,7 +33,7 @@ export function decideWorkerStart(env: NodeJS.ProcessEnv = process.env): WorkerD
     return {
       start: 'none',
       exitCode: 1,
-      message: 'worker: discovery runs through pnpm personal:discover; nothing started',
+      message: 'worker: discovery is a service of deploy/personal; nothing started',
     };
   }
   return { start: 'legacy' };

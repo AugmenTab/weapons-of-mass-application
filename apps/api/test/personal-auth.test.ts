@@ -134,7 +134,12 @@ describe('local sign-in and protected session (00-A, 00-B)', () => {
     });
     expect(JSON.stringify(body)).not.toMatch(/invalid|local:|@/);
     const status = await app.request(req('/api/local-status', { cookie }));
-    expect(await status.json()).toMatchObject({ mode: 'record', database: 'ok', storage: 'ok' });
+    expect(await status.json()).toMatchObject({
+      mode: 'record',
+      database: 'ok',
+      storage: 'ok',
+      automation: null,
+    });
   });
 
   it('rejects wrong secrets, then rate-limits repeated failures', async () => {

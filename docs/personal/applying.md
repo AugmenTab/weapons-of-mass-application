@@ -1,6 +1,6 @@
-# Applying: `pnpm personal:apply`
+# Applying
 
-Sends an application you approved, once, and keeps its receipt. It is a separate command. The app itself opens no form and sends nothing. If you allow it, the same command also applies by itself after a discovery run: see *Without asking each time*.
+Sends an application you approved, once, and keeps its receipt. It is a separate service, `applications`. Run the commands in `deploy/personal`. The app itself opens no form and sends nothing. If you allow it, the same command also applies by itself after a discovery run: see *Without asking each time*.
 
 **No real application was ever sent with it.** Everything here was tested in a real browser against an endpoint on the same machine that stands in for the job board.
 
@@ -9,9 +9,9 @@ Sends an application you approved, once, and keeps its receipt. It is a separate
 | | |
 |---|---|
 | 1. File your resume | As evidence, a PDF with the label *Resume*. The newest one is used |
-| 2. `pnpm personal:apply prepare <lead>` | Opens the form of a lead that is verified today, reads its questions and fills in nothing. `<lead>` is the last part of the lead's address in the app |
+| 2. `docker compose run --rm applications prepare <lead>` | Opens the form of a lead that is verified today, reads its questions and fills in nothing. `<lead>` is the last part of the lead's address in the app |
 | 3. **Applications** in the app | Shows every question, what would be sent, and where that comes from. Approve that version, or take the approval back |
-| 4. `pnpm personal:apply send` | Sends each approved version once. At most five in 24 hours |
+| 4. `docker compose run --rm applications send` | Sends each approved version once. At most five in 24 hours |
 | 5. **Applications** again | The receipt, with the entry in your history. `status` prints the same in short |
 
 An approval is for one version, holds for 24 hours and ends when it is used, also when nothing was sent in the end. Approving twice is one approval, and taking it back leaves none.
@@ -42,7 +42,7 @@ Off until you turn it on under **Applications**, and off again by itself. You sa
 
 It covers only that, only Lever forms, and only with the resume, the profile and the rules of that moment. When you approve any change to your profile, or file another resume (also the same file under another name), it covers nothing until you give it again. If something changes while you look at the choices, nothing is allowed and you decide again. **Turn off** also stops one that is already filled in, up to the moment it leaves. The same is true when you take back your approval for a single one, or when its time runs out. While a single one is being filled in, **Take back** is with it under *Attempts*.
 
-The daily timer of [discovery.md](discovery.md) then runs `pnpm personal:apply auto` after reading the sources. For every opening that is verified today and was not tried before, it opens the form, puts the version together and asks the permission. What is not covered, or has a question for you, waits under **Applications** like any other. One that fails costs only itself. There is one pass for each discovery run, and the page shows what the last one came to. *Waiting for you* names every job a pass could not send, with the reason and the question it is about, until it is sent or was not verified for two weeks.
+The service `applications-schedule` does the rest, and it is off until you turn it on: `docker compose run --rm admin schedule applications on`. It looks every five minutes whether a discovery run ended, and then runs `docker compose run --rm applications auto` once. For every opening that is verified today and was not tried before, it opens the form, puts the version together and asks the permission. What is not covered, or has a question for you, waits under **Applications** like any other. One that fails costs only itself. There is one pass for each discovery run, and the page shows what the last one came to. *Waiting for you* names every job a pass could not send, with the reason and the question it is about, until it is sent or was not verified for two weeks.
 
 A pass opens at most 25 forms, also when it breaks off and another run goes on with it. Jobs that had no turn yet come first, then those whose turn was longest ago, so jobs that wait for you do not hold up the others.
 
@@ -67,18 +67,18 @@ An application enters the history as *autonomous*, with your approval, the attem
 
 ## Stopping and recovering
 
-- `touch ~/.local/share/woma/STOP` or `WMA_STOP=1` stops it before the next step and blocks every request that has not left.
+- `docker compose run --rm admin stop` stops it before the next step and blocks every request that has not left.
 - After a crash, `send` first settles what was left open: free again when nothing was typed, *Unclear* otherwise. That takes up to ten minutes after the crash.
 - When the confirmation came but its file could not be saved, the entry stands. The next `send` or `auto` files the receipt, or the button at the attempt does. Neither sends anything again.
-- `pnpm personal:discover timer --remove` ends the schedule. Turning the permission off is enough to keep it from applying.
+- `docker compose run --rm admin schedule applications off` ends the schedule. Turning the permission off is enough to keep it from applying.
 - A restored backup holds no approval and no standing permission, because it cannot know what was sent since. **Before you approve something in a restored copy, check that it was not sent after the backup.**
 
 ## An instance that ran an earlier version of pull request 12
 
-This only concerns an instance that was started from that branch before it was merged. One that comes from `main` gets everything with `pnpm personal:up`.
+This only concerns an instance that was started from that branch before it was merged. One that comes from `main` has everything. These commands are for that older instance on the host, before it is moved ([operating.md](operating.md)).
 
 - **Prepared applications** from before cannot be approved or sent. The page says so and names the command to prepare them again. Attempts and receipts are not affected.
-- **One index may be missing**, because the migration was changed after it had run there. It is a second lock on "one approval, one attempt", which the code checks in any case. To add it, make a backup first (`pnpm personal:backup`), and put the project name that `pnpm personal:up` prints in place of `PROJECT`:
+- **One index may be missing**, because the migration was changed after it had run there. It is a second lock on "one approval, one attempt", which the code checks in any case. To add it, make a backup first, and put the name of its Docker project in place of `PROJECT` (`find-older.sh` lists its container):
 
 ```bash
 docker exec PROJECT-postgres-1 psql -U woma_owner -d woma -c "select authorization_id, count(*) from application_attempts group by 1 having count(*) > 1"

@@ -1,14 +1,13 @@
 import { defaultPersonalHome, stopFlagPresent } from '@wma/db/ops';
+import { stopWhenAsked } from './signals';
 import { resolveRuntime, RuntimeConfigError, setStopProbe } from '@wma/shared';
 
 /**
- * pnpm personal:discover <command>
+ * docker compose run --rm discovery <command>
  *
- *   due               run if the daily run is due (what the timer calls)
+ *   due               run if the daily run is due (what the schedule calls)
  *   run               run now
  *   status            the last runs and what each source answered
- *   timer             print the two systemd files
- *   timer --install   write and enable them for this user; --remove takes them away
  *
  * Its own entrypoint with its own mode. It never loads the old worker, a mail or model client, or
  * the repository .env.
@@ -16,6 +15,7 @@ import { resolveRuntime, RuntimeConfigError, setStopProbe } from '@wma/shared';
 process.umask(0o077);
 process.env.WMA_HOME ??= defaultPersonalHome();
 setStopProbe(() => stopFlagPresent());
+stopWhenAsked();
 try {
   const rt = resolveRuntime(process.env, { stopFlagPresent: stopFlagPresent() });
   if (rt.mode !== 'discover') throw new RuntimeConfigError('this needs WMA_MODE=discover');

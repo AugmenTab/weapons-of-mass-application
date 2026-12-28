@@ -13,3 +13,7 @@ data
 .env.*
 !.env.example
 *.log
+.local
+**/*.wbk
+**/*.key
+**/*.eml

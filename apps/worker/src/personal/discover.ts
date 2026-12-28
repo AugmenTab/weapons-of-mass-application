@@ -15,6 +15,7 @@ import { leverAdapter } from '../discovery/adapters/lever';
 import { postingUrl, readAlertFolder } from '../discovery/alerts';
 import { counted, hasWords } from '../discovery/text';
 import type { SourceContext } from '../discovery/types';
+import { readCopiedAlerts } from './alerts-copy';
 import { judgeFound, type Seen } from './judge';
 import { boardKeys, type Settings } from './settings';
 
@@ -55,6 +56,8 @@ export interface DiscoverDeps {
   now: () => Date;
   /** Boards read in one run. The others are first in line for the next one. */
   maxBoards?: number;
+  /** The alerts are a copy that says how old it is, as in the Compose stack. */
+  copiedAlerts?: boolean;
   /** Asked before every source and before everything that is saved. */
   stopped: () => boolean;
 }
@@ -289,7 +292,9 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
     const folder = settings.alerts_folder;
     if (folder) {
       await attempt('alerts', async () => {
-        const inbox = await readAlertFolder(folder, go);
+        const inbox = d.copiedAlerts
+          ? await readCopiedAlerts(folder, go, d.sleep)
+          : await readAlertFolder(folder, go);
         const before = await discovery.readBefore(
           h,
           userId,
@@ -310,7 +315,9 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
             detail: {
               ok: null,
               missing: 'the folder is not there',
-              failed: 'the folder could not be opened',
+              failed: d.copiedAlerts
+                ? 'the mail folder could not be read just now'
+                : 'the folder could not be opened',
               stale: inbox.newest
                 ? `no message since ${inbox.newest.slice(0, 10)}`
                 : 'no message has arrived yet',

@@ -16,7 +16,8 @@ export interface Got {
   body: Buffer;
   type: string;
 }
-export type Answer = { status: number; headers?: Record<string, string>; body?: string } | 'cut';
+export type Answer =
+  { status: number; headers?: Record<string, string>; body?: string } | 'cut' | 'silent';
 export interface FormPage {
   fields: string;
   script: string;
@@ -42,7 +43,7 @@ const html = (
 <label>Gender <select name="eeo[gender]"><option value="">Select...</option><option>Female</option><option>Male</option><option>Decline to self-identify</option></select></label>
 ${p.fields}<button type="submit">${p.button ?? 'Submit application'}</button>${p.after}</form>${p.outside ?? ''}<script>${p.script}</script></body>`;
 
-export async function openEndpoint(dir: string) {
+export async function openEndpoint(dir: string, at = { host: '127.0.0.1', port: 0 }) {
   const [key, cert] = [join(dir, 'key.pem'), join(dir, 'cert.pem')];
   const args = 'req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=endpoint.test'.split(' ');
   execFileSync('openssl', [...args, '-keyout', key, '-out', cert], { stdio: 'ignore' });
@@ -68,6 +69,7 @@ export async function openEndpoint(dir: string) {
       if (req.method === 'POST') {
         state.onPost();
         if (state.answer === 'cut') return void req.socket.destroy();
+        if (state.answer === 'silent') return;
         res.writeHead(state.answer.status, { ...type, ...state.answer.headers });
         return void res.end(state.answer.body ?? '');
       }
@@ -75,7 +77,7 @@ export async function openEndpoint(dir: string) {
       res.end(path.endsWith('/apply') ? html(state.page(path)) : RECEIVED);
     });
   });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  await new Promise<void>((r) => server.listen(at.port, at.host, r));
   const spki = new X509Certificate(readFileSync(cert)).publicKey.export({
     type: 'spki',
     format: 'der',

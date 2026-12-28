@@ -8,16 +8,20 @@
  * - run/maintenance: while present the API admits no new state-changing request. It holds the
  *   owning run's token, so a run only ever removes its own flag.
  * - run/inflight: the API's count of state-changing requests in progress, with its pid. A backup
- *   raises the flag, then waits for this count to reach zero before taking its snapshot.
+ *   raises the flag, then waits for this count to reach zero before taking its snapshot. In Compose
+ *   the two run in different containers, where the pid of one says nothing in the other, so the
+ *   count is also written again every few seconds for as long as it is not zero.
  *
  * Admission and the drain cannot miss each other: the API publishes its count before it checks
  * the flag a second time, and the backup raises the flag before it reads the count. Whichever
  * runs second sees the other.
  */
 import { randomBytes } from 'node:crypto';
+import { hostname } from 'node:os';
 import pg from 'pg';
 import {
   copyFileSync,
+  statSync,
   constants,
   existsSync,
   linkSync,
@@ -27,6 +31,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { inCompose } from './paths';
 
 export class QuiesceError extends Error {
   constructor(message: string) {
@@ -164,7 +169,18 @@ export function lowerMaintenance(flagFile: string, token: string): void {
 interface InflightBody {
   pid: number;
   inflight: number;
+  /** The machine or container the pid belongs to, and when this was written. */
+  host?: string;
+  at?: number;
 }
+const BEAT_MS = 5_000;
+/** Without a sign for this long, a writer in another container is gone. */
+const SILENT_MS = 30_000;
+const writerAlive = (c: InflightBody, file: string): boolean => {
+  if (c.host === hostname() || (c.host === undefined && !inCompose())) return processAlive(c.pid);
+  // Written by an earlier version on the host, which said no time. Then the file has it.
+  return Date.now() - (c.at ?? statSync(file).mtimeMs) < SILENT_MS;
+};
 
 /**
  * Writer side, in the API: admits state-changing requests while no backup holds the flag and
@@ -172,6 +188,7 @@ interface InflightBody {
  */
 export class WriteGate {
   private inflight = 0;
+  private beat: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly flagFile: string,
@@ -202,8 +219,19 @@ export class WriteGate {
 
   private publish(): void {
     if (!this.countFile) return;
-    const body: InflightBody = { pid: process.pid, inflight: this.inflight };
+    const body: InflightBody = {
+      pid: process.pid,
+      inflight: this.inflight,
+      host: hostname(),
+      at: Date.now(),
+    };
     writeAtomic(this.countFile, JSON.stringify(body));
+    if (this.inflight > 0) {
+      this.beat ??= setInterval(() => this.publish(), BEAT_MS).unref();
+    } else if (this.beat) {
+      clearInterval(this.beat);
+      this.beat = null;
+    }
   }
 }
 
@@ -220,7 +248,7 @@ export async function drainWriters(
   const started = Date.now();
   for (;;) {
     const c = readJson<InflightBody>(countFile);
-    if (!c || c.inflight <= 0 || !processAlive(c.pid)) return;
+    if (!c || c.inflight <= 0 || !writerAlive(c, countFile)) return;
     if (Date.now() - started >= timeoutMs) {
       throw new QuiesceError(
         `${c.inflight} change${c.inflight === 1 ? ' is' : 's are'} still being saved after ${Math.round(timeoutMs / 1000)} s; the backup was abandoned and nothing was written`,

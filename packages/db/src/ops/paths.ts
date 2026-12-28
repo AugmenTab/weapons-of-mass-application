@@ -31,6 +31,8 @@ export interface PersonalPaths {
   backupRunsDir: string;
   /** Kill switch: present means no dispatch or external action, whatever the configuration. */
   stopFile: string;
+  /** Compose only: how many migrations the database has, written once they all went through. */
+  schemaFile: string;
   backupsDir: string;
 }
 
@@ -45,7 +47,20 @@ export function resolveAbsolute(p: string): string {
   return resolve(expanded);
 }
 
-export function personalPaths(home: string): PersonalPaths {
+/** Set by deploy/personal/compose.yaml in every container of the stack. */
+export const inCompose = (env: NodeJS.ProcessEnv = process.env): boolean =>
+  env.WMA_DEPLOYMENT === 'compose';
+/** The only database host there is inside the stack. */
+export const COMPOSE_DB_HOST = 'postgres';
+/** Mounted into the services that connect with that role, and into no other. */
+export const DB_OWNER_SECRET = '/secrets/db-owner/password';
+export const DB_APP_SECRET = '/secrets/db-app/password';
+
+/**
+ * Inside Compose every folder is a volume of its own, so that a service can be given one without
+ * the others: the owner secret is not beside the settings, and STOP lies where every service looks.
+ */
+export function personalPaths(home: string, env: NodeJS.ProcessEnv = process.env): PersonalPaths {
   const h = resolveAbsolute(home);
   const configDir = join(h, 'config');
   const runDir = join(h, 'run');
@@ -53,7 +68,9 @@ export function personalPaths(home: string): PersonalPaths {
     home: h,
     configDir,
     configFile: join(configDir, 'personal.env'),
-    ownerSecretFile: join(configDir, 'owner-secret'),
+    ownerSecretFile: inCompose(env)
+      ? join(h, 'access', 'owner-secret')
+      : join(configDir, 'owner-secret'),
     filesDir: join(h, 'files'),
     runDir,
     apiPidFile: join(runDir, 'api.pid'),
@@ -61,7 +78,8 @@ export function personalPaths(home: string): PersonalPaths {
     maintenanceFile: join(runDir, 'maintenance'),
     inflightFile: join(runDir, 'inflight'),
     backupRunsDir: join(runDir, 'backup-runs'),
-    stopFile: join(h, 'STOP'),
+    stopFile: inCompose(env) ? join(runDir, 'STOP') : join(h, 'STOP'),
+    schemaFile: join(runDir, 'schema'),
     backupsDir: join(h, 'backups'),
   };
 }
@@ -107,7 +125,7 @@ export function parseEnvFile(text: string): Record<string, string> {
 
 export function serializeConfig(cfg: PersonalConfig): string {
   return (
-    '# Generated once by personal:up. Owner-only. Do not commit or share.\n' +
+    '# Generated once. Owner-only. Do not commit or share.\n' +
     CONFIG_KEYS.map((k) => `${k}=${cfg[k]}`).join('\n') +
     '\n'
   );
@@ -125,3 +143,43 @@ export const ownerUrl = (cfg: PersonalConfig): string =>
 
 export const appUrl = (cfg: PersonalConfig): string =>
   `postgres://wma_app:${encodeURIComponent(cfg.WMA_APP_DB_PASSWORD)}@127.0.0.1:${cfg.WMA_PG_PORT}/${cfg.WMA_PG_DB}`;
+
+export interface AppConnection {
+  /** Connects as the application role. */
+  url: string;
+  timezone: string;
+}
+/** How a normal service reaches the database, never as its owner. Null before the first start. */
+export function appConnection(
+  paths: PersonalPaths,
+  env: NodeJS.ProcessEnv = process.env,
+): AppConnection | null {
+  if (!inCompose(env)) {
+    const cfg = readPersonalConfig(paths);
+    return cfg && { url: appUrl(cfg), timezone: cfg.WMA_TIMEZONE };
+  }
+  if (!existsSync(DB_APP_SECRET)) return null;
+  const password = readFileSync(DB_APP_SECRET, 'utf8').trim();
+  return {
+    url: `postgres://wma_app:${encodeURIComponent(password)}@${COMPOSE_DB_HOST}:5432/woma`,
+    timezone: env.WMA_TIMEZONE || 'America/Chicago',
+  };
+}
+
+/** There while the owner has that schedule on. Not in a backup, so a restored copy has both off. */
+export const scheduleFile = (paths: PersonalPaths, name: 'discovery' | 'applications') =>
+  join(paths.runDir, `schedule-${name}`);
+/**
+ * What tells this time of being on from every other one, or null while it is off. Turning it off and
+ * on again gives another, so what the earlier one started cannot take the new one for its own.
+ */
+export function scheduleTurn(
+  paths: PersonalPaths,
+  name: 'discovery' | 'applications',
+): string | null {
+  try {
+    return readFileSync(scheduleFile(paths, name), 'utf8').trim() || 'on';
+  } catch {
+    return null;
+  }
+}

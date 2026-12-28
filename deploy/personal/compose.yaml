@@ -1,25 +1,191 @@
-# Personal instance Postgres. Started only by `pnpm personal:up`, which passes the project name
-# (-p) and the generated, owner-only settings file (--env-file). Loopback-only binding, a private
-# named volume per project, generated credentials and a health check. Independent of the legacy
-# docker-compose.yml: no file merging, so no port list can be inherited.
+# WoMA for one person on one machine. Run every command in this folder:
+#
+#   docker compose up -d --build                      start, and upgrade
+#   docker compose run --rm admin secret              what to sign in with
+#   docker compose run --rm discovery run             read public job sources once
+#   docker compose down                               stop; every volume stays
+#
+# All commands: docs/personal/operating.md. Never add -v to `down`: that deletes your data.
+# Nothing is read or sent by itself until you turn a schedule on, and both are off at first.
+name: woma
+
+x-service: &service
+  image: ${COMPOSE_PROJECT_NAME}
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  logging: &logging { driver: local, options: { max-size: 5m, max-file: '3' } }
+
+x-env: &env
+  WMA_DEPLOYMENT: compose
+  WMA_HOME: /woma
+  WMA_API_PORT: ${WOMA_PORT:-4317}
+  WMA_TIMEZONE: ${WOMA_TIMEZONE:-America/Chicago}
+
+x-admin: &admin
+  <<: *service
+  working_dir: /app/packages/db
+  entrypoint: [node, --import, tsx, src/ops/admin.ts]
+  environment: { <<: *env, WMA_MODE: record, WMA_BACKUP_KEY_FILE: /woma/key/backup.key }
+  volumes:
+    - db-owner:/secrets/db-owner
+    - db-app:/secrets/db-app
+    - access:/woma/access
+    - key:/woma/key
+    - config:/woma/config
+    - files:/woma/files
+    - run:/woma/run
+    - backups:/woma/backups
+
+x-discovery: &discovery
+  <<: *service
+  working_dir: /app/apps/worker
+  entrypoint: [node, --import, tsx, src/personal/main.ts]
+  environment: { <<: *env, WMA_MODE: discover }
+  networks: [db, outside]
+  volumes: &discovery-volumes
+    - db-app:/secrets/db-app:ro
+    - config:/woma/config:ro
+    - run:/woma/run:ro
+  depends_on: &ready
+    init: { condition: service_completed_successfully }
+    postgres: { condition: service_healthy }
+
+x-applications: &applications
+  <<: *service
+  working_dir: /app/apps/worker
+  entrypoint: [node, --import, tsx, src/personal/apply-main.ts]
+  environment: { <<: *env, WMA_MODE: apply }
+  shm_size: 1gb
+  networks: [db, outside]
+  volumes:
+    - db-app:/secrets/db-app:ro
+    - files:/woma/files
+    - run:/woma/run:ro
+  depends_on: *ready
+
 services:
+  # Makes the two database passwords, once. The image is built here and used by all.
+  setup:
+    <<: *admin
+    build:
+      context: ../..
+      dockerfile: deploy/personal/Dockerfile
+      args: { WOMA_UID: '${WOMA_UID:-1000}', WOMA_GID: '${WOMA_GID:-1000}' }
+    command: [setup]
+    network_mode: none
+
   postgres:
-    image: postgres:16
-    labels:
-      woma.personal: '1'
+    image: postgres:16.16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+    user: '999:999'
+    read_only: true
+    tmpfs: [/tmp, '/var/run/postgresql:uid=999,gid=999']
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    shm_size: 256mb
+    logging: *logging
+    restart: unless-stopped
+    stop_grace_period: 1m
     environment:
-      POSTGRES_USER: ${WMA_PG_USER:?run pnpm personal:up}
-      POSTGRES_PASSWORD: ${WMA_PG_PASSWORD:?run pnpm personal:up}
-      POSTGRES_DB: ${WMA_PG_DB:?run pnpm personal:up}
-    ports:
-      - '127.0.0.1:${WMA_PG_PORT:?run pnpm personal:up}:5432'
+      POSTGRES_USER: woma_owner
+      POSTGRES_DB: woma
+      POSTGRES_PASSWORD_FILE: /secrets/db-owner/password
+    networks: [db]
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - db-owner:/secrets/db-owner:ro
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      # Over the network, which is only open once the first start is over.
+      test: [CMD, pg_isready, -h, postgres, -U, woma_owner, -d, woma]
       interval: 2s
       timeout: 3s
-      retries: 30
-    restart: 'no'
+      retries: 60
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+  # Migrates and makes the owner. Everything below waits until it went through.
+  init:
+    <<: *admin
+    command: [init]
+    networks: [db]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  app:
+    <<: *service
+    working_dir: /app/apps/api
+    command: [node, --import, tsx, src/main.ts]
+    environment: { <<: *env, WMA_MODE: record }
+    restart: unless-stopped
+    ports: ['127.0.0.1:${WOMA_PORT:-4317}:${WOMA_PORT:-4317}']
+    networks: [db, front]
+    volumes:
+      - db-app:/secrets/db-app:ro
+      - files:/woma/files
+      - run:/woma/run
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:'+process.env.WMA_API_PORT+'/health').then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    depends_on: *ready
+
+  # The two schedules wait and do nothing until `admin schedule <name> on`, each by itself.
+  # This one starts the daily run when it is due. It cannot open a form or send anything.
+  discovery-schedule:
+    <<: *discovery
+    entrypoint: [node, --import, tsx, src/personal/schedule.ts, discovery]
+    restart: unless-stopped
+    stop_grace_period: 2m
+
+  # Sends after a discovery run what your standing permission covers, and nothing without one.
+  applications-schedule:
+    <<: *applications
+    entrypoint: [node, --import, tsx, src/personal/schedule.ts, applications]
+    restart: unless-stopped
+    stop_grace_period: 2m
+
+  # Below: only when you name them.
+  admin:
+    <<: *admin
+    profiles: [by-name]
+    command: [help]
+    networks: [db]
+    # What it prints can be a secret.
+    logging: { driver: none }
+    # On purpose without depends_on: `admin stop` must neither wait for the database nor start it.
+
+  discovery:
+    <<: *discovery
+    profiles: [by-name]
+    command: [status]
+
+  applications:
+    <<: *applications
+    profiles: [by-name]
+    command: [status]
+
+networks:
+  # No way out of here, and no port on the host.
+  db: { internal: true }
+  # Only so that the host reaches the app. The app itself reaches nobody through it.
+  front:
+    driver_opts: { com.docker.network.bridge.enable_ip_masquerade: 'false' }
+  outside: {}
+
 volumes:
   pgdata: {}
+  db-owner: {}
+  db-app: {}
+  access: {}
+  key: {}
+  config: {}
+  files: {}
+  run: {}
+  backups: {}

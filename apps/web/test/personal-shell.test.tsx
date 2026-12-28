@@ -22,6 +22,7 @@ const STATUS = {
   database: 'ok',
   storage: 'ok',
   inactive_services: ['Email (sending and mailbox polling)'],
+  automation: null,
   denied_probes_24h: 0,
 };
 
@@ -111,6 +112,31 @@ describe('Record-mode shell (00.3)', () => {
     for (const link of screen.getAllByRole('link')) {
       expect(link.textContent).not.toMatch(/survey|connections|runs|inbox|demo|google/i);
     }
+  });
+
+  it.each([
+    [{ stop: false, discovery: true, applications: true }, ['Off', 'On', /^On\. It sends what/]],
+    [{ stop: false, discovery: true, applications: false }, ['Off', 'On', 'Off']],
+    [
+      { stop: true, discovery: false, applications: true },
+      ['On: nothing is read or sent', 'Off', 'On, but held by stop'],
+    ],
+  ])('says what runs beside the app: %o', async (automation, said) => {
+    server.use(
+      http.get('/api/session', () => HttpResponse.json(SESSION)),
+      http.get('/api/local-status', () => HttpResponse.json({ ...STATUS, automation })),
+      http.get('/api/reports/dashboard', () =>
+        HttpResponse.json({ today: '2026-12-21', reminders: [], weeks: [] }),
+      ),
+    );
+    renderAt('/');
+    const card = await screen.findByRole('region', { name: 'Runs beside this app' });
+    const facts = [...card.querySelectorAll('dd')].map((d) => d.textContent);
+    said.forEach((s, i) => expect(facts[i]).toMatch(s));
+    // The list of what the app does not do is about the app alone.
+    expect(screen.queryByText(/inactive/i)).toBeNull();
+    const never = screen.getByRole('region', { name: 'What this app never does itself' });
+    expect(never).toHaveTextContent('not about the services above');
   });
 
   it('signs out and returns to sign-in', async () => {

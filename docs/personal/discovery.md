@@ -6,12 +6,12 @@ One command reads public job sources and saves what it finds as ordinary leads. 
 
 | Command | What it does |
 |---|---|
-| `pnpm personal:discover run` | One run now. |
-| `pnpm personal:discover due` | Runs if the daily run is due and not done yet. The timer calls this. |
-| `pnpm personal:discover status` | The last five runs and what each source answered. |
-| `pnpm personal:discover timer` | Prints the two systemd files and changes nothing. `--install` writes and enables them for your user; `--remove` takes them away. |
+| `docker compose run --rm discovery run` | One run now. |
+| `docker compose run --rm discovery due` | Runs if the daily run is due and not done yet. The schedule asks this. |
+| `docker compose run --rm discovery status` | The last five runs and what each source answered. |
+| `docker compose run --rm admin schedule discovery on` | Turns the schedule on, and `off` turns it off. |
 
-The instance has to be up (`pnpm personal:up`). Results are on the **Leads** page under *Found automatically*.
+Run them in `deploy/personal`, see [operating.md](operating.md). Results are on the **Leads** page under *Found automatically*.
 
 ## Sources
 
@@ -30,14 +30,14 @@ One run reads up to 200 boards: yours every time, then those that have waited lo
 
 ## Settings
 
-`~/.local/share/woma/config/discovery.json` is optional. These are the defaults, with two boards and a folder as an example:
+Optional. Store them with `docker compose run --rm -T admin set-settings < ~/woma-private/discovery.json`. These are the defaults, with two boards and a folder as an example:
 
 ```json
 {
   "boards": ["https://boards.greenhouse.io/example", "https://jobs.eu.lever.co/example"],
   "titles": ["engineer", "developer"],
   "hacker_news": true,
-  "alerts_folder": "/home/me/Mail/job-alerts",
+  "alerts_folder": "/alerts",
   "alerts_expected_days": 3,
   "at": "08:00",
   "timezone": "America/Chicago"
@@ -83,7 +83,7 @@ An unknown or wrong setting stops the command with the name of the setting. With
 
 ## The daily run
 
-The timer asks every fifteen minutes, and once after the machine was off, whether the run for the newest `at` has happened. So a missed run is made up for once, and several missed days are one run. Two triggers at the same moment start one run: the claim is in the database. A run that breaks off is taken over after 15 minutes, and one day is tried three times at most.
+The schedule is off until you turn it on. Then it asks every fifteen minutes, and once when it starts, whether the run for the newest `at` has happened. So a missed run is made up for once, and several missed days are one run. Two triggers at the same moment start one run: the claim is in the database. A run that breaks off is taken over after 15 minutes, and one day is tried three times at most.
 
 On a day when the clocks skip `at`, it runs an hour later. When the clocks repeat it, the first one counts.
 
@@ -92,7 +92,7 @@ On a day when the clocks skip `at`, it runs an hour later. When the clocks repea
 1. In LinkedIn or Indeed, turn on e-mail alerts for your searches.
 2. In your mail provider, let a filter put those messages into a folder of their own.
 3. Synchronize only that folder to this machine as a Maildir, with a tool such as `mbsync` or `offlineimap` that you set up and schedule yourself. WoMA never sees the account or its password.
-4. Put the full path into `alerts_folder`.
+4. In `deploy/personal/.env`, set `WOMA_ALERTS` to its full path and `COMPOSE_FILE=compose.yaml:compose.alerts.yaml`. In the settings, set `"alerts_folder": "/alerts"`. The folder keeps the rights it has, also when only you can read it: `alerts-copy` reads it as you, has no network, and keeps a copy that only discovery can read. A new message is there within about ten seconds, or a minute when the folder is large. While stop is on it reads nothing. It copies whether or not the schedule is on. When the folder cannot be read, the copy is removed, and the source says **The mail folder could not be read just now** while the others are read all the same; the same goes for a copy that is older than three minutes, or that was not finished. This is made for rootless Docker; otherwise set `WOMA_ALERTS_USER` as well, see `.env.example`.
 
 Saving messages into the folder by hand works too. Each message is read once, by its content. Links are not followed, trackers are dropped, anything but a regular file is passed over, and nothing a message says is taken as an instruction.
 
@@ -122,18 +122,18 @@ Requests go to four public interfaces: Greenhouse, Lever, Ashby and Hacker News,
 
 ## Stopping and recovering
 
-- `touch ~/.local/share/woma/STOP` (or `WMA_STOP=1`, or a file at `WMA_STOP_FILE`) stops a run before its next request and before anything more is saved. Remove it, and the day's run is made up for.
+- `docker compose run --rm admin stop` stops a run before its next request and before anything more is saved. After `admin resume` the day's run is made up for.
 - A backup pauses discovery the same way.
-- `pnpm personal:discover timer --remove` ends the schedule.
+- `docker compose run --rm admin schedule discovery off` ends the schedule.
 - To go back to the code before postings were judged, restore a backup made before that. The earlier code does not know `evaluation/6`, and going back to it over newer data was not tried.
-- To go back to the code before discovery, remove the timer first. The four `discovery_*` tables can stay; the earlier code does not use them, and the leads that were found remain ordinary leads.
+- To go back to the code before discovery, end the schedule first. The four `discovery_*` tables can stay; the earlier code does not use them, and the leads that were found remain ordinary leads.
 
 | Message | What to do |
 |---|---|
-| `there is no personal instance yet` | `pnpm personal:up` |
+| `there is no personal instance yet` | `docker compose up -d` |
 | `another run is still going` | Nothing. If it broke off, it is taken over within 15 minutes |
 | `this run failed too often` | See `status`, then `run` once the cause is gone |
-| `config/discovery.json: …` | Correct the setting that is named |
+| a setting and what is wrong with it | Correct the setting that is named |
 
 ## Not covered
 

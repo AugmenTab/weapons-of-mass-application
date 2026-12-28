@@ -1,0 +1,24 @@
+# Postgres of a throwaway instance that `pnpm test:personal` and `pnpm personal:demo` start on a
+# development machine. Not how WoMA is run: that is deploy/personal/compose.yaml. The harness passes
+# the project name (-p) and its generated settings file (--env-file).
+services:
+  postgres:
+    image: postgres:16
+    labels:
+      woma.personal: '1'
+    environment:
+      POSTGRES_USER: ${WMA_PG_USER:?run pnpm test:personal}
+      POSTGRES_PASSWORD: ${WMA_PG_PASSWORD:?run pnpm test:personal}
+      POSTGRES_DB: ${WMA_PG_DB:?run pnpm test:personal}
+    ports:
+      - '127.0.0.1:${WMA_PG_PORT:?run pnpm test:personal}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: 'no'
+volumes:
+  pgdata: {}

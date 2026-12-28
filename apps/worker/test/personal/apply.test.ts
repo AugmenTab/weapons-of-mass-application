@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applications as apps, discovery, ledger, verification } from '@wma/db';
+import { stopFlagPresent } from '@wma/db/ops';
 import {
   approveMore,
   LEVER,
@@ -299,6 +300,40 @@ describe('stops with nothing sent', () => {
     });
     expect(posts()).toEqual([]);
   });
+  it('when its schedule is turned off, also for a moment, at any step it looks', async () => {
+    const r = await ready();
+    const [run, flag] = [join(dir, 'run'), join(dir, 'run', 'schedule-applications')];
+    mkdirSync(run, { recursive: true });
+    const env = { WMA_HOME: dir, WMA_SCHEDULE_TURN: 'applications:one' };
+    let looks = 0;
+    let at = 0;
+    let after: string | null = null;
+    r.d.stopped = () => {
+      if (++looks === at) {
+        if (after === null) rmSync(flag);
+        else writeFileSync(flag, after);
+      }
+      return stopFlagPresent(env);
+    };
+    const attempt = async (step: number, then: string | null) => {
+      writeFileSync(flag, 'one');
+      const auth = await r.approve();
+      [looks, at, after] = [0, step, then];
+      return sendApplication(r.d, auth).catch((e: Error) => ({ state: 'not_sent', detail: e }));
+    };
+    // The last look comes when the filled-in form is on its way out, so there is one at every step.
+    let step = 1;
+    for (; ; step++) {
+      const s = await attempt(step, step % 2 ? null : 'two');
+      if (looks < step) {
+        expect(s).toMatchObject({ state: 'acknowledged' });
+        break;
+      }
+      expect([step, s.state, posts().length]).toEqual([step, 'not_sent', 0]);
+    }
+    expect(step).toBeGreaterThan(6);
+    expect(posts()).toHaveLength(1);
+  }, 120_000);
   /** Runs when the address is typed, as a page does that asks more only then. */
   const onMail = (does: string) =>
     `document.querySelector('[name=email]').addEventListener('input', () => { const f = document.forms[0]; ${does} });`;

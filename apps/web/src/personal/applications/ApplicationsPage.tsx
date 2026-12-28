@@ -126,8 +126,8 @@ export function ApplicationsPage() {
         <h2>Prepared</h2>
         {data?.packets.length === 0 && (
           <p className="muted">
-            Nothing is prepared. <code>pnpm personal:apply prepare &lt;lead&gt;</code> opens the
-            form of a verified lead and fills in nothing.
+            Nothing is prepared. <code>docker compose run --rm applications prepare LEAD_ID</code>{' '}
+            opens the form of a verified lead and fills in nothing.
           </p>
         )}
         {data?.packets.map((p) =>
@@ -162,7 +162,8 @@ function OldPacket({ p }: { p: Packet }) {
       </h3>
       <p>
         An earlier version of WoMA prepared this, so it cannot be approved or sent. Prepare it
-        again: <code className="break">pnpm personal:apply prepare {p.lead_id}</code>
+        again:{' '}
+        <code className="break">docker compose run --rm applications prepare {p.lead_id}</code>
       </p>
     </article>
   );
@@ -230,7 +231,7 @@ function PacketCard({ p, act }: { p: Packet; act: Act }) {
       {p.authorization ? (
         <p>
           You approved this version once, until {when(p.authorization.expires_at)}.{' '}
-          <code>pnpm personal:apply send</code> sends it.{' '}
+          <code>docker compose run --rm applications send</code> sends it.{' '}
           <button
             type="button"
             onClick={() => act(`/authorizations/${p.authorization!.id}/revoke`)}

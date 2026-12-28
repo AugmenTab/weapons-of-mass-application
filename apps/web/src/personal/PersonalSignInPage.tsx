@@ -33,8 +33,8 @@ export function PersonalSignInPage() {
     <main className="content personal-signin">
       <h1>WoMA · Record mode</h1>
       <p className="muted">
-        A private local workspace. Sign in with the owner secret from your instance&apos;s
-        owner-only file (its location is printed by <code>pnpm personal:up</code>).
+        A private local workspace. <code>docker compose run --rm admin secret</code> shows the owner
+        secret to sign in with.
       </p>
       <form onSubmit={submit} className="card stack" noValidate>
         <label htmlFor={`${id}-secret`}>Owner secret</label>

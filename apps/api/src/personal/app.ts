@@ -11,7 +11,7 @@ import { verificationRoutes } from './verification-routes';
 import { applicationRoutes } from './application-routes';
 import { discoveryRoutes } from './discovery-routes';
 import { reportError, reportRoutes } from './report-routes';
-import { localStatusRoutes, sessionRoutes } from './session-routes';
+import { localStatusRoutes, sessionRoutes, type Automation } from './session-routes';
 import { staticSite } from './static';
 
 export type PersonalEnv = {
@@ -32,6 +32,8 @@ export interface PersonalAppOptions {
   webDist?: string | null;
   /** Evidence and report storage root, checked by the status endpoint. */
   filesDir?: string | null;
+  /** What the other services of this instance may do now. Null where there are none. */
+  automation?: (() => Automation) | null;
 }
 
 /**
@@ -68,7 +70,7 @@ export function createPersonalApp(opts: PersonalAppOptions) {
   app.route('/auth', localAuthRoutes());
   app.use('/api/*', requireOwnerSession());
   app.route('/api/session', sessionRoutes());
-  app.route('/api/local-status', localStatusRoutes(opts.filesDir));
+  app.route('/api/local-status', localStatusRoutes(opts.filesDir, opts.automation));
   mountPersonalRoutes(app, opts);
 
   app.notFound((c) => {

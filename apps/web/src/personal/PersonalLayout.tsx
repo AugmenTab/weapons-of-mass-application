@@ -33,7 +33,7 @@ export function PersonalLayout() {
   if (failed)
     return (
       <p role="alert" className="banner error">
-        The local server could not be reached. Check <code>pnpm personal:status</code>, then reload.
+        The local server could not be reached. Check <code>docker compose ps</code>, then reload.
       </p>
     );
   if (!session) return <Loading pad />;

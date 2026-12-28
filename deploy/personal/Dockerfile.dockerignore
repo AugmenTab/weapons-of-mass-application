@@ -1,0 +1,19 @@
+# Everything stays out except what is named. Private files (.local, .env, keys, mail, backups) and
+# the Git history can therefore not get into an image, whatever they are called.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!apps
+!packages
+**/node_modules
+**/dist
+**/test
+**/e2e*
+**/.*
+**/*.env
+**/*.key
+**/*.wbk
+**/*.eml
+**/*.log

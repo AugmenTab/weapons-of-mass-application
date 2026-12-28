@@ -280,7 +280,9 @@ it('shows a packet of an earlier version as one to prepare again, beside everyth
     </MemoryRouter>,
   );
   const card = await screen.findByRole('article', { name: /Engineer old/ });
-  expect(card).toHaveTextContent('Prepare it again: pnpm personal:apply prepare l1');
+  expect(card).toHaveTextContent(
+    'Prepare it again: docker compose run --rm applications prepare l1',
+  );
   expect(within(card).queryByRole('button')).toBeNull();
   const now = screen.getByRole('article', { name: /Engineer new/ });
   expect(within(now).getByRole('button', { name: /Approve/ })).toBeVisible();

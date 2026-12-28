@@ -30,7 +30,7 @@ import {
 } from './paths';
 
 export const REPO_ROOT = resolve(import.meta.dirname, '../../../..');
-export const COMPOSE_FILE = resolve(REPO_ROOT, 'deploy/personal/compose.yaml');
+export const COMPOSE_FILE = resolve(REPO_ROOT, 'deploy/test/personal-postgres.yaml');
 export const API_DIR = resolve(REPO_ROOT, 'apps/api');
 export const WEB_DIR = resolve(REPO_ROOT, 'apps/web');
 
@@ -41,6 +41,14 @@ export class OpsError extends Error {
   }
 }
 
+/**
+ * The run folder of the Compose stack, and of nothing else. Its group may look up a name in it, and
+ * list or read nothing: whoever copies the job alerts runs as somebody else and has to see STOP.
+ */
+export function ensureStackRunDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o710);
+}
 /**
  * Owner-only directory (0700), created if missing; an existing one is tightened. Only for the
  * instance's own directories, never for a directory the user names (see ensureWritableDir).
@@ -327,7 +335,7 @@ export function loadInstance(home: string): { paths: PersonalPaths; cfg: Persona
   const cfg = readPersonalConfig(paths);
   if (!cfg) {
     throw new OpsError(
-      `no personal instance at ${displayPath(paths.home)}. Run pnpm personal:up first.`,
+      `no personal instance at ${displayPath(paths.home)}. Run pnpm -F @wma/db personal up first.`,
     );
   }
   return { paths, cfg };

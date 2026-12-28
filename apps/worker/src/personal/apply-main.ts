@@ -1,8 +1,9 @@
 import { defaultPersonalHome, stopFlagPresent } from '@wma/db/ops';
+import { stopWhenAsked } from './signals';
 import { resolveRuntime, RuntimeConfigError, setStopProbe } from '@wma/shared';
 
 /**
- * pnpm personal:apply <command>
+ * docker compose run --rm applications <command>
  *
  *   prepare <lead>    open the form of a verified lead, and put together what would be sent
  *   send              send what you approved in the app, each once
@@ -15,6 +16,7 @@ import { resolveRuntime, RuntimeConfigError, setStopProbe } from '@wma/shared';
 process.umask(0o077);
 process.env.WMA_HOME ??= defaultPersonalHome();
 setStopProbe(() => stopFlagPresent());
+stopWhenAsked();
 try {
   const rt = resolveRuntime(process.env, { stopFlagPresent: stopFlagPresent() });
   if (rt.mode !== 'apply') throw new RuntimeConfigError('this needs WMA_MODE=apply');

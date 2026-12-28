@@ -5,11 +5,17 @@ import { getUserById } from '@wma/db';
 import { capabilityView } from '@wma/shared';
 import type { PersonalEnv } from './app';
 
-/** Services that exist in the legacy app and are inactive here (display only). */
+/** The two schedules of the Compose stack and its stop, as the owner set them. */
+export interface Automation {
+  stop: boolean;
+  discovery: boolean;
+  applications: boolean;
+}
+
+/** What the server of this app never does itself, whatever runs beside it (display only). */
 export const INACTIVE_SERVICES = [
-  'Background worker and schedules',
-  'Job discovery and job boards',
-  'Application submission and browser automation',
+  'Reading job boards, or opening a form',
+  'Sending an application',
   'Email (sending and mailbox polling)',
   'Calendar',
   'Model calls',
@@ -32,7 +38,10 @@ export function sessionRoutes(): Hono<PersonalEnv> {
   return r;
 }
 
-export function localStatusRoutes(filesDir: string | null | undefined): Hono<PersonalEnv> {
+export function localStatusRoutes(
+  filesDir: string | null | undefined,
+  automation: (() => Automation) | null | undefined,
+): Hono<PersonalEnv> {
   const r = new Hono<PersonalEnv>();
   r.get('/', async (c) => {
     const db = c.get('db');
@@ -59,6 +68,7 @@ export function localStatusRoutes(filesDir: string | null | undefined): Hono<Per
       database,
       storage,
       inactive_services: INACTIVE_SERVICES,
+      automation: automation?.() ?? null,
       denied_probes_24h: denied,
     });
   });
