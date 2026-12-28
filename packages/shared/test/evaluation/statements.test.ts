@@ -138,6 +138,10 @@ describe('sentences', () => {
     '- Operate services at scale, including scheduled on-call rotations',
     '- Provide on-call support to field teams',
     '- Carry the pager as part of the on-call rotation',
+    'You will support the operations of your team’s tools by creating metrics, escalating when needed, and supporting “keep the lights on” & on-call efforts.',
+    'You will own and support the whole stack: the code, the tests, monitoring, debugging and on-call.',
+    '- Ensure services meet their targets; on call rotation for production issues, along with the team',
+    '- Willingness to participate in an on-call rotation for one week every two months',
   ])('a duty: %s', (s) => expect(load(s)).toEqual([['on_call', null, 'required']]));
   it.each([
     'Experience participating in an on-call rotation.',
@@ -154,12 +158,19 @@ describe('sentences', () => {
     'Your choices show up in on-call pages.',
     'Additional compensation is provided under the on-call policy.',
     'We build tools that on-call engineers love.',
+    'You will build tools supporting on-call engineers.',
+    'Experience supporting on-call efforts.',
+    'You will not own the pager, the network, monitoring and on-call.',
+    'Unwilling to be on-call? No problem.',
   ])('no duty, and left unread: %s', (s) => {
     expect(load(s)).toEqual([]);
     const text = post(s);
     expect(uncoveredPassages(text, readForms(text)).length).toBeGreaterThan(0);
   });
   it('an uncertain duty is kept as uncertain', () => {
+    expect(load('Comfortable participating in on-call rotations for large systems.')).toEqual([
+      ['on_call', null, 'unclear'],
+    ]);
     expect(load('This role may require participation in on-call.')).toEqual([
       ['on_call', null, 'unclear'],
     ]);
@@ -167,13 +178,134 @@ describe('sentences', () => {
   it('a heading can turn what stands below it', () => {
     const line = '- Participate in on-call rotations';
     expect(load(line, 'What you will not do')).toEqual([]);
-    expect(load(line, 'Nice to have')).toEqual([]);
+    // Among wishes it is still part of the work. How much it is asked for is open.
+    expect(load(line, 'Nice to have')).toEqual([['on_call', null, 'unclear']]);
+    expect(
+      load('*This role requires participation in an on-call rotation.', 'Nice to have'),
+    ).toEqual([['on_call', null, 'required']]);
+    expect(load(line, 'You are ideal for this role if you')).toEqual([
+      ['on_call', null, 'required'],
+    ]);
     expect(load(line, 'What you will not do', '- Sales', 'What you will do')).toHaveLength(1);
   });
   it('hours that are expected', () => {
     expect(load('We expect 55 hours per week.')).toEqual([['typical_hours', 55, 'required']]);
     expect(load('We do not expect 55 hours per week.')).toEqual([]);
     expect(load('Our support is open 55 hours per week.')).toEqual([]);
+  });
+  it.each([
+    ['This role is based in our San Francisco Headquarters.', 'onsite San Francisco CA'],
+    ['This is an in person role at our office in NYC.', 'onsite NYC NY'],
+    [
+      '- In-person 5 days/week in San Francisco, CA or New York, NY.',
+      'onsite San Francisco CA+New York NY',
+    ],
+    ['In office 3-5 days a week in Lisbon', 'onsite Lisbon'],
+    ['It is on-site in Los Angeles, in the office five days a week.', 'onsite Los Angeles CA'],
+    [
+      'This hybrid role is available in Austin, TX, Seattle, WA, and Washington, D.C.',
+      'hybrid Austin TX+Seattle WA+Washington DC',
+    ],
+    ['Are able to work in our San Francisco office 5 days/week.', 'onsite San Francisco CA'],
+    ['Excited to work in-person from our office in London.', 'onsite London'],
+    ['This is a hybrid role with 3 in-office days on Monday, Tuesday and Friday.', 'hybrid'],
+    ['The role has an in-office requirement of Monday, Wednesday, and Friday.', 'onsite'],
+    ['We work from our offices on Mondays and Thursdays because we think best together.', 'hybrid'],
+    ['We work 4 days a week in person from our house in Aldwych.', 'onsite'],
+    ['This position is based in Beijing.', 'unspecified outside_us'],
+    ['This is a remote, US-based role.', 'remote anywhere_us'],
+    ['This job is fully remote within the US.', 'remote anywhere_us'],
+    [
+      'This is a fully remote role open to candidates based in the United States.',
+      'remote anywhere_us',
+    ],
+    [
+      'This is a remote opportunity and we’re interested in candidates based in the US or Canada.',
+      'remote anywhere_us',
+    ],
+    ['This is a fully remote role based in Canada.', 'remote outside_us'],
+  ])('where the work is: %s', (s, want) => expect(places(s)).toEqual([want]));
+  it.each([
+    'Some roles require in-office collaboration depending on team needs.',
+    'Applicants may be asked to attend an in-person interview in our offices.',
+    'If you are near our office in London, the role includes in-office days.',
+    'The role has no in-office requirement.',
+    'This role is not based in our San Francisco Headquarters.',
+    'We value in-person collaboration.',
+    'Regular in-person events in New York.',
+    'This position is based in Denver.',
+    'This is a remote role, except for people based in the US.',
+    'This might be a fully remote role within the US.',
+    'Our product is fully remote within the US.',
+  ])('says nothing certain about it: %s', (s) => expect(places(s)).toEqual([]));
+  it('an office the text leaves open is the one the board names', () => {
+    const anchor = 'We work from our offices on Mondays and Thursdays.';
+    expect(places('Location: San Francisco, CA', anchor)).toEqual(['hybrid San Francisco CA']);
+    expect(places('Location: San Francisco, CA', 'This is a hybrid role in Austin, TX.')).toEqual([
+      'hybrid Austin TX',
+    ]);
+  });
+  it.each([
+    'This is a hybrid role in Fargo, ND.',
+    'This is an in-person role at our office in Fargo, ND.',
+    'Hybrid',
+  ])('an office in a sentence does not hide remote work either: %s', (s) => {
+    const home = 'Work from home anywhere in the United States.';
+    expect(
+      read('location', s, home)
+        .map((a) => a.mode)
+        .sort(),
+    ).toEqual([expect.stringMatching(/hybrid|onsite/), 'remote']);
+  });
+  it('what the engineers do with coding agents', () => {
+    const work = (s: string) => read('workflow', s).map((a) => [a.fact, a.value]);
+    const yes = (...f: string[]) => f.map((x) => [x, 'yes']);
+    expect(
+      work(
+        'You direct AI coding tools to write, test, and check code, and you review their output before it ships.',
+      ),
+    ).toEqual(yes('agent_implementation', 'delegation_permitted'));
+    expect(
+      work('- Use AI coding tools and coding agents extensively to accelerate implementation.'),
+    ).toEqual(yes('assistance_required', 'agent_implementation'));
+    expect(work('- Use AI tools responsibly throughout development.')).toEqual(
+      yes('assistance_required'),
+    );
+    expect(work('The usage of AI tools (Tool A/Tool B) is highly encouraged!')).toEqual(
+      yes('assistance_offered'),
+    );
+    for (const s of [
+      'Do not use AI tools throughout development.',
+      'Experience using AI-assisted development tools across the lifecycle.',
+      'Candidates may use AI tools throughout the interview.',
+      'We build coding agents that write, test and review code.',
+      'You may direct AI coding tools to write code and review it.',
+      'Our customers use AI tools throughout development.',
+    ])
+      expect(work(s)).toEqual([]);
+  });
+  it('yearly pay that stands under a line of its own', () => {
+    const base = 'Our package includes base salary and equity.';
+    const pay = (...l: string[]) => read('pay', ...l).map((a) => [a.max, a.top, a.scope?.applies]);
+    const us = ['US employees (any location):', '$90,000-$95,000 USD'];
+    expect(pay(base, ...us, 'Canadian employees (any location):', '$80,000-$85,000 CAD')).toEqual([
+      ['95000', 'target', 'general'],
+    ]);
+    expect(
+      pay(
+        base,
+        'San Francisco:',
+        '$90,000-$99,000 USD',
+        'All Other US Locations:',
+        '$80,000-$89,000 USD',
+      ),
+    ).toEqual([
+      ['99000', 'target', 'unknown'],
+      ['89000', 'target', 'general'],
+    ]);
+    expect(pay(...us)).toEqual([]);
+    expect(pay(base, 'San Francisco:', '$90,000-$99,000 USD')).toEqual([]);
+    expect(pay(base, 'Total pay range', '$90,000-$99,000 USD')).toEqual([]);
   });
   const need = (s: string, ...before: string[]) =>
     read('requirement', ...before, s).map((a) => [

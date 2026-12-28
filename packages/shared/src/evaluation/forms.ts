@@ -3,7 +3,10 @@ import { UsState } from '../ledger';
 import { compactKey } from './json';
 import {
   boardPay,
+  type Attends,
+  attends,
   fromFields,
+  listedPay,
   headingTurns,
   mayBeRemote,
   mayTakeUs,
@@ -400,10 +403,13 @@ function readMore(
   text: string,
   lines: { words: string; bullet: boolean; at: Range }[],
   taken: readonly Range[],
+  /** Whether the fixed lines already name an office. */
+  attended: boolean,
 ) {
   const facts: { fact: Fact; at: Range[] }[] = [];
   const fields: Field[] = [];
   const all: Statement[] = [];
+  const told: (Attends & { at: Range })[] = [];
   let under: Statement['under'] = 'plain';
   const free = (r: Range) => !taken.some((t) => t.start < r.end && t.end > r.start);
   lines.forEach(({ words, bullet, at }, i) => {
@@ -429,14 +435,40 @@ function readMore(
   });
   for (const s of all) {
     if (!free(s.at)) continue;
-    for (const fact of readStatement(s, stateOf)) facts.push({ fact, at: [s.at] });
+    const found = readStatement(s, stateOf);
+    for (const fact of found) facts.push({ fact, at: [s.at] });
+    const comes = found.length ? null : attends(s, stateOf);
+    if (comes) told.push({ ...comes, at: s.at });
   }
   const placed = facts.some((f) => f.fact.kind === 'location' && f.fact.mode === 'remote');
   const those = (test: (s: string) => boolean) => all.filter((s) => test(s.words)).map((s) => s.at);
   const may = { remote: placed ? [] : those(mayBeRemote), us: those(mayTakeUs) };
-  facts.push(...fromFields(fields, may, stateOf));
+  // An office the text names is its own statement. One it leaves open is the one on the board.
+  for (const t of told)
+    if (t.offices) {
+      const { mode, offices } = t;
+      const fact: Fact = { kind: 'location', mode, residence: { rule: 'unspecified' }, offices };
+      facts.push({ fact, at: [t.at] });
+    }
+  const open = told.find((t) => !t.offices) ?? null;
+  facts.push(...fromFields(fields, may, told.some((t) => t.offices) ? null : open, stateOf));
+  const comes = () =>
+    facts.some((f) => f.fact.kind === 'location' && /hybrid|onsite/.test(f.fact.mode));
+  if (open && !comes()) {
+    const fact: Fact = { kind: 'location', mode: open.mode, residence: { rule: 'unspecified' } };
+    facts.push({ fact, at: [open.at] });
+  }
+  // Remote work the text may offer after all stands beside an office, whoever named that one.
+  const doubt = may.remote.filter((a) => !told.some((t) => t.at.start === a.start) && free(a));
+  const remote = facts.some((f) => f.fact.kind === 'location' && f.fact.mode === 'remote');
+  if (doubt.length && !remote && (comes() || attended)) {
+    const fact: Fact = { kind: 'location', mode: 'remote', residence: { rule: 'unspecified' } };
+    facts.push({ fact, at: doubt.slice(0, 10) });
+  }
   const paid = taken.length && onlyPay(text, all);
   if (paid && free(paid.at[0]!)) facts.push(paid);
+  else if (!facts.some((f) => f.fact.kind === 'pay' && f.fact.top === 'maximum'))
+    facts.push(...listedPay(lines).filter((p) => p.at.every(free)));
   return facts;
 }
 
@@ -502,10 +534,15 @@ export function readForms(text: string, reader: FormsReader = FORMS_READER): Ext
     }
   });
   if (reader === 'posting-forms/3') {
-    const more = readMore(text, lines, [
-      ...facts.flatMap((f) => (f.fact.kind === 'location_badge' ? [] : f.at)),
-      ...places.map((p) => p.at),
-    ]);
+    const more = readMore(
+      text,
+      lines,
+      [
+        ...facts.flatMap((f) => (f.fact.kind === 'location_badge' ? [] : f.at)),
+        ...places.map((p) => p.at),
+      ],
+      places.some((p) => p.modes.some((m) => m === 'hybrid' || m === 'onsite')),
+    );
     // The top of a range a board publishes is the most that is offered, not a wish.
     for (const f of facts) if (f.fact.kind === 'pay') f.fact = { ...f.fact, top: 'maximum' };
     facts.push(...more);
