@@ -93,9 +93,11 @@ export function toCapture(
     })),
   ];
   // What only a field of the board says counts here where it speaks against the job. Otherwise it is
-  // a label like any other.
+  // a label like any other. Beside a statement about an office it stands against that one, and both
+  // are kept.
+  const attended = all('location').some((a) => a.mode === 'hybrid' || a.mode === 'onsite');
   const label = (a: Extract<Annotation, { kind: 'location' }>) =>
-    a.board === true && a.mode === 'remote' && a.residence.rule !== 'outside_us';
+    !attended && a.board === true && a.mode === 'remote' && a.residence.rule !== 'outside_us';
   const employer = all('location')
     .filter((a) => !label(a))
     .map((a) => ({ mode: a.mode, residence: a.residence, evidence: cite(a) }));

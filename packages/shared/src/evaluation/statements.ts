@@ -146,6 +146,12 @@ const home = (region: Somewhere['region']): Place['residence'] =>
       ? { rule: 'outside_us' }
       : { rule: 'unspecified' };
 
+const PARTLY =
+  /\b(?:stipend|allowance|budget|reimburse\w*|equipment|set-?up|occasional(?:ly)?|(?:one|two|three|four|a few|some|[1-4])(?: ?(?:-|–|to|or) ?\w+)? (?:days?|weeks?|months?)|(?:on|every) (?:mon|tues|wednes|thurs|fri)days?)\b/i;
+/** Remote work and where from, in whatever words stand between. */
+const WIDE =
+  /\bremote(?:ly)?\b[^.;]{0,60}\b(?:anywhere|any (?:us |u\.s\. )?state|nationwide|united states|usa?|u\.s)\b/i;
+
 /** Whether a sentence may offer this job as remote work. Anything not clearly else may. */
 export function mayBeRemote(s: string): boolean {
   if (!/\bremote(?:ly)?\b|\bwork from (?:home|anywhere)\b/i.test(s)) return false;
@@ -157,6 +163,9 @@ export function mayBeRemote(s: string): boolean {
     )
   )
     return false;
+  // From home always, unless the sentence says for how much of the time, or is about its costs.
+  if (/\bwork from (?:home|anywhere)\b/i.test(s)) return !PARTLY.test(s);
+  if (WIDE.test(s) && !/\bremote (?:teams?|teammates|colleagues|coworkers)\b/i.test(s)) return true;
   return (
     /\b(?:role|position|job|opportunity|candidates?|applicants?|you)\b/i.test(s) ||
     /\b(?:option|optional|possible|available|eligible|flexib\w*|open to|or remote|fully remote|100% remote|remote[- ](?:first|friendly|ok|work))\b/i.test(
@@ -194,6 +203,15 @@ export function boardPay(value: string): Fact | null {
   };
 }
 
+/** The way of working a board names, however it writes it. Null: not one of these, or not certain. */
+const modeOf = (value: string): Mode | null => {
+  const s = value.toLowerCase().replace(/[^\p{L}\d]/gu, '');
+  if (/^(?:(?:fully|100)?remote(?:first|only)?|workfromhome|wfh|telecommute)$/.test(s))
+    return 'remote';
+  if (/^hybrid(?:remote)?$/.test(s)) return 'hybrid';
+  return /^(?:(?:fully)?onsite|(?:in)?office|officebased|inperson)$/.test(s) ? 'onsite' : null;
+};
+
 export interface Field {
   name: string;
   value: string;
@@ -211,8 +229,12 @@ export function fromFields(
   stateOf: (s: string) => Office['state'],
 ): Read[] {
   const where = fields.filter((f) => /^(?:other |available )?locations?$/i.test(f.name));
-  const typed = fields.find((f) => /^workplace type$/i.test(f.name));
-  const type = typed && (typed.value.toLowerCase().replace('-', '') as Mode);
+  const types = fields.filter((f) => /^workplace type$/i.test(f.name));
+  const named = new Set(types.map((f) => modeOf(f.value)));
+  // A word nobody knows, or two that disagree, may mean anything. The fields settle nothing then.
+  if (named.has(null) || named.size > 1) return [];
+  const [type] = named;
+  const typed = types[0];
   const parts = where.flatMap((f) =>
     // Each place by itself, so that "or Remote within" belongs to its own part only.
     f.value.split(/;| or (?=remote)/i).map((words) => ({ f, ...somewhere(words, stateOf) })),

@@ -94,6 +94,34 @@ describe('the fields an employer fills in on its board', () => {
   });
 });
 
+describe('the way of working in the words of any board', () => {
+  const at = (type: string) => places('Location: Fargo, ND', `Workplace type: ${type}`);
+  it.each([
+    ['On Site', 'onsite Fargo ND'],
+    ['On-site', 'onsite Fargo ND'],
+    ['on_site', 'onsite Fargo ND'],
+    ['ONSITE', 'onsite Fargo ND'],
+    ['In Office', 'onsite Fargo ND'],
+    ['In-Person', 'onsite Fargo ND'],
+    ['Hybrid', 'hybrid Fargo ND'],
+    ['Fully Remote', 'remote'],
+    ['Remote-first', 'remote'],
+  ])('%s', (type, want) => expect(at(type)).toEqual([want]));
+  it.each(['Flexible', 'On Site or Remote', 'Unbekannt', '???', 'constructor'])(
+    'one that is not known settles nothing: %s',
+    (type) => {
+      expect(at(type)).toEqual([]);
+      // Nor does it leave a place that another field names as if nothing spoke against it.
+      expect(places('Location: Hybrid - Fargo, ND', `Workplace type: ${type}`)).toEqual([]);
+    },
+  );
+  it('two fields that do not agree settle nothing', () => {
+    expect(
+      places('Location: Fargo, ND', 'Workplace type: On Site', 'Workplace type: Remote (US)'),
+    ).toEqual([]);
+  });
+});
+
 describe('sentences', () => {
   const load = (s: string, ...before: string[]) =>
     read('workload', ...before, s).map((a) => [a.what, a.value, a.obligation]);
@@ -190,6 +218,21 @@ describe('sentences', () => {
 });
 
 describe('what a reading is worth', () => {
+  /** An owner who takes remote work, and hybrid work in one city. */
+  const rankedOwner = profile({
+    preferences: [
+      ...(profile().preferences.filter((p) => p.kind === 'exclusions') as object[]),
+      { ...KNOWN, id: 'h', kind: 'location', fully_remote: false, home: 'TX', portability: [] },
+      {
+        ...KNOWN,
+        id: 'w',
+        kind: 'workplace',
+        order: ['remote', 'hybrid'],
+        cities: [{ city: 'Austin', state: 'TX' }],
+        relocation_help: 'no_effect',
+      },
+    ],
+  });
   const judge = (
     text: string,
     over: Partial<ReturnType<typeof readForms>> = {},
@@ -214,29 +257,52 @@ describe('what a reading is worth', () => {
       expect.arrayContaining(['passages_not_read']),
     ]);
   });
+  it.each([
+    'Work from home anywhere in the United States.',
+    'Work from anywhere in the US!',
+    'Remote within the United States.',
+    'You are welcome to work from home five days a week.',
+    'Remote work is supported from any state.',
+  ])('an office on the board does not rule a job out against: %s', (s) => {
+    const r = judge(post('Location: Hybrid - Fargo, ND', s));
+    expect(r.action).toBe('review');
+    expect(why(r)).toContain('early_screen_open');
+    const other = judge(post('Location: Hybrid - Fargo, ND', s), {}, rankedOwner);
+    expect([other.action, why(other)]).toEqual([
+      'review',
+      expect.arrayContaining(['home_not_confirmed']),
+    ]);
+    // Both statements are there to look into.
+    const cited = readForms(post('Location: Hybrid - Fargo, ND', s)).annotations;
+    expect(cited.flatMap((a) => (a.kind === 'location' ? [a.mode] : []))).toEqual([
+      'hybrid',
+      'remote',
+    ]);
+  });
+  it.each([
+    'Work from home on Fridays.',
+    'You get a work from home stipend.',
+    'We have a remote team in Lisbon.',
+    'You can work from home up to two days a week.',
+  ])('and does against what offers no remote job: %s', (s) => {
+    expect(judge(post('Location: Hybrid - Fargo, ND', s)).action).toBe('reject');
+  });
+  it.each(['On Site', 'Flexible', 'Somewhere / else'])(
+    'a type of workplace in any words is evaluated: %s',
+    (type) => {
+      const r = judge(post('Location: Fargo, ND', `Workplace type: ${type}`));
+      expect(r.action).toBe(type === 'On Site' ? 'reject' : 'review');
+    },
+  );
   it('a field of the board ranks a job, and never clears one', () => {
-    const items = profile({
-      preferences: [
-        ...(profile().preferences.filter((p) => p.kind === 'exclusions') as object[]),
-        { ...KNOWN, id: 'h', kind: 'location', fully_remote: false, home: 'TX', portability: [] },
-        {
-          ...KNOWN,
-          id: 'w',
-          kind: 'workplace',
-          order: ['remote', 'hybrid'],
-          cities: [{ city: 'Austin', state: 'TX' }],
-          relocation_help: 'no_effect',
-        },
-      ],
-    });
     const text = post('Company: Juniper Example', 'Location: Hybrid - Austin, TX');
-    const board = judge(text, {}, items);
+    const board = judge(text, {}, rankedOwner);
     expect([board.action, why(board)]).toEqual(['review', ['place_only_on_board']]);
     expect(board.priority.place).toMatchObject({ mode: 'hybrid', city: 'Austin, TX' });
-    const own = judge(`${text}\nThis is a hybrid role based in Austin, TX.`, {}, items);
+    const own = judge(`${text}\nThis is a hybrid role based in Austin, TX.`, {}, rankedOwner);
     expect([own.action, why(own)]).toEqual(['continue', []]);
     const remote = post('Company: Juniper Example', 'Location: Remote, US');
-    expect(judge(remote, {}, items).action).toBe('review');
+    expect(judge(remote, {}, rankedOwner).action).toBe('review');
     expect(judge(remote).action).toBe('review');
   });
   it('a reading that these rules do not give again decides nothing', () => {
