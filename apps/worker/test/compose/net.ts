@@ -1,3 +1,4 @@
+import dns from 'node:dns/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { chromium } from 'playwright';
@@ -17,6 +18,8 @@ globalThis.fetch = ((input: string | URL, init?: RequestInit) => {
 const connect = net.connect.bind(net) as (...a: unknown[]) => net.Socket;
 (net as { connect: unknown }).connect = (...a: unknown[]) =>
   a[0] === 443 ? connect(8443, 'board') : connect(...a);
+// A made-up name leads nowhere. It is given a public address, which `fetch` above never asks.
+(dns as { lookup: unknown }).lookup = async () => [{ address: '93.184.216.34', family: 4 }];
 syncBuiltinESMExports();
 const launch = chromium.launch.bind(chromium);
 chromium.launch = async (o) => {
