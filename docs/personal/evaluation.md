@@ -57,12 +57,22 @@ After a discovery run, `posting-forms/3` (`packages/shared/src/evaluation/forms.
 
 It also reads (`statements.ts`):
 
-- **Whole sentences** about required on-call duty, expected hours, clearance, relocation help, one single range of pay, and "This is a hybrid role based in …". A sentence with a negation, a wish, a past job or a condition in it is left unread or marked as unclear, and so is one under a heading such as *What you will not do*.
-- **Fields of the board**: location, other locations, workplace type and pay. An office with a named city, or remote work for another country, counts against a job. It is not used when the text may offer remote work or take people in the United States after all.
+- **Whole sentences** about required on-call duty, expected hours, clearance, relocation help, one single range of pay, coming to an office ("We work from our offices on Mondays"), remote work and who may do it, and engineers who are told to have coding agents write the code. A sentence with a negation, a wish, a past job or a condition in it is left unread or marked as unclear, and so is one under a heading such as *What you will not do*.
+- **Fields of the board**: location, other locations, workplace type and pay. An office with a named city, or remote work for another country, counts against a job. A way of working is read however the board writes it, such as `On Site` or `in_office`. With a word the rules do not know, the fields settle nothing.
+- **Remote work the text may offer is always kept.** With "Work from home anywhere in the United States" under an office in another city, both statements stay and the lead is to be looked into. A sentence about other teams, some days at home or a stipend is no such offer.
+- If the text says people come in and does not say where, and the board names a place, the two are read together.
 - **A field never clears a job.** If only a field says that a job is remote in your country or in one of your cities, the lead is ranked by it and the point stays to be looked up. The board's flag *Remote: yes* says nothing: boards set it for hybrid jobs too.
 - A city without its state is taken only when it can mean one place. Anything else leaves the place open.
 
-Measured on 568 postings from 53 boards, read on December 27, 2026: under one full set of preferences these rules rejected 248 and cleared none. None was read in full, and the median was under 2% of the text.
+Measured on December 27, 2026, under one full set of preferences. No posting was read in full, the median was 2.4% of the text, and **none was cleared**. Rejected, out of the postings read:
+
+| Postings | Sentences not read | First version of these rules | Now |
+|---|---|---|---|
+| 568 from 53 boards | 0 | 248 | 279 |
+| The same 568, read again with the workplace field of the board | 0 | 405 | 418 |
+| 34 more that could not be fetched before | 0 | 12 | 15 |
+
+So most of the difference between the first two rows comes from what is fetched and not from the rules. With the same rules and texts, but without preferences for ways of working and cities, 74 of the 568 are rejected.
 
 Facts have three kinds of standing, and the screen says which:
 
