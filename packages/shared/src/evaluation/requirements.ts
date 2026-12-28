@@ -1,4 +1,4 @@
-import type { AnswerItem, FactItem } from '../owner-profile/contract';
+import type { AnswerItem, FactItem, PreferenceItem } from '../owner-profile/contract';
 import {
   competencyTenure,
   engineeringTenure,
@@ -225,6 +225,15 @@ function check(needs: RequirementTest, p: RequirementProfile): Leaf {
       return cohort(p.facts, needs.from, needs.to);
     case 'authorization':
       return authorization(p.answers, needs.what);
+    case 'status': {
+      const known =
+        needs.what === 'veteran' ? p.eligibility?.veteran : p.eligibility?.can_obtain_clearance;
+      if (known === undefined || known === null)
+        return leaf('unknown', 'unknown', 'status_not_recorded');
+      return known
+        ? leaf('met', 'clear', 'status_satisfies')
+        : leaf('unmet', 'reject', 'status_conflicts');
+    }
     case 'other':
       return leaf('unknown', 'unknown', 'owner_must_read');
   }
@@ -234,6 +243,7 @@ export interface RequirementProfile {
   as_of: string;
   facts: readonly FactItem[];
   answers: readonly AnswerItem[];
+  eligibility?: Extract<PreferenceItem, { kind: 'eligibility' }>;
 }
 
 /** Preferred never counts against. Ambiguous wording can ask, but it cannot reject. */

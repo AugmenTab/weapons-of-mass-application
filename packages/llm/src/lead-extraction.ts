@@ -17,7 +17,7 @@ import type { OperationStore, StructuredLlm } from './types';
  * nothing about the owner: no profile, rules, history or other leads.
  */
 
-export const LEAD_EXTRACTION_PROMPT = 'lead-extraction/v2';
+export const LEAD_EXTRACTION_PROMPT = 'lead-extraction/v3';
 
 type Node = {
   const?: unknown;
@@ -152,6 +152,8 @@ Rules
 - Pay: "basis" is "base" only for salary or wages. Bonuses are "variable", stock is "equity".
 - Pay: give the place in "scope", and null in "location". Use "general" only when nothing limits the figure to a place, "unknown" when that is unclear, and state codes otherwise.
 - Write amounts in digits, as in "120000", currencies as three letters, states as two-letter codes, days as YYYY-MM-DD, and graduation dates as YYYY or YYYY-MM.
+- Location: name in "offices" only cities the text gives as the workplace. Give a state only when the text makes it certain, otherwise null. Set "option" only when the text offers several ways of working to choose from. A lone label such as "Remote" is a "location_badge".
+- "ai_forbidden" is a ban on AI tools in the work itself. A rule about the application or the interview is not one.
 - "alternatives" lists requirements joined by "or", as zero-based positions in "facts". Requirements that all apply are not alternatives.
 
 Each "fact" is one of these shapes. "?" marks a field that may be left out.

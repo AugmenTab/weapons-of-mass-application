@@ -1,7 +1,14 @@
 import { z } from 'zod';
 import { OpportunityType, OpportunityVariant, UsState } from '../ledger';
 import { DayDate, PartialDate } from '../owner-profile/dates';
-import { Channel, Money, PayBasis, PayPeriod, WorkloadLimit } from '../owner-profile/contract';
+import {
+  Channel,
+  City,
+  Money,
+  PayBasis,
+  PayPeriod,
+  WorkloadLimit,
+} from '../owner-profile/contract';
 import {
   DutyKind,
   PartyRole,
@@ -47,6 +54,8 @@ export const WorkflowFact = z.enum([
   'agent_implementation',
   'delegation_permitted',
   'independent_repair',
+  /** The work itself may not use AI tools. Rules for the application or interview are not this. */
+  'ai_forbidden',
 ]);
 export type WorkflowFact = z.infer<typeof WorkflowFact>;
 
@@ -141,6 +150,8 @@ export const RequirementTest = z.discriminatedUnion('test', [
     /** Must be allowed to work, or must not need sponsorship. */
     what: z.enum(['work_authorization', 'no_sponsorship', 'citizenship']),
   }),
+  /** A standing that is no credential: being able to get a clearance, or having served. */
+  z.strictObject({ test: z.literal('status'), what: z.enum(['clearance_obtainable', 'veteran']) }),
   z.strictObject({ test: z.literal('other'), summary: short }),
 ]);
 export type RequirementTest = z.infer<typeof RequirementTest>;
@@ -184,7 +195,21 @@ export const Annotation = z.discriminatedUnion('kind', [
     cadence: Cadence,
   }),
   z.strictObject({ ...base, kind: z.literal('location_badge'), mode: WorkMode }),
-  z.strictObject({ ...base, kind: z.literal('location'), mode: WorkMode, residence: Residence }),
+  z.strictObject({
+    ...base,
+    kind: z.literal('location'),
+    mode: WorkMode,
+    residence: Residence,
+    /** Where the office is. A state is null when the text does not make it certain. */
+    offices: z
+      .array(City.extend({ state: UsState.nullable() }))
+      .min(1)
+      .max(50)
+      .optional(),
+    /** The text offers this as one of several ways to choose from. */
+    option: z.literal(true).optional(),
+  }),
+  z.strictObject({ ...base, kind: z.literal('relocation_help') }),
   z.strictObject({
     ...base,
     kind: z.literal('requirement'),

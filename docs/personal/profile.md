@@ -46,6 +46,12 @@ one employer. Two minimums for exactly the same scope are refused. An agency min
 write one. An answer that is unknown, missing or contradictory goes to you. Demographic questions
 follow the fixed refusal policy, so the profile will not store answers to them.
 
+## Contradictions
+
+Two preferences that cannot both hold are refused when you approve them, for example *only fully
+remote* beside a list of offices, or a language you both refuse and are willing to write. What the
+preferences about workplaces, writing by hand and gaps do is in [evaluation.md](evaluation.md).
+
 ## For later phases
 
 A decision freezes a manifest: the approved version of each section plus the evaluation date.

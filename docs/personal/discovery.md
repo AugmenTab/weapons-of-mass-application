@@ -125,7 +125,7 @@ Requests go to four public interfaces: Greenhouse, Lever, Ashby and Hacker News,
 - `docker compose run --rm admin stop` stops a run before its next request and before anything more is saved. After `admin resume` the day's run is made up for.
 - A backup pauses discovery the same way.
 - `docker compose run --rm admin schedule discovery off` ends the schedule.
-- To go back to the code before postings were judged, restore a backup made before that. The earlier code does not know `evaluation/6`, and going back to it over newer data was not tried.
+- To go back to the code before postings were judged, restore a backup made before that. The earlier code does not know `evaluation/7`, and going back to it over newer data was not tried.
 - To go back to the code before discovery, end the schedule first. The four `discovery_*` tables can stay; the earlier code does not use them, and the leads that were found remain ordinary leads.
 
 | Message | What to do |

@@ -3,6 +3,7 @@ import {
   Authorship,
   Basis,
   Channel,
+  Focus,
   PayBasis,
   PayPeriod,
   RelationKind,
@@ -22,7 +23,7 @@ export type Field = { key: string; label: string; help?: string } & (
   | { type: 'yesno' }
   | { type: 'yesno-unknown' }
   | { type: 'choice'; options: readonly string[] }
-  | { type: 'away' | 'rules' }
+  | { type: 'away' | 'rules' | 'cities' }
 );
 type Kind = { label: string; fields: Field[]; blank: Record<string, unknown> };
 
@@ -284,6 +285,76 @@ export const KINDS: Record<SectionName, Record<string, Kind>> = {
         ownership_heavy: 'review',
       },
     },
+    workplace: {
+      label: 'Remote, hybrid and offices',
+      fields: [
+        {
+          key: 'order',
+          label: 'Acceptable ways of working, best first',
+          type: 'list',
+          help: 'remote, hybrid, onsite. One you leave out is rejected.',
+        },
+        { key: 'cities', label: 'Office city', type: 'cities' },
+        choice('relocation_help', 'Help with moving', ['improves_rank', 'no_effect']),
+      ],
+      blank: { order: ['remote'], cities: [], relocation_help: 'no_effect' },
+    },
+    hand_coding: {
+      label: 'Writing code by hand',
+      fields: [
+        {
+          key: 'willing',
+          label: 'Willing to write by hand',
+          type: 'list',
+          help: 'Willing is not the same as able. Separate with commas.',
+        },
+        { key: 'ask', label: 'Ask me about', type: 'list' },
+        stance('others', 'Any other language required by hand'),
+      ],
+      blank: { willing: [], ask: [], others: 'review' },
+    },
+    ai_forbidden: {
+      label: 'Jobs that forbid AI tools',
+      fields: [
+        stance('when_forbidden', 'When the work may not use AI'),
+        { key: 'except', label: 'Fine for work in', type: 'list' },
+      ],
+      blank: { when_forbidden: 'review', except: [] },
+    },
+    gaps: {
+      label: 'Gaps in experience',
+      fields: [
+        stance('years', 'Fewer years than asked for'),
+        choice(
+          'skills',
+          'A skill I do not have',
+          Stance.options,
+          'Accept shows the gap and goes on. It is never called met.',
+        ),
+      ],
+      blank: { years: 'review', skills: 'review' },
+    },
+    eligibility: {
+      label: 'Clearance and service',
+      fields: [
+        { key: 'can_obtain_clearance', label: 'I can obtain a clearance', type: 'yesno-unknown' },
+        { key: 'veteran', label: 'I am a veteran', type: 'yesno-unknown' },
+      ],
+      blank: { can_obtain_clearance: null, veteran: null },
+    },
+    focus: {
+      label: 'Field of work',
+      fields: [
+        choice('what', 'Field', Focus.options),
+        choice(
+          'interest',
+          'Interest',
+          ['preferred', 'unwanted'],
+          'Changes the order, never the outcome.',
+        ),
+      ],
+      blank: { what: 'backend', interest: 'preferred' },
+    },
     priority: {
       label: 'Priority',
       fields: [
@@ -474,6 +545,7 @@ export function titleOf(item: ProfileItem): string {
     case 'presence':
     case 'workload':
     case 'priority':
+    case 'focus':
       return words(item.what);
     case 'compensation':
       return item.employer ?? `${words(item.channel)} channel`;
@@ -498,6 +570,7 @@ const show = (v: unknown): string => {
   if (typeof v === 'object') {
     const o = v as Record<string, unknown>;
     if ('start' in o) return `${show(o.start)} to ${o.end === null ? 'now' : show(o.end)}`;
+    if ('city' in o) return `${String(o.city)}, ${String(o.state)}`;
     if ('amount' in o) return `${String(o.amount)} ${String(o.currency)}`;
     return Object.values(o).map(show).join(' ');
   }

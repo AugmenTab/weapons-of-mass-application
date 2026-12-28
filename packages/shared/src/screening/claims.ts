@@ -2,7 +2,7 @@ import type { Capture, Residence, ScreeningPolicy } from './contract';
 import { absent, excerpts, type EvidenceRef, type Finding } from './findings';
 
 /** `weak` is a general yes that a specific exception may narrow. */
-function answer(r: Residence, state: string): 'yes' | 'weak' | 'no' | null {
+export function answer(r: Residence, state: string): 'yes' | 'weak' | 'no' | null {
   switch (r.rule) {
     case 'anywhere_us':
       return 'weak';

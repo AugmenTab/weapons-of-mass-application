@@ -90,7 +90,13 @@ export const FACTS: Record<string, FactForm> = {
   },
   location: {
     label: 'Location rule',
-    blank: { kind: 'location', mode: 'remote', residence: { rule: 'unspecified', states: [] } },
+    blank: {
+      kind: 'location',
+      mode: 'remote',
+      residence: { rule: 'unspecified', states: [] },
+      offices: [],
+      option: false,
+    },
     fields: [
       mode,
       pick('residence.rule', 'Who may live where', [
@@ -107,7 +113,19 @@ export const FACTS: Record<string, FactForm> = {
         type: 'list',
         help: 'Two-letter codes, separated by commas.',
       },
+      { key: 'offices', label: 'Office city', type: 'cities' },
+      {
+        key: 'option',
+        label: 'One of several ways to choose from',
+        type: 'yesno',
+        help: 'Only when the text offers the choice.',
+      },
     ],
+  },
+  relocation_help: {
+    label: 'Help with moving',
+    blank: { kind: 'relocation_help' },
+    fields: [],
   },
   location_badge: {
     label: 'Location badge',
@@ -177,6 +195,9 @@ export const FACTS: Record<string, FactForm> = {
   ]),
   authorization: need('Legal requirement', { test: 'authorization', what: 'work_authorization' }, [
     pick('needs.what', 'What', ['work_authorization', 'no_sponsorship', 'citizenship']),
+  ]),
+  status: need('Clearance or service', { test: 'status', what: 'clearance_obtainable' }, [
+    pick('needs.what', 'What', ['clearance_obtainable', 'veteran']),
   ]),
   other: need('Another requirement', { test: 'other', summary: '' }, [
     text('needs.summary', 'In short'),
@@ -309,7 +330,12 @@ export const shows = (f: Field, v: Record<string, unknown>): boolean => {
 
 /** What the form starts from for a recorded fact. An older pay fact shows how its place is read. */
 export function startOf(a: Annotation): { form: string; values: Record<string, unknown> } {
-  const { id, evidence, ...values } = a.kind === 'pay' ? { ...a, scope: payScope(a) } : a;
+  const { id, evidence, ...values } =
+    a.kind === 'pay'
+      ? { ...a, scope: payScope(a) }
+      : a.kind === 'location'
+        ? { ...a, offices: a.offices ?? [], option: a.option ?? false }
+        : a;
   void id;
   void evidence;
   return { form: formOf(a), values };
@@ -322,8 +348,14 @@ const codes = (states?: string[]) =>
 export function finish(v: Record<string, unknown>): Record<string, unknown> {
   if (v.kind === 'location') {
     const { rule, states } = v.residence as { rule: string; states?: string[] };
+    const { offices, option, ...rest } = v;
+    const cities = ((offices ?? []) as { city: string; state: string | null }[])
+      .map((o) => ({ city: o.city.trim(), state: o.state || null }))
+      .filter((o) => o.city !== '');
     return {
-      ...v,
+      ...rest,
+      ...(cities.length ? { offices: cities } : {}),
+      ...(option ? { option: true } : {}),
       residence: TAKES_STATES.includes(rule) ? { rule, states: codes(states) } : { rule },
     };
   }
@@ -349,6 +381,11 @@ const APPLIES = {
   excluded: 'everywhere but',
 };
 
+const shown = (v: unknown): string =>
+  typeof v === 'object' && v !== null && 'city' in v
+    ? [v.city, (v as { state?: string | null }).state].filter(Boolean).join(' ')
+    : String(v);
+
 /** One line saying what was recorded. */
 export function describe(a: Annotation): string {
   const f = FACTS[formOf(a)]!;
@@ -358,10 +395,12 @@ export function describe(a: Annotation): string {
     if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) return [];
     return [
       Array.isArray(v)
-        ? v.join(', ')
-        : typeof v === 'string' && /^[a-z_]+$/.test(v)
-          ? words(v).toLowerCase()
-          : String(v),
+        ? v.map(shown).join('; ')
+        : v === true
+          ? 'one of several ways'
+          : typeof v === 'string' && /^[a-z_]+$/.test(v)
+            ? words(v).toLowerCase()
+            : String(v),
     ];
   });
   if (a.kind === 'pay') {

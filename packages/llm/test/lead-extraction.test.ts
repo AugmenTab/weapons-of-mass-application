@@ -42,7 +42,7 @@ describe('model reading (fake only)', () => {
     if (!r.ok) throw new Error(r.reason);
     expect(r.extraction).toMatchObject({
       method: 'model',
-      producer: 'lead-extraction/v2',
+      producer: 'lead-extraction/v3',
       reviewed: false,
       completeness: 'partial',
     });

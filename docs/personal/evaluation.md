@@ -28,6 +28,23 @@ Leads are openings you supply yourself or that [discovery.md](discovery.md) foun
 - An AI product, an offered assistant, agents that implement, and permission to delegate are four different facts. Only the last two together clear a technology you would not write by hand, and not when the listing is vague or contradicts itself about who repairs it.
 - Your veto on writing or learning a technology by hand holds regardless of pay.
 - Limits you did not set are shown and never enforced.
+
+### Where, by hand, and gaps
+
+These count only once you approve them under **Profile → Preferences**. Each can be left out.
+
+| Preference | What it does |
+|---|---|
+| Remote, hybrid and offices | Ranks the ways of working you accept, best first, and the cities an office may be in. Any other way or city is rejected. Remote work has to be open to your state. A city stands for itself: not for its state, its region or another city of that name |
+| Writing code by hand | Names what you will write by hand, and what you want to be asked about. Being willing is never shown as being able |
+| Jobs that forbid AI tools | Rejects, asks or accepts, except for work in the languages you name. Rules about AI in the application or interview are something else |
+| Gaps in experience | Says whether fewer years or a missing skill rejects, asks or is acceptable. An accepted gap stays visible and is never called met. Licenses, clearances and graduate degrees are not gaps |
+| Clearance and service | Compared with what a job demands. It never answers a question on a form |
+| Field of work | Changes the order of leads, never the outcome |
+
+- A board's own "remote" label decides nothing. If the text does not say where and how the work is done, does not name the office, or says two things that are not a choice, the lead is to be looked into.
+- Several ways of working to choose from, or several offices, need one that you accept. The best one counts.
+- The list of leads puts the best place first, then the better fit.
 - Pay changes the pay finding and nothing else. A figure for your home state is used before one for everywhere, and one for another state never counts. You say where each figure applies: everywhere, only in some states, everywhere but some states, or unclear. If it is not clear which applies, pay is left to verify.
 - One checked fact that rules the job out rejects it, even if the rest is unread. Clearing a job takes a complete text with every passage read or set aside.
 - Only listing text decides. A summary never clears, rejects or replaces a listing; what it says is shown so you can look into it.
@@ -50,7 +67,7 @@ What rules read is never marked as checked by you. It cannot lift a reason you c
 
 ## What is kept
 
-Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/5`) stay readable and still compute to the same result with those rules. New ones use `evaluation/6`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
+Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/6`) stay readable and still compute to the same result with those rules. New ones use `evaluation/7`. A profile without the preferences under *Where, by hand, and gaps* gets the same outcome from both. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
 
 All of it is in the database, so your encrypted backup includes it.
 
@@ -88,10 +105,11 @@ Every kind of fact (`?` marks a field that may be left out):
 { kind: "duty", duty: "role_work" | "technical_support" | "customer_conversation" | "volunteering" | "field_observation" | "site_visit" | "office_attendance" | "restaurant_service" | "retail_service" | "warehouse_work" | "other_operational_labor" | "unclassified", obligation: "required" | "optional" | "unclear", attendance: "in_person" | "remote" | "unclear" | "not_stated", cadence: "once" | "recurring" | "unclear" | "not_stated", location: text | null }
 { kind: "presence", what: "offsite" | "onboarding" | "relocation", obligation: "required" | "optional" | "unclear", cadence: "once" | "recurring" | "unclear" | "not_stated" }
 { kind: "location_badge", mode: "remote" | "hybrid" | "onsite" | "unspecified" }
-{ kind: "location", mode: "remote" | "hybrid" | "onsite" | "unspecified", residence: { rule: "anywhere_us" } | { rule: "only", states: [state code, ...] } | { rule: "except", states: [state code, ...] } | { rule: "including", states: [state code, ...] } | { rule: "outside_us" } | { rule: "unspecified" } }
-{ kind: "requirement", strength: "required" | "preferred" | "unclear", needs: { test: "experience", competency: text | null, months: integer 1-600, wording: "at_least" | "typical" } | { test: "skill", competency: text, level: "familiar" | "proficient" | "independent" } | { test: "education", level: "secondary" | "associate" | "bachelor" | "master" | "doctorate", field: text | null } | { test: "credential", name: text, type: "license" | "certification" | "clearance" | "other" } | { test: "cohort", from: text | null, to: text | null } | { test: "authorization", what: "work_authorization" | "no_sponsorship" | "citizenship" } | { test: "other", summary: text } }
+{ kind: "location", mode: "remote" | "hybrid" | "onsite" | "unspecified", residence: { rule: "anywhere_us" } | { rule: "only", states: [state code, ...] } | { rule: "except", states: [state code, ...] } | { rule: "including", states: [state code, ...] } | { rule: "outside_us" } | { rule: "unspecified" }, offices?: [{ city: text, state: state code | null }, ...], option?: true }
+{ kind: "relocation_help" }
+{ kind: "requirement", strength: "required" | "preferred" | "unclear", needs: { test: "experience", competency: text | null, months: integer 1-600, wording: "at_least" | "typical" } | { test: "skill", competency: text, level: "familiar" | "proficient" | "independent" } | { test: "education", level: "secondary" | "associate" | "bachelor" | "master" | "doctorate", field: text | null } | { test: "credential", name: text, type: "license" | "certification" | "clearance" | "other" } | { test: "cohort", from: text | null, to: text | null } | { test: "authorization", what: "work_authorization" | "no_sponsorship" | "citizenship" } | { test: "status", what: "clearance_obtainable" | "veteran" } | { test: "other", summary: text } }
 { kind: "technology", name: text, demand: "in_use" | "hand_coding" | "learning" | "independent_repair", strength: "required" | "preferred" | "unclear" }
-{ kind: "workflow", fact: "ai_product" | "assistance_offered" | "assistance_required" | "agent_implementation" | "delegation_permitted" | "independent_repair", value: "yes" | "no" | "unclear" }
+{ kind: "workflow", fact: "ai_product" | "assistance_offered" | "assistance_required" | "agent_implementation" | "delegation_permitted" | "independent_repair" | "ai_forbidden", value: "yes" | "no" | "unclear" }
 { kind: "workload", what: "typical_hours" | "peak_hours" | "weekend_work" | "on_call" | "response_minutes" | "meeting_hours" | "overtime" | "interruptions" | "customer_load" | "monitoring" | "throughput" | "repair_hours" | "time_zone_overlap_hours", value: number 0-100000 | null, obligation: "required" | "optional" | "unclear" }
 { kind: "work_style", what: "bounded_tasks" | "heavy_ownership" | "forced_output" | "repetitive_work" }
 { kind: "pay", min: text | null, max: text | null, currency: text, basis: "base" | "total" | "variable" | "equity" | "contract", period: "hour" | "day" | "week" | "month" | "year" | "project", top: "maximum" | "target", location: text | null, scope?: { applies: "general" } | { applies: "included", states: [state code, ...] } | { applies: "excluded", states: [state code, ...] } | { applies: "unknown" } }

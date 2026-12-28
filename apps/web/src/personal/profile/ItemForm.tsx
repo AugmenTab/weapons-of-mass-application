@@ -1,6 +1,7 @@
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import type { ProfileItem, SectionName } from '@wma/shared/owner-profile';
 import type { Source } from './api';
+import { UsState } from '@wma/shared/owner-profile';
 import { KINDS, RELATIONS, STANCES, words, type Field } from './fields';
 
 type Values = Record<string, unknown>;
@@ -276,6 +277,32 @@ export function FieldInput({
                 onChange={(reason) => set({ ...row, reason })}
               />
             </>
+          )}
+        </Rows>
+      );
+    case 'cities':
+      return (
+        <Rows
+          label={f.label}
+          value={(value ?? []) as { city: string; state: string | null }[]}
+          blank={{ city: '', state: '' }}
+          onChange={onChange}
+        >
+          {(row, set, n) => (
+            <div className="row">
+              <Text
+                label={`City ${n}`}
+                value={row.city}
+                onChange={(city) => set({ ...row, city })}
+                help={n === 1 ? 'The best one first.' : undefined}
+              />
+              <Choice
+                label={`City ${n}: state`}
+                value={row.state ?? ''}
+                options={UsState.options}
+                onChange={(state) => set({ ...row, state })}
+              />
+            </div>
           )}
         </Rows>
       );

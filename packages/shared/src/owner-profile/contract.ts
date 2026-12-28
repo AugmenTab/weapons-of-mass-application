@@ -171,6 +171,27 @@ export const WorkloadLimit = z.enum([
 ]);
 export type WorkloadLimit = z.infer<typeof WorkloadLimit>;
 
+/** The ways of working a job can have, in no order. */
+export const Workplace = z.enum(['remote', 'hybrid', 'onsite']);
+export type Workplace = z.infer<typeof Workplace>;
+export const City = z.strictObject({ city: short, state: UsState });
+export type City = z.infer<typeof City>;
+/** Fields of work a title can name. */
+export const Focus = z.enum([
+  'backend',
+  'data',
+  'machine_learning',
+  'functional',
+  'agent_workflow',
+  'frontend',
+  'mobile',
+  'infrastructure',
+  'security',
+  'embedded',
+  'management',
+]);
+export type Focus = z.infer<typeof Focus>;
+
 export const PreferenceItem = z.discriminatedUnion('kind', [
   z.strictObject({
     ...base,
@@ -236,6 +257,51 @@ export const PreferenceItem = z.discriminatedUnion('kind', [
     intermediate_level: Stance,
     repetitive_work: Stance,
     ownership_heavy: Stance,
+  }),
+  /** Ways of working and offices that are acceptable, the best first. Anything else is not. */
+  z.strictObject({
+    ...base,
+    kind: z.literal('workplace'),
+    order: z.array(Workplace).min(1).max(3),
+    /** Where an office may be. A city stands for itself, never for its state or its region. */
+    cities: z.array(City).max(50),
+    relocation_help: z.enum(['improves_rank', 'no_effect']),
+  }),
+  /** Who may be asked to write what by hand. It says nothing about what the owner can do. */
+  z.strictObject({
+    ...base,
+    kind: z.literal('hand_coding'),
+    willing: z.array(short).max(60),
+    /** Not settled: a job that requires these by hand is asked about. */
+    ask: z.array(short).max(60),
+    others: Stance,
+  }),
+  z.strictObject({
+    ...base,
+    kind: z.literal('ai_forbidden'),
+    when_forbidden: Stance,
+    /** Fine all the same where the work is done in one of these. */
+    except: z.array(short).max(60),
+  }),
+  /** Fewer years than asked for, or a skill that is not there. Licenses and degrees stay apart. */
+  z.strictObject({
+    ...base,
+    kind: z.literal('gaps'),
+    years: Stance,
+    skills: Stance,
+  }),
+  /** Only ever compared with what a job demands. It never answers a question on a form. */
+  z.strictObject({
+    ...base,
+    kind: z.literal('eligibility'),
+    can_obtain_clearance: z.boolean().nullable(),
+    veteran: z.boolean().nullable(),
+  }),
+  z.strictObject({
+    ...base,
+    kind: z.literal('focus'),
+    what: Focus,
+    interest: z.enum(['preferred', 'unwanted']),
   }),
   z.strictObject({
     ...base,
@@ -447,10 +513,20 @@ export function checkItems(
     }
   });
   if (section === 'preferences') {
-    for (const kind of ['location', 'exclusions', 'role'] as const) {
+    for (const kind of [
+      'location',
+      'exclusions',
+      'role',
+      'workplace',
+      'hand_coding',
+      'ai_forbidden',
+      'gaps',
+      'eligibility',
+    ] as const) {
       const all = items.flatMap((x, i) => (x.kind === kind ? [i] : []));
       if (all.length > 1) add(all[1]!, 'kind', 'only_one', 'Only one of these can exist.');
     }
+    checkTogether(items as readonly PreferenceItem[], add);
     const scopes = new Set<string>();
     items.forEach((x, i) => {
       if (x.kind !== 'compensation' || x.state !== 'stated') return;
@@ -462,6 +538,33 @@ export function checkItems(
     });
   }
   return issues;
+}
+
+/** Two preferences that cannot both hold. Neither is picked for the owner. */
+function checkTogether(
+  items: readonly PreferenceItem[],
+  add: (i: number, field: string, code: string, message: string) => void,
+) {
+  const said = items.filter((x) => x.state === 'stated');
+  const vetoed = new Set(
+    said.flatMap((x) => (x.kind === 'stack' && x.veto_hand_coding ? [nameKey(x.technology)] : [])),
+  );
+  items.forEach((x, i) => {
+    if (x.state !== 'stated') return;
+    if (x.kind === 'workplace') {
+      if (new Set(x.order).size !== x.order.length)
+        add(i, 'order', 'repeated', 'Name each way of working once.');
+      if (said.some((y) => y.kind === 'location' && y.fully_remote))
+        add(i, 'order', 'contradicts', 'Your location says only fully remote work. Keep one.');
+      if (x.order.some((o) => o !== 'remote') && !x.cities.length)
+        add(i, 'cities', 'cities_required', 'Name the cities where an office may be.');
+    }
+    if (x.kind === 'hand_coding') {
+      const ask = new Set(x.ask.map(nameKey));
+      if (x.willing.some((w) => vetoed.has(nameKey(w)) || ask.has(nameKey(w))))
+        add(i, 'willing', 'contradicts', 'Something here is refused or left open elsewhere.');
+    }
+  });
 }
 
 const selfIdentificationMessage =
