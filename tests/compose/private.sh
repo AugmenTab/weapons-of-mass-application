@@ -39,12 +39,13 @@ until_ 10 seen 'test -r /alerts/new/three'; check 'after resume it is there' 0 "
 # Stop in the middle of a new copy, over one that was whole. Made large enough to be caught in it.
 state() { seen 'cat /alerts/.state'; }
 until_ 30 seen 'grep -q "\"ok\":true" /alerts/.state'; whole=$(state)
-for i in $(seq 1 3000); do printf 'Subject: %s\r\n\r\n%s\r\n' "$i" "$i" >"$MAIL/cur/many$i"; done; chmod 600 "$MAIL"/cur/many*
-dc exec -T alerts-copy sh -c 'until ls /alerts/cur | grep -q many; do :; done'; admin stop >/dev/null; sleep 2
-some=$(seen 'ls /alerts/cur | grep -c many')
-check 'stop came in the middle of a new copy, or the copy is whole' yes "$( ((some < 3000)) && [[ $(state) == *'"ok":false'* ]] || ((some == 3000)) && echo yes)"
-check 'the marker of the copy before it is gone' yes "$([[ $(state) != "$whole" ]] && echo yes)"
-echo "      $some of 3000 were there"
+# `admin stop` takes a second to start, so something that is already running writes the same file.
+docker run --rm --network none -u 1000:1000 --entrypoint sh -v "${P}_run:/woma/run" -v "${P}_alerts:/alerts:ro" "$P" -c '
+  n=0; until [ -e /alerts/cur/many1500 ] || [ $n -gt 60000 ]; do n=$((n + 1)); sleep 0.002; done; echo stopped >/woma/run/STOP' & watch=$!
+for i in $(seq 1 3000); do printf 'Subject: %s\r\n\r\n%s\r\n' "$i" "$i" >"$OUT/many$i"; done; chmod 600 "$OUT"/many*; mv "$OUT"/many* "$MAIL/cur/"
+wait $watch; sleep 2; some=$(seen 'ls /alerts/cur | grep -c many')
+check 'stop came in the middle of a new copy' yes "$( ((some > 0 && some < 3000)) && echo yes || echo "$some of 3000")"
+check 'which is not marked as whole, and neither is the one before' '~"ok":false' "$(state)"
 admin resume >/dev/null; until_ 60 seen 'grep -q "\"ok\":true" /alerts/.state && test $(ls /alerts/cur | grep -c many) = 3000'
 check 'after resume all of it is there, and marked as whole' 0 "$?"
 rm -f "$MAIL"/cur/many*; until_ 90 eval '! seen "ls /alerts/cur | grep -q many"'
