@@ -67,7 +67,9 @@ const NEEDS: Record<string, string> = {
   your_text_differs: 'The text you saved is not what the board says now',
 };
 const need = (code: string) =>
-  NEEDS[code] ?? REASON[code] ?? found({ topic: '', code, subject: null });
+  NEEDS[code] ??
+  REASON[code] ??
+  found({ topic: code.replace(/_(?:conflicting|stale|unverified)$/, ''), code, subject: null });
 function Judged({ s }: { s: FoundRun['sources'][number] }) {
   const open = Object.entries(s.counts)
     .filter(([k, n]) => k.startsWith('needs.') && n > 0)

@@ -139,6 +139,7 @@ describe('verification panel', () => {
   it('has a working form for every check the contract knows', () => {
     const filler: Record<string, unknown> = {
       tenant: 'greenhouse:juniper',
+      posting: 'greenhouse:juniper/42',
       url: BOARD,
       category: 'glass_trade',
     };

@@ -199,8 +199,12 @@ test('09-B4: a link on the employer’s own site to one job vouches for that job
     '1 verified, 1 suitable, not verified',
   );
   await found.getByText('What the rules could not settle').click();
-  await expect(found).toContainText('It uses this job board: unverified: 1');
+  await expect(found).toContainText('It uses this job board: not verified: 1');
+  await expect(page.getByText('Loading…')).toHaveCount(0);
   await page.screenshot({ path: evidence('09b4-judged-desktop.png'), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: evidence('09b4-judged-mobile.png'), fullPage: true });
+  await page.setViewportSize({ width: 1280, height: 720 });
 
   await found.getByRole('link', { name: 'Tools Engineer (rowan)' }).first().click();
   const panel = page.getByRole('region', { name: 'Verification' });
@@ -209,7 +213,7 @@ test('09-B4: a link on the employer’s own site to one job vouches for that job
   const check = panel.getByRole('row', { name: /Rule job-link\/1/ });
   await expect(check).toContainText('Its own site lists this job');
   await panel
-    .getByLabel('Check', { exact: true })
+    .getByRole('combobox', { name: 'Check', exact: true })
     .selectOption({ label: 'Its own site lists this job' });
   await expect(panel.getByLabel('Posting')).toHaveValue(/^lever:rowan\//);
   await page.screenshot({ path: evidence('09b4-verified-desktop.png'), fullPage: true });
