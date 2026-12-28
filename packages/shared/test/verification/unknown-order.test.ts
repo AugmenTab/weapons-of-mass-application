@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { PrincipleItem } from '../../src/owner-profile';
 import type { Check } from '../../src/verification';
 import { verifyLead, type RecordedCheck, type VerifyInput } from '../../src/verification/engine';
 import { BOARD, burden, FULL, listing, OPEN, ORG, OTHER, rec, repost, world } from './world';
+
+// These try every order without a pause. On a slow machine the test runner would hear nothing for
+// a minute and give up, so it gets a turn between them.
+beforeEach(() => new Promise<void>((done) => setImmediate(done)));
 
 // Two records of one source from one moment: either may be the last word. So whatever is decided
 // without a new look has to come out the same with the one last and with the other last.
