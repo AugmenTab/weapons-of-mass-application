@@ -562,11 +562,12 @@ function readWorkload(r: Reader) {
     const limit = r.pref('workload').find((p) => p.what === a.what);
     const more = { of: a.id, subject: a.what, profile_ids: limit ? [limit.id] : [] };
     const v5 = since(r.ruleset, 5);
-    // "No on-call" in one line and a pager in another: which one holds has to be found out.
+    // "No on-call" in one line and a pager in another: which one holds has to be found out. Where the
+    // owner recorded the duty, they have done that.
     const denied = r
       .all('workload')
       .some((q) => q.what === a.what && (q.value === 0) !== (a.value === 0));
-    if (limit && denied && since(r.ruleset, 9) && limit.beyond !== 'accept')
+    if (limit && denied && !r.x.reviewed && since(r.ruleset, 9) && limit.beyond !== 'accept')
       r.add('workload', 'workload_contradictory', 'investigate', [a], more);
     else if (!limit) r.add('workload', 'workload_stated', 'note', [a], more);
     else if (v5 && a.value === 0) r.add('workload', 'within_limit', 'note', [a], more);

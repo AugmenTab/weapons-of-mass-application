@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { discovery, leads, ownerProfile, verification } from '@wma/db';
+import { discovery, leads, verification } from '@wma/db';
 import { readForms } from '@wma/shared/evaluation';
 import { publicHttp, runDiscovery } from '../../src/personal/discover';
 import { Settings } from '../../src/personal/settings';

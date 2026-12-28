@@ -310,6 +310,11 @@ describe('what it does to an evaluation', () => {
       ['workload_contradictory', 'workload_contradictory'],
     ]);
   });
+  it('but not against a duty that the owner recorded', () => {
+    const u = text('Company: Juniper Example', REMOTE, 'Terms', '- No on-call', PAGER);
+    const both = together(u, readForms(u), read(u, [[PAGER, [onCall()]]]).x);
+    expect(judge(u, undefined, { ...both, reviewed: true }).action).toBe('reject');
+  });
   it('a text that was read in full does not stand against the newer one', () => {
     const [bad, good] = [PAGER, 'We like tea.'].map((l) =>
       text('Company: Juniper Example', REMOTE, l),
