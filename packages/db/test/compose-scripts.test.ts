@@ -90,6 +90,48 @@ echo "$*" >>'${dir}/asked'
   });
 });
 
+describe('tests/compose/guard.sh', () => {
+  /** Volumes as files: the name, and in it the labels. Creating one that is there changes nothing. */
+  const guard = (there: string[], hidden = false) => {
+    const vols = join(dir, 'vols');
+    mkdirSync(vols);
+    for (const v of there) writeFileSync(join(vols, v), 'before');
+    pretend(
+      'docker',
+      `cd '${vols}'; echo "$*" >>'${dir}/asked'
+case "$1 $2" in
+  'volume ls') f=\${*: -1}; ${hidden ? ':' : '[[ $f == name=* ]] && ls | grep -E "${f#name=}"'}; exit 0;;
+  'volume create') f=\${*: -1}; [[ -e $f ]] || echo "$*" >"$f"; echo "$f";;
+  'volume inspect') f=\${*: -1}; [[ -e $f ]] || exit 1; sed -nE 's/.*woma.guard=([0-9a-f]+).*/\\1/p' "$f";;
+  'volume rm') rm "$3";;
+esac`,
+    );
+    const r = run(join(ROOT, 'tests/compose/guard.sh'), [], {
+      WOMA_CT_RUN: 'fixed',
+      WOMA_CT_BASE: '0',
+      WOMA_CT_IMAGE: 'none',
+      WOMA_CT_LOGS: dir,
+      WOMA_CT_INNER: '1',
+    });
+    return { ...r, asked: readFileSync(join(dir, 'asked'), 'utf8'), vols };
+  };
+  const OURS = 'woma-ct-fixed-g1-basic_files';
+  it.each([
+    ['that it sees', false],
+    ['that appears between its look and its own', true],
+  ])('neither writes to nor removes a volume %s', (_, hidden) => {
+    const r = guard([OURS], hidden);
+    expect([r.code, r.said]).toEqual([1, expect.stringContaining(`${OURS} is there already`)]);
+    expect(r.asked).not.toMatch(/^run |volume rm/m);
+    expect(readFileSync(join(r.vols, OURS), 'utf8')).toBe('before');
+  });
+  it('removes the ones it made', () => {
+    const r = guard([]);
+    expect(r.asked).toContain(`volume rm ${OURS}`);
+    expect(readdirSync(r.vols)).toEqual([]);
+  });
+});
+
 describe('deploy/personal/save.sh', () => {
   const save = (...a: string[]) => {
     const r = spawnSync('sh', ['-c', 'umask 022; exec "$0" "$@"', SAVE, ...a], {

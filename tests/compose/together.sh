@@ -22,14 +22,22 @@ dc down >/dev/null
 check 'and the project starts again' '0 {"status":200}' "$(dc up -d --no-build >/dev/null; echo $?) $(probe signin)"
 
 fresh
+check 'before a restore there is nothing to turn a schedule on for' '~not at this version' "$(piped admin schedule discovery on </dev/null)"
+# As if both had been turned on all the same.
+dc run --rm -T --entrypoint sh admin -c 'for s in discovery applications; do echo early >/woma/run/schedule-$s; done' </dev/null
+check 'both schedules look on' '~discovery ON.*applications ON' "$(admin status | tr -s '\n ' ' ')"
 piped admin restore <"$OUT/archive.wbk" >"$OUT/early.txt" & early=$!
 at_file /woma/run/restoring STOP; holder=$(admin_run)
 check 'a second restore is refused while one is under way' '~is going on or broke off' "$(piped admin restore <"$OUT/archive.wbk")"
+check 'and no schedule can be turned on beside it' '~is being started or restored' "$(piped admin schedule discovery on </dev/null)"
 dc up -d --no-build >/dev/null & up=$!
 sleep 5; check 'a start waits for a restore that is under way' running "$(docker inspect -f '{{.State.Status}}' "$P-init-1")"
 docker exec "$holder" sh -c 'kill -CONT -1'; wait $early; restored=$(cat "$OUT/early.txt"); wait $up
 check 'then both go through' '0 Stop is ON {"status":200}' "$? $(grep -o 'Stop is ON' <<<"$restored") $(probe signin)"
 check 'with the entry and the PDF of the backup' "$kept" "$(probe kept "$a" "$e")"
+admin resume >/dev/null; sleep 6
+check 'the restore turned both schedules off, and after resume they stay off' '~stop +off.*discovery off.*applications off' "$(admin status | tr -s '\n ' ' ')"
+check 'and nothing was started' '0 off off' "$(sql 'select count(*) from discovery_runs') $(for s in discovery applications; do dc logs --no-log-prefix --tail 1 $s-schedule | grep -oE '(on|off)$'; done | xargs)"
 
 fresh
 for i in 1 2; do piped admin restore <"$OUT/archive.wbk" >"$OUT/two-$i.txt" & two[$i]=$!; done; wait "${two[@]}"

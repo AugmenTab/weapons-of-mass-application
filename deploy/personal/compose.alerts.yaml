@@ -4,7 +4,7 @@
 # and say "alerts_folder": "/alerts" in the settings. See docs/personal/discovery.md.
 #
 # Nobody needs more rights to the folder than now. `alerts-copy` runs as you, reads it, has no
-# network, and keeps a copy in a volume that only discovery can read.
+# network, and keeps a copy in a volume that only discovery can read. While stop is on it reads nothing.
 x-alerts: &alerts
   volumes: ['alerts:/alerts:ro']
   depends_on:
@@ -24,12 +24,26 @@ services:
     restart: unless-stopped
     logging: { driver: local, options: { max-size: 5m, max-file: '3' } }
     working_dir: /app/apps/worker
-    entrypoint: [node, --import, tsx, src/personal/alerts-copy.ts, /mail, /alerts, /tmp/ready]
+    entrypoint:
+      [
+        node,
+        --import,
+        tsx,
+        src/personal/alerts-copy.ts,
+        /mail,
+        /alerts,
+        /run-state/STOP,
+        /tmp/ready,
+      ]
+    # Healthy once it has looked, also when the folder could not be read or stop is on: the other
+    # sources do not wait for it, and discovery sees for itself how the copy is.
     healthcheck: { test: [CMD, test, -e, /tmp/ready], interval: 2s, timeout: 3s, retries: 15 }
     depends_on:
       setup: { condition: service_completed_successfully }
     volumes:
       - alerts:/alerts
+      # To see stop. It can look up that name and read none of the files.
+      - run:/run-state:ro
       - type: bind
         source: ${WOMA_ALERTS:?the full path of the folder with the job alerts}
         target: /mail

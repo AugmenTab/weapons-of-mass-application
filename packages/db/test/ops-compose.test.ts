@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +19,7 @@ import {
   scheduleFile,
   WriteGate,
 } from '../src/ops';
+import { ensureRunDir } from '../src/ops/instance';
 
 const COMPOSE = { WMA_DEPLOYMENT: 'compose' };
 let dir: string;
@@ -37,6 +46,14 @@ describe('inside Compose', () => {
       '/woma/config/owner-secret',
       '/woma/STOP',
     ]);
+  });
+  it('lets the group look up a name in the run folder, and only there', () => {
+    const mode = () => statSync(join(dir, 'run')).mode & 0o777;
+    ensureRunDir(join(dir, 'run'));
+    expect(mode()).toBe(0o700);
+    vi.stubEnv('WMA_DEPLOYMENT', 'compose');
+    ensureRunDir(join(dir, 'run'));
+    expect(mode()).toBe(0o710);
   });
   it('has no connection before the first start', () => {
     expect(appConnection(personalPaths(dir, COMPOSE), COMPOSE)).toBeNull();

@@ -60,8 +60,10 @@ check 'and nothing was sent meanwhile' "$before 0" "$(sql 'select count(*) from 
 # --- the emergency stop while the database is down and a pass is due
 turn applications off; probe signin >/dev/null; probe set '{"more":[6]}' >/dev/null; again >/dev/null
 pg() { docker inspect -f '{{.State.Status}} {{.State.StartedAt}}' "$P-postgres-1"; }
-dc stop postgres >/dev/null; down=$(pg)
-check 'with the database down a schedule can be turned on' '~applications is on' "$(admin schedule applications on)"
+admin stop >/dev/null; turn applications on; dc stop postgres >/dev/null; down=$(pg)
+check 'with the database down a schedule cannot be turned on' '~docker compose up -d --wait postgres' "$(piped admin schedule discovery on </dev/null)"
+check 'but off' '~discovery is off' "$(admin schedule discovery off)"
+check 'and resume is as quick as stop' '~^stop is off' "$(admin resume)"
 check 'stop goes on record at once' '~^stop is ON' "$(admin stop)"
 check 'status still answers' '~database +not reachable.*stop +ON.*applications ON' "$(admin status | tr '\n' ' ')"
 check 'what needs the database says how to start it' '~docker compose up -d --wait postgres' "$(piped admin backup </dev/null)"

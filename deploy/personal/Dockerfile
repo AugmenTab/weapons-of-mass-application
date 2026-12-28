@@ -29,9 +29,10 @@ COPY --from=build /usr/local/bin/node /usr/local/bin/node
 COPY --from=build /app /app
 # A new volume takes over the owner and the mode of the folder it is mounted on. 999 is the group of
 # the database server, which has to read its own password.
-RUN install -d -o ${WOMA_UID} -g ${WOMA_GID} -m 700 /woma /woma/config /woma/files /woma/run \
+RUN install -d -o ${WOMA_UID} -g ${WOMA_GID} -m 700 /woma /woma/config /woma/files \
       /woma/access /woma/key /woma/backups /secrets/db-app \
  && install -d -o ${WOMA_UID} -g 999 -m 2750 /secrets/db-owner \
+ && install -d -o ${WOMA_UID} -g ${WOMA_GID} -m 710 /woma/run \
  && install -d -o ${WOMA_UID} -g ${WOMA_GID} -m 2770 /alerts
 ENV NODE_ENV=production HOME=/tmp \
     PATH=/usr/local/bin:/usr/lib/postgresql/16/bin:/usr/bin:/bin

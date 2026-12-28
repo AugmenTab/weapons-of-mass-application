@@ -34,7 +34,7 @@ import {
   snapshotWith,
   type RecoveryResult,
 } from './backup';
-import { ensurePrivateDir, OpsError, writePrivateFile } from './instance';
+import { ensurePrivateDir, ensureRunDir, OpsError, writePrivateFile } from './instance';
 import { ensureOwner, replaceOwnerSecret } from './owner';
 import {
   appConnection,
@@ -50,7 +50,7 @@ import {
   type PersonalPaths,
 } from './paths';
 import { acquireBackupLock, publishExclusive, QuiesceError, removeQuietly } from './quiesce';
-import { journalTags, schemaReady } from './schema-state';
+import { journalTags, NOT_READY, schemaReady } from './schema-state';
 
 const out = (s: string) => process.stdout.write(`${s}\n`);
 const databaseUrl = (): string => {
@@ -99,7 +99,8 @@ function once(file: string, content: string, mode: number): void {
 /** Before the database starts: its two passwords, and folders only the owner can open. */
 function setup(paths: PersonalPaths): void {
   const { filesDir, runDir, configDir, backupsDir } = paths;
-  for (const d of [filesDir, runDir, configDir, backupsDir, resolve(paths.ownerSecretFile, '..')])
+  ensureRunDir(runDir);
+  for (const d of [filesDir, configDir, backupsDir, resolve(paths.ownerSecretFile, '..')])
     ensurePrivateDir(d);
   ensurePrivateDir(resolve(defaultKeyFile(), '..'));
   // The folder belongs to the group that the database server runs as, and so does this file.
@@ -109,14 +110,19 @@ function setup(paths: PersonalPaths): void {
 
 /**
  * Setting a project up and filling it from a backup, one at a time, each to its end. The database
- * gives the lock back when this process ends, however it ends.
+ * gives the lock back when this process ends, however it ends. With `wait` false it does not queue.
  */
-async function projectLock(url: string) {
+async function projectLock(url: string, wait = true) {
   const lock = new pg.Client({ connectionString: url });
   let lost = false;
   for (const e of ['error', 'end'] as const) lock.on(e, () => (lost = true));
   await lock.connect();
-  await lock.query("select pg_advisory_lock(hashtextextended('woma_init', 0))");
+  const key = "hashtextextended('woma_init', 0)";
+  if (wait) await lock.query(`select pg_advisory_lock(${key})`);
+  else if (!(await lock.query(`select pg_try_advisory_lock(${key}) ok`)).rows[0].ok) {
+    await lock.end();
+    throw new OpsError('this project is being started or restored; try again when that is done');
+  }
   return Object.assign(lock, { held: () => !lost });
 }
 /** After the database is up and before anything that uses it. Safe to repeat, and it often is. */
@@ -262,8 +268,13 @@ async function restore(paths: PersonalPaths, url: string): Promise<void> {
       lock = await projectLock(url);
       await mustBeEmpty(paths, url);
       writePrivateFile(restoringFile(paths), '');
-      // Nobody knows yet what was sent after the backup.
-      writePrivateFile(paths.stopFile, 'restored from a backup\n');
+      // Nobody knows yet what was sent after the backup, and nothing starts by itself.
+      const hold = () => {
+        writePrivateFile(paths.stopFile, 'restored from a backup\n');
+        for (const s of ['discovery', 'applications'] as const)
+          rmSync(scheduleFile(paths, s), { force: true });
+      };
+      hold();
       const appPassword = readFileSync(DB_APP_SECRET, 'utf8').trim();
       const counts = await restoreInto(opened, paths, {
         url,
@@ -271,6 +282,8 @@ async function restore(paths: PersonalPaths, url: string): Promise<void> {
         tools: directPgTools(url),
       });
       if (!lock.held()) throw new OpsError('the connection to the database was lost');
+      // Again, for a `resume` that began before the restore did.
+      hold();
       rmSync(restoringFile(paths));
       out(`restored ${opened.manifest.components.length} parts, all as they were`);
       out(`  the backup is from ${opened.manifest.created_at}`);
@@ -306,6 +319,23 @@ async function importKey(paths: PersonalPaths, url: string, file: string): Promi
     await lock.release();
   }
 }
+/**
+ * Only in a project that is set up, and never while it is being set up or restored: a restore turns
+ * both off, and a schedule turned on beside it would outlive that. Turning off needs nothing.
+ */
+async function scheduleOn(paths: PersonalPaths, name: 'discovery' | 'applications') {
+  const lock = await projectLock(await runningDatabase(), false);
+  try {
+    if (existsSync(restoringFile(paths))) throw new OpsError('this copy is only half restored');
+    if (!schemaReady(paths)) throw new OpsError(NOT_READY);
+    if (!lock.held()) throw new OpsError('the connection to the database was lost');
+    // A new name each time, see scheduleTurn. One that is on already keeps what it is doing.
+    if (!scheduleTurn(paths, name))
+      writePrivateFile(scheduleFile(paths, name), `${randomBytes(16).toString('hex')}\n`);
+  } finally {
+    await lock.end().catch(() => undefined);
+  }
+}
 /** A secret goes to who asked, never into a file or a log by itself. */
 const notOnScreen = () => {
   if (process.stdout.isTTY)
@@ -328,7 +358,7 @@ async function backup(paths: PersonalPaths, url: string, keyFile: string): Promi
 }
 
 const USAGE = `usage: docker compose run --rm admin <command>
-Without the database, too: status, stop, resume, schedule, secret, backups, verify, export, key,
+Without the database, too: status, stop, resume, schedule NAME off, secret, backups, verify, export, key,
 settings, set-settings.
   status                 what runs, what is stopped, what may be sent
   secret                 show the owner secret for signing in
@@ -387,11 +417,8 @@ export async function main(argv: string[]): Promise<number> {
       const to = argv[2];
       if ((name !== 'discovery' && name !== 'applications') || (to !== 'on' && to !== 'off'))
         throw new OpsError('schedule discovery|applications on|off');
-      // A new name each time, see scheduleTurn. One that is on already keeps what it is doing.
-      if (to === 'on') {
-        if (!scheduleTurn(paths, name))
-          writePrivateFile(scheduleFile(paths, name), `${randomBytes(16).toString('hex')}\n`);
-      } else rmSync(scheduleFile(paths, name), { force: true });
+      if (to === 'on') await scheduleOn(paths, name);
+      else rmSync(scheduleFile(paths, name), { force: true });
       out(`the schedule for ${name} is ${to}`);
       if (to === 'on' && existsSync(paths.stopFile)) out('stop is ON, so it does nothing yet');
       return 0;

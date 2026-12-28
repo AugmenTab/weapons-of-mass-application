@@ -89,6 +89,10 @@ describe('deploy/personal', () => {
     ]);
     // The mail is mounted once, in the one that has no network.
     expect(bare(alerts).match(/WOMA_ALERTS:/g)).toHaveLength(1);
+    // It sees stop, and of the files beside it nothing.
+    expect(bare(services).match(/- run:.*/g)).toEqual(['- run:/run-state:ro']);
+    expect(services).toContain('/run-state/STOP');
+    expect(at('deploy/personal/Dockerfile')).toMatch(/-m 710 \/woma\/run/);
     expect(services).toMatch(/alerts-copy:\n(?: {4}.*\n)*? {4}network_mode: none\n/);
     expect(alerts).toMatch(/x-alerts: &alerts\n {2}volumes: \['alerts:\/alerts:ro'\]/);
   });

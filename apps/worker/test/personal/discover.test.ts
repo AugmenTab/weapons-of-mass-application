@@ -48,6 +48,18 @@ const lead = async (label: string) =>
 const looks = async (label: string) =>
   (await lead(label)).sources.flatMap((s) => s.observations.map((x) => x.outcome ?? 'text'));
 
+describe('a mailbox that cannot be read in the stack', () => {
+  it('fails by itself, and the other sources are read all the same', async () => {
+    deliver(box, 0);
+    // The messages lie there, but nobody says how old this copy is.
+    const r = await run(0, { copiedAlerts: true });
+    const all = summary(r) as Record<string, string>;
+    expect(r.status).toBe('partial');
+    expect(all.alerts).toBe('missing');
+    expect(all['lever:cedar']).toBe('ok, 1 new');
+  });
+});
+
 describe('two daily runs over every source, starting with no lead', () => {
   it('says what is new, unchanged, changed, missing, unresolved and failed', async () => {
     expect((await list()).size).toBe(0);

@@ -20,6 +20,23 @@ letter two "$MAIL/cur/two"
 until_ 30 seen 'test -r /alerts/cur/two' >/dev/null; check 'a new one follows by itself' 0 "$?"
 rm "$MAIL/new/one"
 until_ 30 eval '! seen "test -e /alerts/new/one"'; check 'and one that was removed goes' 0 "$?"
+# Another message of the same size and date, as a synchronizer leaves it that keeps dates.
+letter owt "$OUT/swap"; touch -r "$MAIL/cur/two" "$OUT/swap"; cp -p "$OUT/swap" "$MAIL/cur/two"
+until_ 30 seen 'grep -q owt /alerts/cur/two'; check 'another text of the same size and date is noticed' 0 "$?"
+letter four "$MAIL/cur/four"; until_ 30 seen 'test -r /alerts/cur/four'; chmod 000 "$MAIL/cur/four"
+until_ 30 eval '! seen "test -r /alerts/cur/four"'; check 'one that is closed again cannot be read in the copy either' 0 "$?"
+rm -f "$MAIL/cur/four"
+
+# --- stop
+admin stop >/dev/null; letter three "$MAIL/new/three"; sleep 14
+check 'while stop is on a new message is not read' 'none' "$(seen 'test -e /alerts/new/three && echo copied || echo none')"
+check 'and the copier says so' '~stop is on' "$(dc logs --no-log-prefix --tail 1 alerts-copy)"
+dc down >/dev/null
+check 'everything starts while stop is on' 0 "$(dc up -d --no-build >/dev/null; echo $?)"
+sleep 12; check 'and it is still not read' 'none' "$(seen 'test -e /alerts/new/three && echo copied || echo none')"
+admin resume >/dev/null
+until_ 10 seen 'test -r /alerts/new/three'; check 'after resume it is there' 0 "$?"
+check 'the copier sees that there is a stop and nothing else of that folder' '~Permission denied.*Permission denied' "$(dc exec -T alerts-copy sh -c 'exec 2>&1; ls /run-state; cat /run-state/schema' | tr '\n' ' ')"
 check 'discovery cannot change them' '~Read-only' "$(seen 'touch /alerts/x')"
 check 'the mail folder has the rights it had' '700 700 700 600' "$(stat -c %a "$MAIL" "$MAIL/new" "$MAIL/cur" "$MAIL/cur/two" | xargs)"
 check 'another account reads neither the folder' '~Permission denied' "$(stranger "$MAIL" 'cat /x/cur/two')"
@@ -34,7 +51,26 @@ save "$OUT/open/again.json" settings >/dev/null
 check 'and comes out the same' "$(md5sum <"$OUT/open/discovery.json")" "$(md5sum <"$OUT/open/again.json")"
 echo '{ "at": "00:01", "alerts_folder": "/alerts" }' | piped admin set-settings >/dev/null
 check 'a run reads the alerts' '~alerts: ' "$(dc run --rm -T discovery run </dev/null)"
-check 'and counts the one it must not read' '~alerts: partial.*1 message could not be read' "$(dc run --rm -T discovery status </dev/null | tr '\n' ' ')"
+last() { dc run --rm -T discovery status </dev/null | tr '\n' ' '; }
+check 'and counts the one it must not read' '~alerts: partial.*1 message could not be read' "$(last)"
+
+# --- the folder is closed while discovery goes on running
+running() { docker inspect -f '{{.State.StartedAt}}' "$P-discovery-schedule-1"; }
+since=$(running)
+reads() { dc exec -T -e WMA_MODE=discover discovery-schedule node --import tsx src/personal/main.ts run; }
+chmod 000 "$MAIL"; until_ 80 seen 'grep -q "\"ok\":false" /alerts/.state'
+check 'a closed folder leaves no old copy' 'none' "$(seen 'test -e /alerts/cur/two && echo copied || echo none')"
+said=$(reads)
+check 'the run says that this source failed, and reads the others' '~hn-[a-z]+: .*alerts: failed|alerts: failed.*hn-[a-z]+: ' "$(tr '\n' ' ' <<<"$said")"
+chmod 700 "$MAIL"; until_ 80 seen 'test -r /alerts/cur/two'
+check 'open again, the next run reads it' '~alerts: partial' "$(reads)"
+docker kill "$P-alerts-copy-1" >/dev/null
+# Four minutes later, without waiting for them.
+docker run --rm -u 0:1000 --network none --entrypoint sh -v "${P}_alerts:/alerts" "$P" -c 'sed -E "s/\"at\":[0-9]+/\"at\":$(($(date +%s) - 240))000/" /alerts/.state >/alerts/.s && mv /alerts/.s /alerts/.state && chmod 640 /alerts/.state'
+check 'with a copier that is gone, the old copy is not taken for the mailbox' '~alerts: failed' "$(reads)"
+dc up -d --no-build alerts-copy >/dev/null; until_ 20 seen 'grep -q "\"ok\":true" /alerts/.state && test $(($(date +%s) - $(stat -c %Y /alerts/.state))) -lt 9'
+check 'with it back, the source is read' '~alerts: partial' "$(reads)"
+check 'and discovery ran all the time' "$since" "$(running)"
 
 # --- the key and the archive
 KEY=$OUT/open/woma.key

@@ -17,7 +17,12 @@ kept=$(probe kept "$a" "$e"); probe grant >/dev/null; pass
 probe set '{"more":[6],"answer":"cut"}' >/dev/null; pass
 check 'one was received and one is unclear' '~"attempts":\["reserved>sending>acknowledged","reserved>sending>unknown"\]' "$(probe show)"
 
-turn discovery on; turn applications on; turn applications off
+# The schedule starts the run that is due. A backup in the middle of it would have it as still going,
+# and the restored copy would wait for it. So it ends first.
+runs() { sql 'select count(*) from discovery_runs'; }
+before=$(runs); turn discovery on; turn applications on; turn applications off
+until_ 60 more_than runs "$before"; until_ 90 eval '[[ $(sql "select count(*) from discovery_runs where finished_at is null") == 0 ]]'
+check 'the run that the schedule started is over' "0 $((before + 1))" "$? $(runs)"
 # --- backup
 piped admin backup </dev/null >/dev/null & killed_at /woma/run/maintenance; wait
 check 'a backup that was killed is cleaned up by one command' '~(saving works again|working copy was removed)' "$(admin recover)"

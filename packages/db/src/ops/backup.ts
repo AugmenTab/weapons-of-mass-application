@@ -25,6 +25,7 @@ import {
   COMPOSE_FILE,
   ensureLayout,
   ensurePrivateDir,
+  ensureRunDir,
   ensureWritableDir,
   initConfig,
   OpsError,
@@ -437,7 +438,7 @@ export async function createBackup(
   const outDir = opts.outDir ? resolveAbsolute(opts.outDir) : paths.backupsDir;
   if (opts.outDir) ensureWritableDir(outDir);
   else ensurePrivateDir(outDir); // the instance's own backups folder
-  ensurePrivateDir(paths.runDir);
+  ensureRunDir(paths.runDir);
   const lock = await acquireBackupLock(url, { waitMs: opts.lockWaitMs });
   let earlier: RecoveryResult | null = null;
   let record: BackupRunRecord | null = null;

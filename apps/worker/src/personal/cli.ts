@@ -1,6 +1,13 @@
 import { existsSync } from 'node:fs';
 import { createDb, discovery } from '@wma/db';
-import { appConnection, NOT_READY, personalPaths, schemaReady, stopFlagPresent } from '@wma/db/ops';
+import {
+  appConnection,
+  inCompose,
+  NOT_READY,
+  personalPaths,
+  schemaReady,
+  stopFlagPresent,
+} from '@wma/db/ops';
 import { publicHttp, runDiscovery } from './discover';
 import { dueSlot, readSettings, SettingsError } from './settings';
 
@@ -63,6 +70,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
         pages: fetch,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         now: () => new Date(),
+        copiedAlerts: inCompose(),
         // A backup that starts during a run stops it the same way. The slot stays due.
         stopped: () =>
           stopFlagPresent() || existsSync(paths.maintenanceFile) || !schemaReady(paths),

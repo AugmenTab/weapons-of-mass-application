@@ -26,7 +26,7 @@ If WoMA ran on this machine before, do *An older installation* first.
 | `applications` | when you call it | the database, the web | records, files (receipts) |
 | `discovery-schedule`, `applications-schedule` | always, but each does nothing until you turn it on | like the command it repeats | like it |
 
-After the first start both schedules are off, there is no permission to send, and nothing is read or sent. The programs run without root, without capabilities and on a read-only image. With job alerts on, one more service copies your mail folder for discovery; see [discovery.md](discovery.md). Only `init` and `admin` get the password of the database owner. No container can control Docker.
+After the first start both schedules are off, there is no permission to send, and nothing is read or sent. The programs run without root, without capabilities and on a read-only image. With job alerts on, one more service copies your mail folder for discovery, also while the schedules are off, but never while stop is on; see [discovery.md](discovery.md). Only `init` and `admin` get the password of the database owner. No container can control Docker.
 
 ## Every day
 
@@ -55,7 +55,7 @@ docker compose run --rm admin stop      # from now on nothing is read or sent
 docker compose run --rm admin resume
 ```
 
-Both work while the database is down or still starting, and neither starts it. So does `admin schedule … off`. In an emergency run `admin stop` first and look for the cause afterwards: whatever Docker restarts then finds stop on. If even that command does not run, `docker compose down` ends everything.
+Both work while the database is down or still starting, and neither starts it. So does `admin schedule … off`. Turning one on needs the database, and a project that is set up. In an emergency run `admin stop` first and look for the cause afterwards: whatever Docker restarts then finds stop on. If even that command does not run, `docker compose down` ends everything.
 
 Stop reaches a program that is at work before its next step. A form that is being filled in is not sent. A request that has already left cannot be called back; its attempt is *Received* or *Unclear*. The app stays usable. Stop survives restarts.
 
@@ -120,12 +120,13 @@ docker compose run --rm -T admin set-settings < ~/woma-private/discovery.json   
 docker compose run --rm admin secret
 ```
 
-A start and a restore of the same project never mix: the one that comes second waits, and a restore is refused when the project has been set up meanwhile.
+A start and a restore of the same project never mix: the one that comes second waits, and a restore is refused when the project has been set up meanwhile. No schedule can be turned on during either, and a restore turns both off.
 
 Afterwards stop is on, both schedules are off, every approval and permission is withdrawn, and earlier sessions are over. Attempts, unclear ones, receipts and the history are there as they were.
 
 **Before `admin resume`: enter in the app every application that was sent after the backup.** The copy cannot know about them and could send them again. Your mail and the old project show them. Stop the old project for good, so that two do not send for you.
 
+- *`another run is still going`*: the backup was made during a discovery run. The copy takes that run over at most 15 minutes after the backup; until then it starts no other.
 - *A wrong key*: nothing is changed. Import the right one and repeat. That works as long as the project has no backup of its own and none is being made.
 - *The restore breaks off*: that project refuses to start. Remove that new, half-filled project (`docker compose -p woma-restored down -v`, with that name and no other) and begin again. The archive and the old project are not affected.
 
@@ -185,7 +186,7 @@ To go back before step 8, `docker compose down` and start the old containers. No
 | `not ready` from a command or a schedule | A migration did not go through: `docker compose logs init` |
 | Saving says a backup is in progress, and none is | `admin recover` |
 | `the database is not running` | `docker compose up -d`, or `docker compose up -d --wait postgres` before a restore |
-| `alerts-copy` is unhealthy, or job alerts cannot be read | `docker compose logs alerts-copy`. It reads the folder as you. Without rootless Docker, say who you are in `.env`: `WOMA_ALERTS_USER=` with the numbers of `id -u` and `id -g`, such as `1000:1000`. Do not open the folder to others |
+| Job alerts cannot be read | `docker compose logs alerts-copy`. It reads the folder as you. If you deleted the folder and made it again, run `docker compose restart alerts-copy`. Without rootless Docker, say who you are in `.env`: `WOMA_ALERTS_USER=` with the numbers of `id -u` and `id -g`, such as `1000:1000`. Do not open the folder to others |
 
 ## Checks
 

@@ -14,9 +14,15 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MAX_MESSAGE_BYTES, readAlertFolder } from '../../src/discovery/alerts';
-import { copyAlerts } from '../../src/personal/alerts-copy';
+import {
+  copyAlerts,
+  FRESH_MS,
+  lookOnce,
+  readCopiedAlerts,
+  stopSeen,
+} from '../../src/personal/alerts-copy';
 
 let dir: string;
 let mail: string;
@@ -76,10 +82,147 @@ it('gives away nothing that a link points to, and discovery counts what could no
   copyAlerts(mail, copy);
   expect(await readAlertFolder(copy)).toMatchObject({ unreadable: 2 });
 });
-it('says so when the folder is not there, and keeps the last copy', () => {
-  put('new/a');
+it('notices another text of the same size and date, and one that was closed again', async () => {
+  const when = 1_700_000_000;
+  put('new/a', 'first');
+  put('new/b', 'other');
+  for (const n of ['a', 'b']) utimesSync(join(mail, 'new', n), when, when);
   copyAlerts(mail, copy);
-  rmSync(mail, { recursive: true });
+  writeFileSync(join(mail, 'new/a'), 'Subject: x\r\n\r\nother');
+  utimesSync(join(mail, 'new/a'), when, when);
+  copyAlerts(mail, copy);
+  expect(readFileSync(join(copy, 'new/a'), 'utf8')).toContain('other');
+  chmodSync(join(mail, 'new/b'), 0);
+  copyAlerts(mail, copy);
+  expect([statSync(join(copy, 'new/b')).size, mode('new/b')]).toEqual([0, 0]);
+  expect(await readAlertFolder(copy)).toMatchObject({ status: 'partial', unreadable: 1 });
+});
+it('counts a part of the folder that is closed, and fails when all of it is', () => {
+  put('new/a');
+  put('cur/b');
+  copyAlerts(mail, copy);
+  chmodSync(join(mail, 'cur'), 0);
+  expect(copyAlerts(mail, copy)).toBe(1);
+  expect(readdirSync(copy)).toEqual(['new']);
+  chmodSync(join(mail, 'cur'), 0o700);
+  // It can be listed, but nothing in it can be looked at.
+  chmodSync(mail, 0o600);
   expect(() => copyAlerts(mail, copy)).toThrow();
-  expect(readdirSync(join(copy, 'new'))).toEqual(['a']);
+  chmodSync(mail, 0o700);
+});
+
+describe('stop', () => {
+  it('is asked before each message is read, and again before its copy appears', () => {
+    put('new/a');
+    put('new/b');
+    // For every time it is asked: on from then on. Nothing more appears after it.
+    for (let n = 1; ; n++) {
+      rmSync(copy, { recursive: true });
+      mkdirSync(copy);
+      let asked = 0;
+      let shown: string[] | null = null;
+      const all = () => (existsSync(join(copy, 'new')) ? readdirSync(join(copy, 'new')) : []);
+      const said = lookOnce(mail, copy, () => {
+        if (++asked < n) return false;
+        shown = all().filter((f) => !f.startsWith('.'));
+        return true;
+      });
+      if (shown === null) {
+        expect(asked).toBeGreaterThanOrEqual(6);
+        expect(said).toContain('is read');
+        break;
+      }
+      expect([n, said, all()]).toEqual([n, 'stop is on, so no mail is read', shown]);
+      expect(existsSync(join(copy, '.state'))).toBe(false);
+    }
+  });
+  it('counts as on when it cannot be seen', () => {
+    const at = join(dir, 'run');
+    mkdirSync(at);
+    expect(stopSeen(join(at, 'STOP'))).toBe(false);
+    writeFileSync(join(at, 'STOP'), '');
+    expect(stopSeen(join(at, 'STOP'))).toBe(true);
+    rmSync(join(at, 'STOP'));
+    chmodSync(at, 0);
+    expect(stopSeen(join(at, 'STOP'))).toBe(true);
+    chmodSync(at, 0o700);
+  });
+});
+
+describe('what discovery takes for the mailbox', () => {
+  const never = () => false;
+  let slept: number;
+  const reads = (during: () => void = () => undefined) => {
+    slept = 0;
+    return readCopiedAlerts(copy, during, async (ms) => void (slept += ms));
+  };
+  const aged = (ms: number) => {
+    const f = join(copy, '.state');
+    const s = JSON.parse(readFileSync(f, 'utf8')) as { at: number };
+    writeFileSync(f, JSON.stringify({ ...s, at: Date.now() - ms }));
+  };
+  it('is a copy that is new and went well', async () => {
+    put('new/a');
+    lookOnce(mail, copy, never);
+    expect(await reads()).toMatchObject({ status: 'ok', messages: [{}] });
+    expect(slept).toBe(0);
+    aged(FRESH_MS - 5_000);
+    expect(await reads()).toMatchObject({ status: 'ok' });
+  });
+  it('is not an old copy, and not one from a time to come', async () => {
+    put('new/a');
+    lookOnce(mail, copy, never);
+    for (const by of [FRESH_MS, -FRESH_MS - 5_000]) {
+      aged(by);
+      expect(await reads()).toMatchObject({ status: 'failed', messages: [], newest: null });
+      expect(slept).toBe(15_000);
+    }
+  });
+  it('is not a folder that nobody copies into, or whose record is broken', async () => {
+    expect(await reads()).toMatchObject({ status: 'missing' });
+    writeFileSync(join(copy, '.state'), '{');
+    expect(await reads()).toMatchObject({ status: 'failed' });
+  });
+  it('fails with the mail folder and comes back with it', async () => {
+    put('new/a');
+    lookOnce(mail, copy, never);
+    chmodSync(mail, 0);
+    expect(lookOnce(mail, copy, never)).toContain('cannot be read (EACCES)');
+    expect(readdirSync(copy)).toEqual(['.state']);
+    expect(await reads()).toMatchObject({ status: 'failed', messages: [] });
+    chmodSync(mail, 0o700);
+    lookOnce(mail, copy, never);
+    expect(await reads()).toMatchObject({ status: 'ok', messages: [{}] });
+  });
+  it('fails when that happens while it is read, and says so of a part', async () => {
+    put('new/a');
+    lookOnce(mail, copy, never);
+    const gone = () => {
+      renameSync(mail, `${mail}-gone`);
+      lookOnce(mail, copy, never);
+    };
+    let once = false;
+    expect(
+      await reads(() => {
+        if (!once) gone();
+        once = true;
+      }),
+    ).toMatchObject({ status: 'failed', messages: [] });
+    renameSync(`${mail}-gone`, mail);
+    chmodSync(join(mail, 'cur'), 0);
+    lookOnce(mail, copy, never);
+    expect(await reads()).toMatchObject({ status: 'partial', closed: 1, messages: [{}] });
+    chmodSync(join(mail, 'cur'), 0o700);
+  });
+  it('gets a moment to be made again after resume', async () => {
+    put('new/a');
+    lookOnce(mail, copy, never);
+    aged(FRESH_MS * 2);
+    const r = await readCopiedAlerts(
+      copy,
+      () => undefined,
+      async () => void lookOnce(mail, copy, never),
+    );
+    expect(r).toMatchObject({ status: 'ok', messages: [{}] });
+  });
 });
