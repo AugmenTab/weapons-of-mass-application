@@ -6,7 +6,14 @@ import {
   type leads as Leads,
   type TenantHandle,
 } from '@wma/db';
-import { createLiveClient, readPosting, type CodexPort, type StructuredLlm } from '@wma/llm';
+import {
+  createLiveClient,
+  planUse,
+  readPosting,
+  type CodexPort,
+  type PlanUse,
+  type StructuredLlm,
+} from '@wma/llm';
 import { tidyIssues, type InferenceReason, type ReplyIssue } from '@wma/shared';
 
 /**
@@ -59,6 +66,45 @@ const MAX_TEXT = 40_000;
 export function runLimit(most: number): () => boolean {
   let left = most;
   return () => left > 0 && left-- > 0;
+}
+
+/** What a run used, as Codex and the account tell it: tokens, and the plan before and after. */
+export function countingUse(port: CodexPort) {
+  const tokens = { calls: 0, unknown: 0, input: 0, output: 0 };
+  let first: PlanUse[] | null = null;
+  const watched: CodexPort = {
+    async account(...a) {
+      const seen = await port.account(...a);
+      if (seen) first ??= planUse(seen.limits);
+      return seen;
+    },
+    async run(...a) {
+      const r = await port.run(...a);
+      tokens.calls++;
+      if (r.ok && r.usage) {
+        tokens.input += r.usage.input_tokens + r.usage.cache_read_input_tokens;
+        tokens.output += r.usage.output_tokens;
+      } else tokens.unknown++;
+      return r;
+    },
+  };
+  return {
+    port: watched,
+    /** Looks at the account once more, which is no call to a model. */
+    async report(): Promise<string[]> {
+      if (!tokens.calls) return [];
+      const seen = await port.account().catch(() => null);
+      const told = `${tokens.input} in, ${tokens.output} out`;
+      const used = (seen ? planUse(seen.limits) : []).map((w) => {
+        const was = first?.find((f) => f.minutes === w.minutes)?.percent;
+        return `${w.minutes / 60} hours ${was ?? '?'}% > ${w.percent}%`;
+      });
+      return [
+        `tokens           ${told}${tokens.unknown ? `, not told for ${tokens.unknown} calls` : ''}`,
+        `plan used        ${used.join(', ') || 'not told'}`,
+      ];
+    },
+  };
 }
 
 /** The client for one text, or one employer: its calls are counted against the owner's permission and tied to it. */
@@ -133,11 +179,9 @@ export async function readOpenPostings(
   const { deps, today } = options;
   const operations = operationStore(h, userId);
   let read = 0;
-  const open = await leads.openLeads(h, userId, deps);
-  if (options.only && !open.some((l) => l.id === options.only))
-    return { ...run, ended: 'not_open' };
+  const open = await leads.openLeads(h, userId, deps, options.only);
+  if (options.only && !open.length) return { ...run, ended: 'not_open' };
   for (const lead of open) {
-    if (options.only && lead.id !== options.only) continue;
     const texts = await leads.unreadTexts(h, userId, lead.id);
     if (!texts.length) continue;
     for (const t of texts) await leads.readByRules(h, userId, t.basis.observation_id);

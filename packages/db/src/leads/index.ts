@@ -522,11 +522,18 @@ export async function readByRules(
   );
 }
 
-/** Leads that are still open, the most promising first. */
-export async function openLeads(h: TenantHandle, userId: string, deps: LeadDeps) {
+/**
+ * Leads that are still open, the most promising first. One of a posting that was applied for, or
+ * that is here twice, is not among them. With `named` it is that lead alone, repeat or not: to read
+ * a posting is not to apply for it, and nothing about the repeat changes.
+ */
+export async function openLeads(h: TenantHandle, userId: string, deps: LeadDeps, named?: string) {
   const level = { higher: 0, normal: 1, lower: 2, none: 3 };
   return (await listLeads(h, userId, deps))
-    .filter((l) => l.latest?.effective.action === 'review' && !l.latest.duplicate)
+    .filter(
+      (l) =>
+        l.latest?.effective.action === 'review' && (named ? l.id === named : !l.latest.duplicate),
+    )
     .sort((a, b) => {
       const [p, q] = [a.latest!.priority, b.latest!.priority];
       return (

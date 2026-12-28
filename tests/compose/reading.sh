@@ -90,7 +90,7 @@ check 'the named pages are collected, and one that is not there is said' '~Alder
 check 'asked again so soon, nothing is collected' '~nothing to collect' "$(dc run --rm -T discovery research </dev/null)"
 check 'collected pages wait, and research decides nothing' '~standard off.*Alder Example: 3 pages, 0 statements, collected/1' "$(said research)"
 evaluation "${PERMIT[@]}" >/dev/null
-check 'then they are read' '~employers 1 read ended every collected page was read' "$(said employers)"
+check 'then they are read' '~employers 1 read tokens [0-9]+ in, [0-9]+ out plan used 5 hours 2% > 2%, 168 hours 7% > 7% ended every collected page was read' "$(said employers)"
 check 'which is on record for the employer, not for a posting' 2 "$(sql 'select count(*) from inference_calls where dossier_id is not null and observation_id is null')"
 seen=$(give research-compare <<<"$STANDARD"); digest=$(grep -oE '[0-9a-f]{64}' <<<"$seen" | head -1)
 check 'a standard can be compared before it counts' '~nothing was changed' "$seen"

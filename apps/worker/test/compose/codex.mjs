@@ -18,11 +18,15 @@ appendFileSync(`${home}/calls`, `${args[0]}\n`);
 if (args[0] === 'app-server') {
   const account = how.signed_in ? { type: 'chatgpt', planType: 'plus' } : null;
   const credits = { hasCredits: false, unlimited: false, balance: how.balance ?? '0' };
+  const windows = {
+    primary: { usedPercent: 2, windowDurationMins: 300 },
+    secondary: { usedPercent: 7, windowDurationMins: 10080 },
+  };
   createInterface({ input: process.stdin }).on('line', (l) => {
     const { id } = JSON.parse(l);
     if (id === 1) event({ id, result: {} });
     if (id === 2) event({ id, result: { account, requiresOpenaiAuth: true } });
-    if (id === 3 && account) event({ id, result: { rateLimits: { credits } } });
+    if (id === 3 && account) event({ id, result: { rateLimits: { credits, ...windows } } });
     if (id === 3 && !account) event({ id, error: { code: -1, message: 'sign in' } });
   });
 } else if (args[0] === 'exec') {

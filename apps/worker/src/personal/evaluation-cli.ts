@@ -12,7 +12,7 @@ import {
   researchOn,
   researchStatus,
 } from './research/commands';
-import { liveClient, readOpenPostings, runLimit } from './semantic';
+import { countingUse, liveClient, readOpenPostings, runLimit } from './semantic';
 
 export class EvaluationError extends Error {
   override name = 'EvaluationError';
@@ -207,7 +207,8 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
     const permitted = s.permission.model;
     // One limit for the whole run, over every posting or employer in it.
     const mayCall = runLimit(whole(o.calls, 'calls', inference.MOST_CALLS, inference.MOST_CALLS));
-    const port = codexAt(CODEX_URL);
+    const use = countingUse(codexAt(CODEX_URL));
+    const { port } = use;
     const deps = { now };
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: at.timezone }).format(now());
     const until = new Date(Date.now() + whole(o.minutes, 'minutes', 600, 30) * 60_000);
@@ -227,6 +228,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
         );
         out(`employers        ${list(r.outcomes)}`);
         showIssues(r.issues);
+        (await use.report()).forEach(out);
         out(`ended            ${r.ended?.replaceAll('_', ' ') ?? 'every collected page was read'}`);
         return r.ended === null || r.ended === 'enough_for_now' ? 0 : 1;
       }
@@ -253,6 +255,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       out(`claims           ${r.held} of ${r.claims} confirmed`);
       out(`evaluations      ${list(r.changes)}`);
       r.leads.forEach((l) => out(`  ${l.id} ${l.before} > ${l.after}, ${l.facts} facts`));
+      (await use.report()).forEach(out);
       out(
         `ended            ${r.ended?.replaceAll('_', ' ') ?? 'every open posting was looked at'}`,
       );

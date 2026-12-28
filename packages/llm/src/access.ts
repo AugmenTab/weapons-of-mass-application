@@ -44,6 +44,21 @@ const Limits = z.object({
   rateLimitsByLimitId: z.record(z.string(), Bucket).nullish(),
 });
 
+/** How much of one window of the plan is used, in percent. */
+export interface PlanUse {
+  minutes: number;
+  percent: number;
+}
+const Window = z.object({ usedPercent: z.number(), windowDurationMins: z.number() });
+/** The windows of the plan, as the account tells them. One it does not describe is left out. */
+export function planUse(limits: unknown): PlanUse[] {
+  const own = z.object({ rateLimits: z.record(z.string(), z.unknown()) }).safeParse(limits).data;
+  return ['primary', 'secondary'].flatMap((k) => {
+    const w = Window.safeParse(own?.rateLimits[k]).data;
+    return w ? [{ minutes: w.windowDurationMins, percent: w.usedPercent }] : [];
+  });
+}
+
 /** Plans of one person. A workspace may pay from a pool that this account does not show. */
 const PERSONAL = new Set(['free', 'go', 'plus', 'pro', 'prolite']);
 /** A balance can change at any time, so it only counts for the run right after it. */

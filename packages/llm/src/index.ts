@@ -3,7 +3,13 @@ export * from './types';
 export { createLlmClient, type LlmClientOptions } from './client';
 export { createLiveClient, type CodexPort, type LivePermission } from './live';
 export { askAccount, codexAt, codexDigest, codexGate, codexService, GATE_NAMES } from './service';
-export { STATEMENT_MS, type AccessSnapshot, type ReloadStatement } from './access';
+export {
+  planUse,
+  STATEMENT_MS,
+  type AccessSnapshot,
+  type PlanUse,
+  type ReloadStatement,
+} from './access';
 export * from './fake';
 export * from './prompts';
 export * from './schema';

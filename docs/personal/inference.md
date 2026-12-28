@@ -52,7 +52,7 @@ set aside although it has a word that often carries a condition. What it does no
 |---|---|
 | `evaluation status` | Where things stand, what waits, and what to do next. Asks nobody |
 | `evaluation proof` | The last decision that rests on what Codex read, with this very image. Ends with 1 if there is none |
-| `evaluation run [--most N] [--minutes N] [--calls N] [--lead ID]` | Reads open postings: 5 of them and for 30 minutes unless you say otherwise. `--calls` limits this one run, beside what the permission and the last 24 hours leave |
+| `evaluation run [--most N] [--minutes N] [--calls N] [--lead ID]` | Reads open postings: 5 of them and for 30 minutes unless you say otherwise. `--calls` limits this one run, beside what the permission and the last 24 hours leave. `--lead` reads that posting alone, also one you applied for, which stays marked as such. At the end it shows the tokens and how much of your plan was used before and after, as far as Codex tells |
 | `evaluation employers [--most N] [--minutes N] [--calls N]` | Reads collected pages about employers, one employer unless you say otherwise. See [employer-research.md](employer-research.md) |
 | `evaluation resume` | Tries once more what failed or ran out of usage |
 | `evaluation disable` | Ends the permission. `admin stop` also ends a call that is under way |

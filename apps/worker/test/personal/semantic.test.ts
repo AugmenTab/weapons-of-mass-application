@@ -1,10 +1,10 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { inference, leads, schema } from '@wma/db';
+import { inference, leads, ledger, schema } from '@wma/db';
 import type { AccessSnapshot, CodexPort } from '@wma/llm';
 import { setStopProbe } from '@wma/shared';
 import { pointed, type Extraction } from '@wma/shared/evaluation';
-import { liveClient, readOpenPostings, runLimit } from '../../src/personal/semantic';
+import { countingUse, liveClient, readOpenPostings, runLimit } from '../../src/personal/semantic';
 import { approve } from './approve';
 import { setupEnv, type TestEnv, type TestTenant } from '../helpers';
 
@@ -239,6 +239,27 @@ describe('a posting that rules cannot read in full', () => {
         expect(s).not.toContain(mine);
   });
 
+  it('of a job applied for is left alone, unless it is named, and stays a repeat', async () => {
+    const first = await lead();
+    const { url } = (await leads.getLead(o.handle, o.userId, first.id, deps)).sources[0]!;
+    await ledger.recordActivity(o.handle, o.userId, {
+      idempotency_key: `applied-${first.id}`,
+      classification: { type: 'employment', variant: 'primary' },
+      kind: 'application',
+      new_organization: { display_name: 'Juniper Example' },
+      new_opportunity: { label: 'Tools Engineer', url: url! },
+      facts: { occurred: { precision: 'unknown' }, result: 'submitted' },
+    });
+    expect((await judge(first.id)).result.duplicate).toMatchObject({ kind: 'submitted' });
+    const other = await lead();
+    await allow();
+    const c = codex();
+    expect((await go(c)).leads.map((l) => l.id)).toEqual([other.id]);
+    expect((await go(c, { only: first.id })).leads.map((l) => l.id)).toEqual([first.id]);
+    expect((await judge(first.id)).result.duplicate).toMatchObject({ kind: 'submitted' });
+    expect((await leads.openLeads(o.handle, o.userId, deps)).map((l) => l.id)).toEqual([]);
+  });
+
   it('is not sent when the owner read it, pasted it, or it is far too long', async () => {
     await allow();
     await lead(TEXT, 'manual');
@@ -269,6 +290,59 @@ describe('a posting that rules cannot read in full', () => {
       } as Extraction,
     });
     expect(await judged(l.id)).not.toBe('reject');
+  });
+});
+
+describe('what a run used', () => {
+  const window = (usedPercent: number, windowDurationMins: number) => ({
+    usedPercent,
+    windowDurationMins,
+  });
+  const usage = {
+    input_tokens: 100,
+    output_tokens: 20,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 5,
+  };
+  const port = (replies: unknown[], used: (number | null)[]): CodexPort => ({
+    account: async () => {
+      const u = used.shift();
+      if (u == null) return null;
+      const seen = account();
+      return {
+        ...seen,
+        limits: {
+          rateLimits: { credits: empty, primary: window(u, 300), secondary: window(9, 10080) },
+        },
+      };
+    },
+    run: async () => replies.shift() as never,
+  });
+  it('is what Codex and the account say, before and after', async () => {
+    const use = countingUse(
+      port(
+        [
+          { ok: true, reply: {}, usage },
+          { ok: true, reply: {}, usage: null },
+        ],
+        [1, 2, 4],
+      ),
+    );
+    expect(await use.report()).toEqual([]);
+    await use.port.account();
+    await use.port.run({} as never);
+    await use.port.account();
+    await use.port.run({} as never);
+    expect(await use.report()).toEqual([
+      'tokens           105 in, 20 out, not told for 1 calls',
+      'plan used        5 hours 1% > 4%, 168 hours 9% > 9%',
+    ]);
+  });
+  it('is not made up when the account does not say', async () => {
+    const use = countingUse(port([{ ok: true, reply: {}, usage }], [1, null]));
+    await use.port.account();
+    await use.port.run({} as never);
+    expect((await use.report())[1]).toBe('plan used        not told');
   });
 });
 
