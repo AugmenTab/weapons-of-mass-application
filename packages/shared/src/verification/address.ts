@@ -190,11 +190,23 @@ export function onDomain(url: string | null, domain: string | null): boolean {
   return host === own || host.endsWith(`.${own}`);
 }
 
-/** Whether quoted words contain a link to this tenant. */
-export function namesTenant(quote: string, tenant: string): boolean {
-  return [...quote.matchAll(/(?:https?:\/\/)?((?:[\w-]+\.)+[a-z]{2,}(?:\/[^\s<>"')\]]*)?)/gi)].some(
-    (m) => tenantOf(`https://${m[1]!.replace(/[.,;:]+$/, '')}`) === tenant,
+const linksIn = (quote: string): string[] =>
+  [...quote.matchAll(/(?:https?:\/\/)?((?:[\w-]+\.)+[a-z]{2,}(?:\/[^\s<>"')\]]*)?)/gi)].map(
+    (m) => `https://${m[1]!.replace(/[.,;:]+$/, '')}`,
   );
+/** Whether quoted words contain a link to this tenant. */
+export const namesTenant = (quote: string, tenant: string): boolean =>
+  linksIn(quote).some((url) => tenantOf(url) === tenant);
+
+/** One posting on one shared board, by provider, region, board and number: `greenhouse:acme/42`. */
+export function postingOf(url: string): string | null {
+  const at = boardAddress(url);
+  return at?.posting ? `${at.tenant}/${at.posting}` : null;
+}
+/** Whether quoted words link to this posting, and to no other. */
+export function namesPosting(quote: string, posting: string): boolean {
+  const named = new Set(linksIn(quote).flatMap((url) => postingOf(url) ?? []));
+  return named.size === 1 && named.has(posting);
 }
 
 // ---------------------------------------------------------------------------------------------

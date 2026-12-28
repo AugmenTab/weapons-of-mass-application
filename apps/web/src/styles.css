@@ -908,6 +908,7 @@ fieldset.card legend {
 .facts dd,
 .card-facts dd {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 .card-facts {
   font-size: 0.85rem;

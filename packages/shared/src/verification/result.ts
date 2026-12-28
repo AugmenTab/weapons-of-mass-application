@@ -10,9 +10,10 @@ export const DECISION_SCHEMA = 'woma.decision/1';
  * 6: an empty step in that path makes it another path.
  * 7: the order in which checks and answers were recorded decides which is the newer. Two whose
  * order nobody knows have to agree.
+ * 8: a link on the employer's own site to one posting vouches for that posting.
  * Earlier decisions are shown as they were made. They are not computed again.
  */
-export const DECISION_RULESET = 'verification/7';
+export const DECISION_RULESET = 'verification/8';
 
 /**
  * `verified`: eligible, and every check stands for now. `hold`: the same, but the way to apply is

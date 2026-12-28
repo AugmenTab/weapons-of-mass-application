@@ -10,6 +10,14 @@ import {
   form,
   GOOD,
   html,
+  ID,
+  JOB,
+  JOB_BOARD,
+  JOB_REGISTER,
+  JOB_SITE,
+  JOB_WORLD,
+  jobPage,
+  jobSettings,
   post,
   REGISTER,
   SETTINGS,
@@ -146,6 +154,87 @@ describe('one opening from its board to a verified decision, with nobody’s hel
     expect(same.said).toEqual({ verified: 1 });
     // Read whole, the other text counts and is judged by itself.
     expect((await run({ [BOARD]: [other] })).said).toMatchObject({ open: 1 });
+  });
+});
+
+describe('an employer whose site links to one job and not to its board', () => {
+  const go = (over: Record<string, unknown> = {}) =>
+    run({ ...JOB_WORLD, ...over }, jobSettings('neutral_a'));
+  it('verifies that job, and the other one on the same board stays unverified', async () => {
+    const { said } = await go();
+    expect(said).toEqual({
+      verified: 1,
+      eligible: 1,
+      'needs.board_unverified': 1,
+      'needs.route_unverified': 1,
+      'needs.vacancy_unverified': 1,
+    });
+    const list = await all();
+    const of = async (title: string) =>
+      verification.currentDecision(
+        o.handle,
+        o.userId,
+        list.find((l) => l.label.startsWith(title))!.id,
+        deps,
+      );
+    const d = (await of('Tools Engineer'))!;
+    expect([d.standing, d.result.destination]).toEqual(['verified', JOB]);
+    const rules = await verification.checksByRule(o.handle, o.userId, d.result.opening_id!);
+    expect(rules.filter((c) => c.topic === 'job')).toMatchObject([
+      { rule: 'job-link/1', posting: `lever:rowan/${ID}1`, says: 'listed' },
+    ]);
+    expect((await of('Platform Engineer'))!.standing).toBe('review');
+    // It holds for two weeks at most, and the day after the page is not asked for it again.
+    now = new Date('2026-12-22T14:30:00Z');
+    expect((await go()).said).toMatchObject({ verified: 1 });
+  });
+  it.each<[string, Record<string, unknown>]>([
+    ['the link leads to another posting', { [JOB_SITE]: jobPage(`${JOB.slice(0, -1)}9`) }],
+    [
+      'the link leads to that number on another board',
+      { [JOB_SITE]: jobPage(JOB.replace('rowan', 'rowan-staffing')) },
+    ],
+    [
+      'the link leads to that number elsewhere',
+      { [JOB_SITE]: jobPage(JOB.replace('jobs.lever.co', 'jobs.eu.lever.co')) },
+    ],
+    ['the link names another job', { [JOB_SITE]: jobPage(JOB, 'Sales Lead') }],
+    [
+      'the site warns',
+      { [JOB_SITE]: jobPage(JOB, 'Tools Engineer', '<p>Beware of fake jobs.</p>') },
+    ],
+    [
+      'the site moved to another domain',
+      {
+        [JOB_SITE]: new Response(null, {
+          status: 302,
+          headers: { location: 'https://other.example/' },
+        }),
+      },
+    ],
+    [
+      'nobody else confirms who the employer is',
+      { [JOB_REGISTER]: html('<p>Nothing was found.</p>') },
+    ],
+    [
+      'something is found under a principle',
+      { 'watch.example.org/rowan.example': html('<p>3 entries were found for rowan.example.</p>') },
+    ],
+  ])('verifies nothing when %s', async (_n, over) => {
+    expect((await go(over)).said.verified).toBeUndefined();
+  });
+  it('a job that its board no longer lists is not verified by an old link', async () => {
+    await go();
+    now = new Date('2026-12-29T14:30:00Z');
+    const { said } = await go({ [JOB_BOARD]: [] });
+    expect(said.verified).toBeUndefined();
+    const d = await verification.currentDecision(
+      o.handle,
+      o.userId,
+      (await all()).find((l) => l.label.startsWith('Tools Engineer'))!.id,
+      deps,
+    );
+    expect(d!.standing).not.toBe('verified');
   });
 });
 
@@ -724,7 +813,7 @@ describe('the owner’s word', () => {
     expect(again.standing).toBe('review');
     // Later that day the pages are read again, and not taken from what the earlier reader kept.
     await env.owner.query(
-      `update lead_attempts set request_key = replace(request_key, 'page6.', 'page5.') where user_id = $1`,
+      `update lead_attempts set request_key = replace(request_key, 'page7.', 'page5.') where user_id = $1`,
       [o.userId],
     );
     now = new Date('2026-12-21T16:30:00Z');

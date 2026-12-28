@@ -66,7 +66,7 @@ const finding = {
 };
 const decision = {
   schema: 'woma.decision/1',
-  ruleset: 'verification/7',
+  ruleset: 'verification/8',
   as_of: '2026-12-21',
   outcome: 'review',
   review: 'owner_choice',
@@ -139,6 +139,7 @@ describe('verification panel', () => {
   it('has a working form for every check the contract knows', () => {
     const filler: Record<string, unknown> = {
       tenant: 'greenhouse:juniper',
+      posting: 'greenhouse:juniper/42',
       url: BOARD,
       category: 'glass_trade',
     };

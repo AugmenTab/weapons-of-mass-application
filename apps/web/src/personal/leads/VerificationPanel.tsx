@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { tenantOf, type Topic } from '@wma/shared/verification';
+import { postingOf, tenantOf, type Topic } from '@wma/shared/verification';
 import { errorMessage } from '../../api';
 import { Choice, FieldInput, Text } from '../profile/ItemForm';
 import { words } from '../profile/fields';
@@ -535,7 +535,9 @@ function CheckForm({
               setValues(
                 t === 'board'
                   ? { ...TOPICS[t].blank, tenant: (url && tenantOf(url)) ?? '' }
-                  : TOPICS[t].blank,
+                  : t === 'job'
+                    ? { ...TOPICS[t].blank, posting: (url && postingOf(url)) ?? '' }
+                    : TOPICS[t].blank,
               );
             }}
           >

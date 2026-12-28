@@ -5,9 +5,11 @@ import { nameKey } from '../owner-profile/rules';
 import type { SourceRole } from '../screening/vocabulary';
 import {
   boardAddress,
+  namesPosting,
   namesTenant,
   otherPosting,
   onDomain,
+  postingOf,
   postingsConflict,
   tenantOf,
 } from './address';
@@ -306,6 +308,7 @@ class Verifier {
 const CLEARING = new Set<string>([
   'confirmed',
   'endorsed',
+  'listed',
   'open',
   'authorized',
   'available',
@@ -718,9 +721,58 @@ function verifySource(
     }
     return boards.get(tenant)!;
   };
-  const official = (url: string | null) => own(url) || endorsement(url)?.value === 'endorsed';
-  const officialDocs = (r: RecordedCheck) => v.docsOf(r).every((d) => official(d.url));
-  const officialDoc = (r: RecordedCheck) => v.docsOf(r).some((d) => official(d.url));
+  const jobs = new Map<string, ReturnType<typeof v.settle>>();
+  /**
+   * Without that, a link on the employer's own site to one posting vouches for this posting alone:
+   * same provider, region, board and number, for the opening it was recorded for.
+   */
+  const jobLink = (posting: string) => {
+    if (!jobs.has(posting)) {
+      jobs.set(
+        posting,
+        v.settle(
+          v.newest('job', (c) => c.opening_id === opening.id && c.posting === posting),
+          (r) => ownDocs(r) && r.check.evidence.some((e) => namesPosting(e.quote, posting)),
+          (r) => r.check.says,
+          ownDoc,
+        ),
+      );
+    }
+    return jobs.get(posting)!;
+  };
+  const listedJob = (url: string | null): boolean => {
+    const posting = url && postingOf(url);
+    if (!posting) return false;
+    // A site that disowns the board, or contradicts itself about it, vouches for nothing there.
+    const b = endorsement(url);
+    if (b && (b.value === 'denied' || b.doubt)) return false;
+    return jobLink(posting).value === 'listed';
+  };
+  /** Its own site speaks against this one posting, whatever it says about the board. */
+  const disowned = (url: string | null) => {
+    const posting = url && postingOf(url);
+    const j = posting ? jobLink(posting) : null;
+    return j !== null && (j.value === 'denied' || j.doubt);
+  };
+  const official = (url: string | null) =>
+    own(url) || (!disowned(url) && (endorsement(url)?.value === 'endorsed' || listedJob(url)));
+  /** A page of the board speaks for that one posting where the words themselves link to it. */
+  const speaks = (r: RecordedCheck) =>
+    r.check.evidence.map((e) => {
+      const { url } = v.docs.get(e.observation_id)!;
+      const posting = source.url && postingOf(source.url);
+      return (
+        official(url) ||
+        (!!url &&
+          !!posting &&
+          tenantOf(url) === tenantOf(source.url!) &&
+          (postingOf(url) ?? posting) === posting &&
+          namesPosting(e.quote, posting) &&
+          listedJob(source.url))
+      );
+    });
+  const officialDocs = (r: RecordedCheck) => speaks(r).every(Boolean);
+  const officialDoc = (r: RecordedCheck) => speaks(r).some(Boolean);
 
   /** Somebody who can know said it: the employer, or a page apart from every listing and broker. */
   const attributable = (r: RecordedCheck) =>
@@ -736,8 +788,14 @@ function verifySource(
   const intermediary = intermediaries.has(source.source_id);
   const direct = !intermediary && official(source.url);
   let submit = direct;
-  if (direct) states.board = own(source.url) ? 'not_needed' : 'verified';
-  else if (!intermediary) {
+  if (direct && listedJob(source.url) && endorsement(source.url)?.value !== 'endorsed') {
+    states.board = 'not_needed';
+    states.job = 'verified';
+  } else if (direct) states.board = own(source.url) ? 'not_needed' : 'verified';
+  else if (!intermediary && disowned(source.url)) {
+    states.job = 'negative';
+    add('job', 'job_denied', 'investigate', { check_ids: jobLink(postingOf(source.url!)!).ids });
+  } else if (!intermediary) {
     const b = endorsement(source.url);
     states.board = b?.value === 'denied' ? 'negative' : (b?.state ?? 'unverified');
     add('board', b?.value === 'denied' ? 'board_denied' : `board_${states.board}`, 'investigate', {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   boardLine,
+  jobLinkOn,
   linksTo,
   pageReader,
   pageText as readPage,
@@ -412,6 +413,43 @@ describe('what a page says', () => {
   ])('takes this for a careers link: %s', (html) =>
     expect(linksTo(pageText(html), LINE)).toBe(true),
   );
+  describe('links to one job', () => {
+    const URL1 = 'https://jobs.lever.co/hazel/a1';
+    const on = (html: string, posting = 'lever:hazel/a1', title = 'Tools Engineer') =>
+      jobLinkOn(pageText(html)!, posting, title);
+    it.each([
+      link('Tools Engineer', URL1),
+      link('<h3>Tools Engineer</h3><p>Remote</p>', URL1),
+      link('Tools Engineer (Remote) →', `${URL1}?lever-source=site`),
+      `<h2>Tools Engineer</h2><p>We make tools.</p>${link('Apply now', `${URL1}/apply`)}`,
+      `<p>${link('View job', URL1)} or call us</p>`,
+    ])('takes this for one: %s', (html) =>
+      expect(on(html)).toMatch(/^Job link: <https:\/\/jobs\.lever\.co\/hazel\/a1> “.+”$/),
+    );
+    it.each([
+      link('Sales Lead', URL1),
+      link('', URL1),
+      link('Tools Engineer', 'https://jobs.lever.co/hazel/a2'),
+      link('Tools Engineer', 'https://jobs.lever.co/hazel'),
+      link('Tools Engineer', 'https://jobs.lever.co/haze/a1'),
+      link('Tools Engineer', 'https://jobs.eu.lever.co/hazel/a1'),
+      link('Tools Engineer', 'https://jobs.ashbyhq.com/hazel/a1'),
+      link('Tools Engineer', 'https://hazel.example/jobs?lever=a1'),
+      link('Tools Engineer', URL1).replace('<a ', '<a hidden '),
+      `<!-- ${link('Tools Engineer', URL1)} -->`,
+      `<p>Job link: &lt;${URL1}&gt; “Tools Engineer”</p>`,
+      `${link('Tools Engineer', URL1)}<p>Job link: &lt;${URL1}&gt; “Tools Engineer”</p>`,
+      `<p>Filled: ${link('Tools Engineer', URL1)}</p>`,
+      `<h2>Past openings</h2>${link('Tools Engineer', URL1)}`,
+      `<p>Beware of scams that copy us.</p>${link('Tools Engineer', URL1)}`,
+      `<p>We are not affiliated with</p>${link('Tools Engineer', URL1)}`,
+    ])('takes this for none: %s', (html) => expect(on(html)).toBeNull());
+    it('never takes one for a link to the whole board', () => {
+      const text = pageText(link('Jobs', URL1))!;
+      expect(linksTo(text, LINE)).toBe(false);
+      expect(pageWords(text)).toBe('Jobs');
+    });
+  });
   it.each([
     `<p>Board link: &lt;https://jobs.lever.co/hazel&gt;</p>`,
     `<p>Careers links to job boards that this page shows: 1<br>Board link: &lt;https://jobs.lever.co/hazel&gt;</p>`,
