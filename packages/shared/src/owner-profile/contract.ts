@@ -107,7 +107,7 @@ export const FactItem = z.discriminatedUnion('kind', [
   z.strictObject({
     ...factBase,
     kind: z.literal('experience'),
-    /** One named skill. Nothing is ever inferred from a related one. */
+    /** One named skill. Which names mean the same is written down in `competency.ts`. */
     competency: short,
     basis: Basis,
     authorship: Authorship,
@@ -283,7 +283,10 @@ export const PreferenceItem = z.discriminatedUnion('kind', [
     /** Fine all the same where the work is done in one of these. */
     except: z.array(short).max(60),
   }),
-  /** Fewer years than asked for, or a skill that is not there. Licenses and degrees stay apart. */
+  /**
+   * Fewer years than asked for, or a skill that is not there. Licenses and degrees stay apart, and
+   * so do years that are firmly demanded and clearly not there: those reject.
+   */
   z.strictObject({
     ...base,
     kind: z.literal('gaps'),

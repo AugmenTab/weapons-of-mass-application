@@ -389,6 +389,21 @@ describe('pointing at words', () => {
       why: Object.keys(r.refused),
     };
   };
+  it.each([
+    ['You have less than two years of engineering experience.', false],
+    ['Up to 2 years of experience.', false],
+    ['No less than two years of experience.', true],
+    ['At least two years of experience, under a senior engineer.', true],
+    ['2 years of experience.', true],
+  ])('an upper limit is no demand: %s', (line, kept) => {
+    const years = {
+      kind: 'requirement',
+      strength: 'required',
+      needs: { test: 'experience', competency: null, months: 24, wording: 'at_least' },
+    };
+    const said = point(line, 1, line.split(' ').length, years);
+    expect([said.cited !== null, said.why]).toEqual([kept, kept ? [] : ['words_take_it_back']]);
+  });
   it.each<[string, string, string]>([
     ['a bullet', '- Knows Haskell, and C++.', '- {1}Knows {2}Haskell, {3}and {4}C++.'],
     ['joined words', 'Full-stack Go/Java', '{1}Full-{2}stack {3}Go/{4}Java'],

@@ -95,6 +95,36 @@ describe('evaluations saved before what a model read could count', () => {
   });
 });
 
+describe('evaluations saved before skills were known by other names', () => {
+  const rows = readFileSync(new URL('./saved/evaluation-9.jsonl', import.meta.url), 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l) as { name: string; input: EvaluateInput; result: EvaluationResult });
+  it.each(rows.map((s) => [s.name, s] as const))('compute again exactly: %s', (_n, s) => {
+    expect(JSON.parse(JSON.stringify(evaluateLead(s.input, 'evaluation/9')))).toEqual(s.result);
+  });
+  it('judged anew, a clear lack of years rejects and another name is understood', () => {
+    expect(
+      Object.fromEntries(
+        rows.map((s) => [s.name, [s.result.action, evaluateLead(s.input).action]]),
+      ),
+    ).toEqual({
+      'eight years, sixty months recorded, gaps: no rule': ['reject', 'reject'],
+      'eight years, sixty months recorded, gaps: accept': ['continue', 'reject'],
+      'eight years, sixty months recorded, gaps: review': ['review', 'reject'],
+      'eight years of Haskell, gaps: no rule': ['reject', 'reject'],
+      'eight years of Haskell, gaps: accept': ['continue', 'reject'],
+      'eight years of Haskell, gaps: review': ['review', 'reject'],
+      'another spelling of a vetoed name, gaps: no rule': ['review', 'reject'],
+      'another spelling of a vetoed name, gaps: accept': ['review', 'reject'],
+      'another spelling of a vetoed name, gaps: review': ['review', 'reject'],
+      'another name of a recorded skill, gaps: no rule': ['review', 'continue'],
+      'another name of a recorded skill, gaps: accept': ['continue', 'continue'],
+      'another name of a recorded skill, gaps: review': ['review', 'continue'],
+    });
+  });
+});
+
 describe('evaluations saved by the earlier rules', () => {
   it.each(saved.map((s) => [s.name, s] as const))('compute again exactly: %s', (_n, s) => {
     expect(JSON.parse(JSON.stringify(Extraction.parse(s.extraction)))).toEqual(s.extraction);
@@ -109,7 +139,7 @@ describe('evaluations saved by the earlier rules', () => {
       const r = again(s);
       expect([s.extraction.producer, r.ruleset, r.action]).toEqual([
         'plain-rules/1',
-        'evaluation/9',
+        'evaluation/10',
         'review',
       ]);
       expect(r.sources[0]!.findings.map((f) => f.code)).toContain('not_checked_by_owner');

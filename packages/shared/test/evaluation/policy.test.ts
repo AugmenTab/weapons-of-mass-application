@@ -271,6 +271,105 @@ describe('gaps, clearance and service', () => {
     expect([leaf.status, leaf.code]).toEqual(['unknown', 'time_not_recorded']);
     expect(codes(r)).toContain('time_not_recorded');
   });
+  describe('years that are firmly demanded and clearly not there', () => {
+    // The fictional owner has sixty months of paid engineering, all of them in Haskell.
+    const need = (competency: string | null, months: number, strength?: 'preferred' | 'unclear') =>
+      fact.need(fact.years(competency, months), strength ?? 'required');
+    const of = (...lines: Line[]) => outcome(HOME, ...lines);
+    it('reject, though ordinary gaps are accepted', () => {
+      expect(of(['7+ years of software engineering', need(null, 84)])).toEqual([
+        'reject',
+        ['time_short'],
+      ]);
+      expect(of(['8 years of Haskell', need('Haskell', 96)])[0]).toBe('reject');
+      expect(of(['7+ years as a software engineer', need('software engineering', 84)])[0]).toBe(
+        'reject',
+      );
+    });
+    it('under a year short is an ordinary gap, and so is what is preferred, typical or unclear', () => {
+      expect(of(['71 months', need(null, 71)])[0]).toBe('continue');
+      expect(of(['73 months', need(null, 73)])[0]).toBe('reject');
+      expect(of(['8 years, ideally', need(null, 96, 'preferred')])[0]).toBe('continue');
+      expect(of(['8 years', need(null, 96, 'unclear')])[0]).toBe('continue');
+      expect(of(['Typically 8', fact.need(fact.years(null, 96, 'typical'))])[0]).toBe('continue');
+    });
+    it('a profile that says nothing about a skill proves no lack of it', () => {
+      expect(of(['10 years of Java', need('Java', 120)])).toEqual(['continue', []]);
+      expect(of(['10 years of data engineering', need('data engineering', 120)])[0]).toBe(
+        'continue',
+      );
+    });
+    it('another way in keeps the job open, and a second demand does not', () => {
+      const by = (op: 'any' | 'all', other: Fact) =>
+        run(
+          {
+            lines: [
+              TITLE,
+              WHO,
+              HOME,
+              ['8 years', { ...need(null, 96), id: 'y' }],
+              ['or', { ...other, id: 'o' }],
+            ],
+            groups: [{ id: 'g', op, strength: 'required', members: ['y', 'o'] }],
+          },
+          { items: owner() },
+        ).action;
+      expect(by('any', need('Haskell', 36))).toBe('continue');
+      expect(by('any', need('Java', 36))).toBe('continue');
+      expect(by('any', need('Haskell', 96))).toBe('reject');
+      expect(by('all', need('Haskell', 36))).toBe('reject');
+    });
+    it('are an accepted gap where agents do the work and may, and only there', () => {
+      const line: Line = ['8 years', need(null, 96)];
+      const led: Line = ['Agents implement', fact.ai('agent_implementation')];
+      const may: Line = ['You delegate to them', fact.ai('delegation_permitted')];
+      expect(of(line, led, may)[0]).toBe('continue');
+      expect(of(line, led)[0]).toBe('reject');
+      expect(of(line, ['We build AI products', fact.ai('ai_product')])[0]).toBe('reject');
+      expect(of(line, led, may, ['You repair it by hand', fact.ai('independent_repair')])[0]).toBe(
+        'reject',
+      );
+    });
+    it('are cited with what the same line demands besides', () => {
+      const text = '7+ years of software engineering building distributed systems at scale';
+      const dist = fact.need({
+        test: 'skill',
+        competency: 'distributed systems',
+        level: 'proficient',
+      });
+      const both = judge([HOME, [text, need(null, 84), dist]]);
+      const f = both.sources[0]!.findings.find((q) => q.effect === 'reject')!;
+      expect([f.code, f.evidence.length]).toEqual(['time_short', 2]);
+      const apart = judge([HOME, ['7+ years', need(null, 84)], ['Distributed systems', dist]]);
+      expect(apart.sources[0]!.findings.find((q) => q.effect === 'reject')!.evidence).toHaveLength(
+        1,
+      );
+      // The same demand for systems, without the years, is an ordinary gap.
+      expect(judge([HOME, [text, dist]]).action).toBe('continue');
+    });
+  });
+  it('knows a skill, and a veto on it, by its other names', () => {
+    const by = (name: string) => outcome(HOME, [`${name} by hand`, fact.tech(name, 'hand_coding')]);
+    const veto = [
+      ...RULES,
+      {
+        ...known,
+        id: 'nogo',
+        kind: 'stack',
+        technology: 'Go',
+        interest: 'unwanted',
+        veto_hand_coding: true,
+        veto_required_learning: true,
+      },
+    ];
+    const r = run(
+      { lines: [TITLE, WHO, HOME, ['Golang by hand', fact.tech('Golang', 'hand_coding')]] },
+      { items: owner(veto) },
+    );
+    const f = r.sources[0]!.findings.find((q) => q.code === 'vetoed_hand_coding')!;
+    expect([r.action, f.profile_ids]).toEqual(['reject', ['nogo']]);
+    expect(by('Haskell development')[0]).toBe('continue');
+  });
   it('leaves licenses, degrees and people who served apart from gaps', () => {
     const need = (needs: Parameters<typeof fact.need>[0]) =>
       outcome(HOME, ['Needed', fact.need(needs)]);
@@ -314,7 +413,7 @@ describe('rules that are not there, or are only a draft', () => {
   ];
   const old = owner(RULES.filter((x) => ['location', 'exclusions'].includes(x.kind)));
   const strip = (r: unknown) =>
-    JSON.parse(JSON.stringify(r).replaceAll('evaluation/9', 'evaluation/6'));
+    JSON.parse(JSON.stringify(r).replaceAll('evaluation/10', 'evaluation/6'));
   it('without one, an older profile is judged exactly as before', () => {
     const now = evaluateLead(input({ lines: lines.filter((_, i) => i !== 4) }, { items: old }));
     const then = evaluateLead(

@@ -1,10 +1,13 @@
+import { competencyKey, isAbout, isKindOf, SOFTWARE } from '../owner-profile/competency';
 import type { AnswerItem, FactItem, PreferenceItem } from '../owner-profile/contract';
 import {
   competencyTenure,
   engineeringTenure,
   independentProficiency,
   nameKey,
+  sameName,
   standardAnswer,
+  type SameSkill,
 } from '../owner-profile/rules';
 import type { Annotation, Extraction, RequirementGroup, RequirementTest } from './extraction';
 
@@ -173,11 +176,26 @@ function authorization(answers: readonly AnswerItem[], what: string): Leaf {
 }
 
 function check(needs: RequirementTest, p: RequirementProfile): Leaf {
+  const same: SameSkill = p.exact_names ? sameName : isAbout;
+  /** Entries that are one kind of what is asked for. They show that it was done, never how long. */
+  const kinds = (skill: string, bases: readonly string[]) =>
+    p.exact_names
+      ? []
+      : p.facts.flatMap((f) =>
+          f.kind === 'experience' &&
+          f.state === 'stated' &&
+          bases.includes(f.basis) &&
+          isKindOf(f.competency, skill)
+            ? [f.id]
+            : [],
+        );
   switch (needs.test) {
     case 'experience': {
-      const t = needs.competency
-        ? competencyTenure(p.facts, needs.competency, p.as_of)
-        : engineeringTenure(p.facts, p.as_of);
+      const whole = !p.exact_names && competencyKey(needs.competency ?? SOFTWARE) === SOFTWARE;
+      const t =
+        needs.competency && !whole
+          ? competencyTenure(p.facts, needs.competency, p.as_of, undefined, same)
+          : engineeringTenure(p.facts, p.as_of);
       const months = { needed: needs.months, proven: t.proven_months, possible: t.possible_months };
       const done = (status: LeafStatus, s: Standing, code: string) =>
         leaf(status, s, code, t.fact_ids, months);
@@ -189,22 +207,19 @@ function check(needs: RequirementTest, p: RequirementProfile): Leaf {
     }
     case 'skill': {
       if (needs.level === 'independent') {
-        const known = independentProficiency(p.facts, needs.competency);
-        const ids = competencyTenure(p.facts, needs.competency, p.as_of).fact_ids;
+        const known = independentProficiency(p.facts, needs.competency, same);
+        const ids = competencyTenure(p.facts, needs.competency, p.as_of, undefined, same).fact_ids;
         return known === 'evidenced'
           ? leaf('met', 'clear', 'skill_independent', ids)
           : known === 'absent'
             ? leaf('unmet', 'reject', 'skill_absent', ids)
             : leaf('unknown', 'unknown', 'independent_skill_unknown', ids);
       }
-      const t = competencyTenure(
-        p.facts,
-        needs.competency,
-        p.as_of,
+      const bases =
         needs.level === 'familiar'
-          ? ['paid_production', 'training', 'personal_project', 'volunteer']
-          : ['paid_production'],
-      );
+          ? (['paid_production', 'training', 'personal_project', 'volunteer'] as const)
+          : (['paid_production'] as const);
+      const t = competencyTenure(p.facts, needs.competency, p.as_of, bases, same);
       const recorded = p.facts.some(
         (f) =>
           f.kind === 'experience' &&
@@ -213,17 +228,36 @@ function check(needs: RequirementTest, p: RequirementProfile): Leaf {
           (needs.level === 'familiar' ? f.basis !== 'unknown' : f.basis === 'paid_production'),
       );
       if (recorded) return leaf('met', 'clear', 'skill_recorded', t.fact_ids);
+      if (t.known !== 'absent') {
+        const shown = kinds(needs.competency, bases);
+        if (shown.length) return leaf('met', 'clear', 'skill_of_that_kind', shown);
+        if (!p.exact_names && competencyKey(needs.competency) === SOFTWARE) {
+          const jobs = engineeringTenure(p.facts, p.as_of);
+          if (jobs.proven_months > 0) return leaf('met', 'clear', 'skill_recorded', jobs.fact_ids);
+        }
+        // "HTML and CSS" are two skills, and each has to be there.
+        const parts = p.exact_names ? [] : needs.competency.split(/\s+and\s+|\s*[&/]\s*/i);
+        if (parts.length > 1 && parts.every((n) => n.trim())) {
+          const each = parts.map((n) => check({ ...needs, competency: n.trim() }, p));
+          if (each.every((l) => l.status === 'met'))
+            return leaf('met', 'clear', 'skill_recorded', [
+              ...new Set(each.flatMap((l) => l.fact_ids)),
+            ]);
+        }
+      }
       return t.known === 'absent'
         ? leaf('unmet', 'reject', 'skill_absent', t.fact_ids)
         : leaf('unknown', 'unknown', 'skill_not_recorded', t.fact_ids);
     }
     case 'interest': {
-      const t = competencyTenure(p.facts, needs.competency, p.as_of);
-      const among = (names: readonly string[] = []) =>
-        names.some((n) => nameKey(n) === nameKey(needs.competency));
+      const t = competencyTenure(p.facts, needs.competency, p.as_of, undefined, same);
+      const among = (names: readonly string[] = []) => names.some((n) => same(n, needs.competency));
+      const vetoed = among(p.not_learning);
+      // What an agent wrote in it is no wish to learn it. Before `evaluation/10` the entry won.
+      if (vetoed && !p.exact_names) return leaf('unmet', 'reject', 'vetoed_learning');
       if (p.facts.some((f) => t.fact_ids.includes(f.id) && f.state === 'stated'))
         return leaf('met', 'clear', 'skill_recorded', t.fact_ids);
-      if (among(p.not_learning)) return leaf('unmet', 'reject', 'vetoed_learning');
+      if (vetoed) return leaf('unmet', 'reject', 'vetoed_learning');
       if (among(p.willing)) return leaf('met', 'clear', 'willing_to_learn');
       return leaf('unknown', 'unknown', 'interest_not_recorded');
     }
@@ -257,6 +291,8 @@ export interface RequirementProfile {
   /** What the owner takes on by hand, and what they refuse to learn, by name. */
   willing?: readonly string[];
   not_learning?: readonly string[];
+  /** As rules before `evaluation/10` did it: only the very same name is the same skill. */
+  exact_names?: boolean;
 }
 
 /** Preferred never counts against. Ambiguous wording can ask, but it cannot reject. */
@@ -278,8 +314,9 @@ export function checkRequirements(
   }));
   // "Knowledge of X, or keen to learn it": who will not learn X has to know it already. That the
   // profile does not mention X leaves nothing open then.
+  const key = profile.exact_names ? nameKey : competencyKey;
   const about = new Map(
-    needs.map((a) => [a.id, 'competency' in a.needs ? nameKey(a.needs.competency ?? '') : '']),
+    needs.map((a) => [a.id, 'competency' in a.needs ? key(a.needs.competency ?? '') : '']),
   );
   for (const g of x.groups.filter((q) => q.op === 'any'))
     for (const v of leaves.filter((l) => g.members.includes(l.id) && l.code === 'vetoed_learning'))

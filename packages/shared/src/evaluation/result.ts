@@ -17,6 +17,8 @@ export const EVALUATION_SCHEMA = 'woma.evaluation/1';
  *    where the owner set a rule for them. Without one, everything is as in 6.
  * 8: the fixed rules read whole sentences and the fields of a board (`posting-forms/3`).
  * 9: what a model read counts beside the rules, while its words still pass every check made here.
+ * 10: a skill is known by its other names, and years that are firmly demanded and clearly not there
+ *    reject, whatever is said about gaps, unless agents do the work.
  */
 export type EvaluationRuleset =
   | 'evaluation/1'
@@ -27,10 +29,11 @@ export type EvaluationRuleset =
   | 'evaluation/6'
   | 'evaluation/7'
   | 'evaluation/8'
-  | 'evaluation/9';
-export const EVALUATION_RULESET = 'evaluation/9' satisfies EvaluationRuleset;
+  | 'evaluation/9'
+  | 'evaluation/10';
+export const EVALUATION_RULESET = 'evaluation/10' satisfies EvaluationRuleset;
 /** Whether a ruleset has what the numbered one introduced. */
-export const since = (ruleset: EvaluationRuleset, n: 2 | 3 | 4 | 5 | 7 | 8 | 9): boolean =>
+export const since = (ruleset: EvaluationRuleset, n: 2 | 3 | 4 | 5 | 7 | 8 | 9 | 10): boolean =>
   Number(ruleset.split('/')[1]) >= n;
 
 export type Dimension =

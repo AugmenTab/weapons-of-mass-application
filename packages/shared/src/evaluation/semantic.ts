@@ -336,7 +336,7 @@ function clause(passage: string, at: Range): { before: string; whole: string } {
   return { before: passage.slice(start, at.end), whole: passage.slice(start, end) };
 }
 const DENIES =
-  /\b(?:no|not|never|without|nor|neither|cannot)\b(?!-)(?!\s+(?:only|just|merely|limited)\b)|n['’]t\b/i;
+  /\b(?:no|not|never|without|nor|neither|cannot)\b(?!-)(?!\s+(?:only|just|merely|limited|less than|fewer than)\b)|n['’]t\b/i;
 const WAIVES =
   /(?:\bnot|n['’]t)\b[^,;]*\b(?:required|necessary|needed|expected|mandatory)\b|\boptional\b/i;
 /**
@@ -344,6 +344,12 @@ const WAIVES =
  * pointed at. It can refuse a demand that is there, which leaves the passage unread.
  */
 export function takenBack(passage: string, at: Range, a: Annotation): boolean {
+  if (
+    a.kind === 'requirement' &&
+    a.needs.test === 'experience' &&
+    AT_MOST.test(clause(passage, at).whole)
+  )
+    return true;
   const demand =
     a.kind === 'requirement' || a.kind === 'technology'
       ? a.strength === 'required'
@@ -352,6 +358,9 @@ export function takenBack(passage: string, at: Range, a: Annotation): boolean {
   const { before, whole } = clause(passage, at);
   return DENIES.test(before) || WAIVES.test(whole);
 }
+/** "Less than two years of experience" sets an upper limit, and is no demand for two years. */
+const AT_MOST =
+  /(?<!\b(?:no|not)\s)\b(?:less than|fewer than|under|up to|at most|no more than|not more than|a maximum of)\s+(?:\w+\s+){1,2}?years?\b/i;
 const NOT = /\b(?:no|not|never|without|none|cannot|nor|neither|zero|optional)\b|n['’]t\b/i;
 
 const LOAD: Partial<Record<string, RegExp>> = {

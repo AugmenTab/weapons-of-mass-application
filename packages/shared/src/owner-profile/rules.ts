@@ -7,6 +7,7 @@ import type {
   FactItem,
   PreferenceItem,
 } from './contract';
+import { isAbout } from './competency';
 import { tenure, type Period, type Tenure } from './dates';
 
 type Of<T, K> = Extract<T, { kind: K }>;
@@ -90,16 +91,19 @@ export interface CompetencyEvidence extends Tenure {
   fact_ids: string[];
 }
 
+/** Whether an entry is about a skill. Rules before `evaluation/10` only knew the very same name. */
+export type SameSkill = (entry: string, skill: string) => boolean;
+export const sameName: SameSkill = (entry, skill) => nameKey(entry) === nameKey(skill);
+
 /** Time in one named skill, from paid production work unless other bases are asked for. */
 export function competencyTenure(
   facts: readonly FactItem[],
   competency: string,
   asOf: string,
   bases: readonly Of<FactItem, 'experience'>['basis'][] = ['paid_production'],
+  same: SameSkill = isAbout,
 ): CompetencyEvidence {
-  const about = only(facts, 'experience').filter(
-    (f) => nameKey(f.competency) === nameKey(competency),
-  );
+  const about = only(facts, 'experience').filter((f) => same(f.competency, competency));
   const stated = about.filter((f) => f.state === 'stated' && bases.includes(f.basis));
   const absent = about.filter((f) => f.state === 'absent');
   // Undated or unsettled evidence can only add uncertainty, never proof.
@@ -158,10 +162,9 @@ export function engineeringTenure(facts: readonly FactItem[], asOf: string): Com
 export function independentProficiency(
   facts: readonly FactItem[],
   competency: string,
+  same: SameSkill = isAbout,
 ): 'evidenced' | 'absent' | 'unknown' {
-  const about = only(facts, 'experience').filter(
-    (f) => nameKey(f.competency) === nameKey(competency),
-  );
+  const about = only(facts, 'experience').filter((f) => same(f.competency, competency));
   if (
     about.some(
       (f) =>

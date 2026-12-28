@@ -38,10 +38,12 @@ These count only once you approve them under **Profile → Preferences**. Each c
 | Remote, hybrid and offices | Ranks the ways of working you accept, best first, and the cities an office may be in. Any other way or city is rejected. Remote work has to be open to your state. A city stands for itself: not for its state, its region or another city of that name |
 | Writing code by hand | Names what you will write by hand, and what you want to be asked about. Being willing is never shown as being able |
 | Jobs that forbid AI tools | Rejects, asks or accepts, except for work in the languages you name. Rules about AI in the application or interview are something else |
-| Gaps in experience | Says whether fewer years or a missing skill rejects, asks or is acceptable. An accepted gap stays visible and is never called met. Licenses, clearances and graduate degrees are not gaps |
+| Gaps in experience | Says whether fewer years or a missing skill rejects, asks or is acceptable. An accepted gap stays visible and is never called met. Licenses, clearances and graduate degrees are not gaps, and neither are years that a job firmly demands and you clearly do not have: see below |
 | Clearance and service | Compared with what a job demands. It never answers a question on a form |
 | Field of work | Changes the order of leads, never the outcome |
 
+- **Years.** A job is rejected when it demands at least a year more than your dates allow, whatever you said about gaps. The finding also cites what else that line demands and your profile does not show. It stays open if another way in is offered, or if agents do the work and you may let them. Preferred, typical or unclear wording never rejects. Neither does a skill your profile does not mention: that you did not write it down proves nothing.
+- **Names of skills.** Your entry for a skill also counts under its other names: *backend engineering* is *backend development*, *Postgres* is *PostgreSQL*, *Golang* is *Go*, for vetoes too. The names are listed one by one in `packages/shared/src/owner-profile/competency.ts`; similar words are never enough. An entry can also show that you did something broader, such as PostgreSQL for *relational databases*. That never shows for how long, nor that you can do it without help.
 - A board's own "remote" label decides nothing. If the text does not say where and how the work is done, does not name the office, or says two things that are not a choice, the lead is to be looked into. A rule about where one may live counts wherever it stands: a job that takes your state in one sentence and leaves it out in another is never accepted.
 - Several ways of working to choose from, or several offices, need one that you accept. The best one counts.
 - The list of leads puts the best place first, then the better fit.
@@ -102,7 +104,7 @@ What passes counts beside what the rules read. It can reject a job, with the sen
 
 ## What is kept
 
-Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/8`) stay readable and still compute to the same result with those rules. New ones use `evaluation/9`. A profile without the preferences under *Where, by hand, and gaps* gets the same outcome from both. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
+Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/9`) stay readable and still compute to the same result with those rules. New ones use `evaluation/10`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
 
 All of it is in the database, so your encrypted backup includes it.
 

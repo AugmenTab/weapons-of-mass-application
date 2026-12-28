@@ -324,7 +324,12 @@ export const KINDS: Record<SectionName, Record<string, Kind>> = {
     gaps: {
       label: 'Gaps in experience',
       fields: [
-        stance('years', 'Fewer years than asked for'),
+        choice(
+          'years',
+          'Fewer years than asked for',
+          Stance.options,
+          'A job that firmly demands at least a year more than you recorded is rejected, unless agents do the work.',
+        ),
         choice(
           'skills',
           'A skill I do not have',

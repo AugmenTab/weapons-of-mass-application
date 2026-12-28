@@ -6,10 +6,12 @@ import type {
   SectionItems,
   SectionName,
 } from '../owner-profile/contract';
+import { competencyKey } from '../owner-profile/competency';
 import {
   compensationRule,
   independentProficiency,
   nameKey,
+  sameName,
   screeningPolicy,
 } from '../owner-profile/rules';
 import type { Capture, ScreeningSource } from '../screening/contract';
@@ -31,7 +33,7 @@ import { readByModel, semanticHolds, together } from './semantic';
 import { missingApprovals, type SkippedCheck } from './input';
 import { readingGaps, toCapture } from './capture';
 import { legacyPayArea, type PayArea } from './legacy-places';
-import { checkRequirements, type RequirementResult } from './requirements';
+import { checkRequirements, type LeafResult, type RequirementResult } from './requirements';
 import {
   EVALUATION_RULESET,
   EVALUATION_SCHEMA,
@@ -229,6 +231,30 @@ function named(needs: Of<'requirement'>['needs']): string | null {
   }
 }
 
+/** Under a year short is an ordinary gap: nearly five years against "5+" is for the owner to weigh. */
+const ORDINARY_MONTHS = 12;
+/**
+ * The posting demands years, and what is recorded cannot reach them. A profile that says nothing
+ * about a skill proves no lack of it, so that never counts here.
+ */
+const clearlyShort = (l: LeafResult): boolean =>
+  l.strength === 'required' &&
+  (l.code === 'experience_absent' ||
+    (l.code === 'time_short' && l.months!.needed - l.months!.possible >= ORDINARY_MONTHS));
+
+/** Agents do the implementing, the owner may let them, and nobody has to repair it by hand. */
+function agentsDoIt(r: Reader): boolean {
+  const says = (fact: WorkflowFact) =>
+    new Set(r.all('workflow').flatMap((a) => (a.fact === fact ? [a.value] : [])));
+  const only = (fact: WorkflowFact, v: string) =>
+    says(fact).size === 1 && says(fact).has(v as 'yes');
+  return (
+    only('agent_implementation', 'yes') &&
+    only('delegation_permitted', 'yes') &&
+    (says('independent_repair').size === 0 || only('independent_repair', 'no'))
+  );
+}
+
 function readRequirements(r: Reader): RequirementResult {
   const { profile } = r.input;
   const result = checkRequirements(r.x, {
@@ -238,20 +264,47 @@ function readRequirements(r: Reader): RequirementResult {
     eligibility: since(r.ruleset, 7) ? r.pref('eligibility')[0] : undefined,
     willing: r.pref('hand_coding')[0]?.willing,
     not_learning: r.pref('stack').flatMap((s) => (s.veto_required_learning ? [s.technology] : [])),
+    exact_names: !since(r.ruleset, 10),
   });
+  const agents = since(r.ruleset, 10) && agentsDoIt(r);
   const gaps = since(r.ruleset, 7) ? r.pref('gaps')[0] : undefined;
   const byId = new Map(r.all('requirement').map((a) => [a.id, a]));
   const inside = (id: string): string[] => {
     const g = result.groups.find((q) => q.id === id);
     return g ? g.members.flatMap(inside) : [id];
   };
+  /** What else the same line demands and the profile does not show: read as one demand with it. */
+  const besides = (of: LeafResult[]) => {
+    const spans = (l: LeafResult) => byId.get(l.id)!.evidence;
+    const together = (a: LeafResult, b: LeafResult) =>
+      spans(a).some((p) =>
+        spans(b).some(
+          (q) =>
+            !r.capture.text
+              .slice(Math.min(p.end, q.end), Math.max(p.start, q.start))
+              .includes('\n'),
+        ),
+      );
+    return result.leaves.filter(
+      (l) =>
+        !of.includes(l) &&
+        l.strength === 'required' &&
+        l.standing !== 'clear' &&
+        of.some((a) => together(a, l)),
+    );
+  };
   for (const o of result.open) {
     const leaves = inside(o.id).map((id) => result.leaves.find((l) => l.id === id)!);
     // Only the members that kept it open are cited as the reason.
     const why = leaves.filter((l) => l.standing !== 'clear');
     // The owner said what a gap means. It stays shown as one, and is never called met.
-    const stances = gaps ? why.map((l) => (GAPS[l.code] ? gaps[GAPS[l.code]!] : null)) : [];
     const group = result.groups.find((g) => g.id === o.id);
+    // Years that are firmly demanded and clearly not there are no gap that can be waved through.
+    const beyond = (l: LeafResult) =>
+      since(r.ruleset, 10) && !agents && group?.strength !== 'unclear' && clearlyShort(l);
+    const stances = gaps
+      ? why.map((l) => (GAPS[l.code] && !beyond(l) ? gaps[GAPS[l.code]!] : null))
+      : [];
     // One acceptable alternative is enough. Everything else has to be acceptable together.
     const either = group?.op === 'any' && group.members.every((m) => byId.has(m));
     const settled = either ? stances.filter((s) => s !== null) : stances;
@@ -274,7 +327,7 @@ function readRequirements(r: Reader): RequirementResult {
           : o.standing === 'review' || ownerOnly
             ? 'owner_choice'
             : 'investigate'),
-      why.map((l) => byId.get(l.id)!),
+      [...why, ...(!gap && why.some(beyond) ? besides(why) : [])].map((l) => byId.get(l.id)!),
       {
         of: o.id,
         subject: why.length === 1 ? named(byId.get(why[0]!.id)!.needs) : null,
@@ -321,13 +374,14 @@ function readDailyWork(r: Reader): NonNullable<SourceEvaluation['workflow']> {
     r.all('workflow').filter((a) => facts.includes(a.fact));
 
   const byHandRule = since(r.ruleset, 7) ? r.pref('hand_coding')[0] : undefined;
+  const key10 = since(r.ruleset, 10) ? competencyKey : nameKey;
   const names = new Map<string, Of<'technology'>[]>();
   for (const a of r.all('technology')) {
-    names.set(nameKey(a.name), [...(names.get(nameKey(a.name)) ?? []), a]);
+    names.set(key10(a.name), [...(names.get(key10(a.name)) ?? []), a]);
   }
   for (const [key, all] of names) {
     const subject = all[0]!.name;
-    const pref = r.pref('stack').find((p) => nameKey(p.technology) === key);
+    const pref = r.pref('stack').find((p) => key10(p.technology) === key);
     const demands = (d: string) => all.filter((a) => a.demand === d && a.strength !== 'preferred');
     let vetoed = false;
     for (const [demand, on, code] of [
@@ -344,10 +398,10 @@ function readDailyWork(r: Reader): NonNullable<SourceEvaluation['workflow']> {
       });
     }
     if (vetoed) continue;
-    const willing = byHandRule?.willing.some((w) => nameKey(w) === key) ?? false;
+    const willing = byHandRule?.willing.some((w) => key10(w) === key) ?? false;
     const written = demands('hand_coding');
     if (byHandRule && written.length && !willing) {
-      const open = byHandRule.ask.some((w) => nameKey(w) === key);
+      const open = byHandRule.ask.some((w) => key10(w) === key);
       const effect = open ? 'owner_choice' : STANCE[byHandRule.others];
       const sure = written.some((a) => a.strength === 'required');
       if (effect !== 'note') {
@@ -368,7 +422,11 @@ function readDailyWork(r: Reader): NonNullable<SourceEvaluation['workflow']> {
       });
       continue;
     }
-    const skill = independentProficiency(r.input.profile.items.facts, subject);
+    const skill = independentProficiency(
+      r.input.profile.items.facts,
+      subject,
+      since(r.ruleset, 10) ? undefined : sameName,
+    );
     if (skill === 'evidenced') continue;
     const byHand = [...demands('hand_coding'), ...demands('independent_repair')];
     if (byHand.length) {
@@ -399,7 +457,8 @@ function readForbiddenAi(r: Reader, says: string | undefined) {
   if (!rule || !since(r.ruleset, 7) || !says || says === 'unknown' || says === 'no') return;
   const words = r.all('workflow').filter((a) => a.fact === 'ai_forbidden');
   const used = r.all('technology').filter((a) => a.strength !== 'preferred');
-  const fine = (a: Of<'technology'>) => rule.except.some((e) => nameKey(e) === nameKey(a.name));
+  const key = since(r.ruleset, 10) ? competencyKey : nameKey;
+  const fine = (a: Of<'technology'>) => rule.except.some((e) => key(e) === key(a.name));
   const excepted = used.length > 0 && used.every(fine);
   // Some of the work may be in one of them. Which part that is has to be found out first.
   const open = says === 'unclear' || !used.length || (used.some(fine) && !excepted);
@@ -1104,14 +1163,15 @@ function prioritize(
   const up: string[] = [];
   const down: string[] = [];
   const x = chosen.snapshot_id ? input.extractions[chosen.snapshot_id] : undefined;
+  const key = since(ruleset, 10) ? competencyKey : nameKey;
   const stack = new Map(
     input.profile.items.preferences.flatMap((p) =>
-      p.kind === 'stack' && p.state === 'stated' ? [[nameKey(p.technology), p.interest]] : [],
+      p.kind === 'stack' && p.state === 'stated' ? [[key(p.technology), p.interest]] : [],
     ),
   );
   for (const a of x?.annotations ?? []) {
     if (a.kind === 'technology' && a.strength !== 'preferred') {
-      const interest = stack.get(nameKey(a.name));
+      const interest = stack.get(key(a.name));
       if (interest === 'preferred') up.push('preferred_stack');
       if (interest === 'unwanted') down.push('unwanted_stack');
     }
