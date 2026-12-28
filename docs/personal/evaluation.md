@@ -62,6 +62,8 @@ It also reads (`statements.ts`):
 - **A field never clears a job.** If only a field says that a job is remote in your country or in one of your cities, the lead is ranked by it and the point stays to be looked up. The board's flag *Remote: yes* says nothing: boards set it for hybrid jobs too.
 - A city without its state is taken only when it can mean one place. Anything else leaves the place open.
 
+Measured on 568 postings from 53 boards, read on December 27, 2026: under one full set of preferences these rules rejected 248 and cleared none. None was read in full, and the median was under 2% of the text.
+
 Facts have three kinds of standing, and the screen says which:
 
 | Standing | Counts |
@@ -70,7 +72,7 @@ Facts have three kinds of standing, and the screen says which:
 | Read by rules | Only while the same rules give exactly the same facts again for the saved text |
 | Draft, whoever wrote it | No |
 
-What rules read is never marked as checked by you. It cannot lift a reason you checked, and saving your own facts replaces it. Most real postings contain sentences no rule reads, so expect most of them to wait for you. On 568 postings from 36 boards, read on December 27, 2026, none was read in full: the median was under 2% of the text. Under one full set of preferences the rules rejected 248 of them and cleared none.
+What rules read is never marked as checked by you. It cannot lift a reason you checked, and saving your own facts replaces it. Most real postings contain sentences no rule reads, so expect most of them to wait for you. How many do on real boards is **unmeasured**.
 
 ## What is kept
 
