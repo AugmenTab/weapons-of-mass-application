@@ -95,7 +95,10 @@ const LAID_OUT = `Robin Placeholder
 Ohio | robin@example.test | code.example/robin
 
 SKILLS
-Languages: Erlang, SQL; AI-assisted: Zig, Nim
+Languages: AI-assisted: Zig, Nim; Erlang, SQL
+AI-assisted:
+Crystal, Odin
+Tools: Hare, Janet (all AI-assisted)
 
 EXPERIENCE
 Alder Academy — Tools Fellow
@@ -155,6 +158,11 @@ test('09-B2: a résumé over several lines is compared field by field, and only 
   await page.getByRole('button', { name: 'Preview' }).click();
   await expect(page.getByText('Disagrees with your draft')).toHaveCount(1);
   await expect(page.getByText('Agent assisted').first()).toBeVisible();
+  // Both ways to write the label count for every skill, and a note that is not certain is shown.
+  await expect(page.getByText('Agent assisted')).toHaveCount(4);
+  await expect(
+    page.getByRole('listitem').filter({ hasText: 'Tools: Hare, Janet (all AI-assisted)' }),
+  ).toBeVisible();
   await expect(
     page.getByRole('heading', { name: 'In your draft, not in this text' }),
   ).toBeVisible();

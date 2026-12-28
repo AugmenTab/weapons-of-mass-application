@@ -24,7 +24,10 @@ source, and a disputed one must be settled, before you can approve it.
   - A job may have its dates on the same line or on the next. The side that names a role is the
     title. If the text does not show which is which, the lines are listed and nothing is paired.
   - "AI-assisted:" in a list holds for every skill after it, until a semicolon, the next label or
-    the end of the list. Skills under a label such as "Learning" are listed for you to enter.
+    the end of the list. It may stand behind another label, as in "Languages: AI-assisted: …", or
+    on a line of its own right above the list. When a note about AI does not show what it covers,
+    as in "(all AI-assisted)", none of that list is suggested and its words are listed as they are.
+    Skills under a label such as "Learning" are listed for you to enter.
   - Projects need no date and no employer. A fellowship is marked as one and is not paid work.
   - It never guesses education, credentials, lengths of time or who did the work. An exact end date
     is read as the last day worked, so the stored period ends the day after.

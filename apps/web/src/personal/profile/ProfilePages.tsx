@@ -612,8 +612,8 @@ export function ProfileImportPage() {
           )}
           <h3>Not recognized</h3>
           <ul>
-            {preview.unmapped.map((u) => (
-              <li key={u.line}>
+            {preview.unmapped.map((u, i) => (
+              <li key={i}>
                 Line {u.line}: {u.text}
               </li>
             ))}

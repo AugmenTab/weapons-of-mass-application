@@ -173,6 +173,72 @@ describe('who did the work', () => {
     ],
   ])('%s', (list, want) => expect(skills(list)).toEqual(want));
 
+  describe('a note about AI is never lost', () => {
+    const list = (lines: string) => {
+      const r = read(`Skills\n${lines}`);
+      return {
+        skills: r.suggestions.map((s) =>
+          s.item.kind === 'experience' ? [s.item.competency, s.item.authorship] : [],
+        ),
+        shown: r.unmapped.map((u) => u.text),
+      };
+    };
+    const three = ['Zig', 'Nim', 'Crystal'].map((n) => [n, 'agent_assisted']);
+    it.each([
+      ['a label behind another', 'Languages: AI-assisted: Zig, Nim, Crystal'],
+      ['a label in front of another', 'AI-assisted: Languages: Zig, Nim, Crystal'],
+      ['a line of its own', 'AI-assisted:\nZig, Nim, Crystal'],
+      ['a line of its own, without a colon', 'AI-assisted\nZig, Nim, Crystal'],
+      ['a line of its own, and a list that goes on', 'AI-assisted:\nZig, Nim,\nCrystal'],
+      ['a line of its own, and two full lines', 'AI-assisted:\nZig, Nim\nCrystal'],
+      ['a bullet of its own', '• AI-assisted:\n  Zig, Nim, Crystal'],
+      ['points below it', 'AI-assisted:\n- Zig\n- Nim\n- Crystal'],
+      ['deeper points below a bullet', '- AI-assisted:\n  - Zig, Nim\n  - Crystal'],
+      ['in brackets behind a label', 'Languages (AI-assisted): Zig, Nim, Crystal'],
+    ])('read: %s', (_n, lines) => expect(list(lines)).toEqual({ skills: three, shown: [] }));
+    it('it ends where its list ends', () => {
+      const me = ['Erlang', 'unknown'];
+      expect(list('Languages: AI-assisted: Zig, Nim, Crystal; Erlang').skills).toEqual([
+        ...three,
+        me,
+      ]);
+      expect(list('AI-assisted:\nZig, Nim, Crystal\nOther: Erlang').skills).toEqual([...three, me]);
+      expect(list('AI-assisted:\n- Zig, Nim, Crystal\n\nErlang').skills).toEqual([...three, me]);
+    });
+    it.each([
+      ['another wording', 'With help from AI: Zig, Nim'],
+      ['made with it', 'Zig, Nim (built with Claude)'],
+      ['all of them', 'Zig, Nim (all AI-assisted)'],
+      ['some of it', 'Partly AI-assisted: Zig, Nim'],
+      ['the opposite', 'Not AI-assisted: Zig, Nim'],
+      ['a list after an empty line', 'AI-assisted:\n\nZig, Nim'],
+      ['lists with labels of their own', 'AI-assisted:\nLanguages: Zig\nTools: Nim'],
+      ['points beside it', '- AI-assisted:\n- Zig\n- Nim'],
+      ['nothing after it', 'AI-assisted:'],
+    ])('left to the owner in its own words: %s', (_n, lines) => {
+      const words = lines.split('\n').filter(Boolean);
+      expect(list(lines)).toEqual({ skills: [], shown: words.map((w) => w.replace(/^- /, '')) });
+    });
+    it('one in brackets at the end of a list counts for its skill, and the list is shown', () => {
+      expect(list('Erlang, Zig (AI-assisted)')).toEqual({
+        skills: [
+          ['Erlang', 'unknown'],
+          ['Zig', 'agent_assisted'],
+        ],
+        shown: ['Erlang, Zig (AI-assisted)'],
+      });
+    });
+    it('AI as a skill is no note about who did the work', () => {
+      expect(list('AI: LLM integration, AI agents, Claude Code')).toEqual({
+        skills: [
+          ['LLM integration', 'unknown'],
+          ['AI agents', 'unknown'],
+          ['Claude Code', 'unknown'],
+        ],
+        shown: [],
+      });
+    });
+  });
   it('says it once when a skill is listed twice, and keeps the label', () => {
     const twice = 'Languages: Zig; AI-assisted: Zig';
     expect(skills(twice)).toEqual([['Zig', ai]]);

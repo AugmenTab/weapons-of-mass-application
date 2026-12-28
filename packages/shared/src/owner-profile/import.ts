@@ -115,12 +115,22 @@ function jobOf(text: string, usual: boolean): { title: string; organization: str
   return rb && !ra ? { title: b, organization: a } : { title: a, organization: b };
 }
 
-/** What a label in a list of skills says about who did the work. Null: nothing that is known. */
+/** What a label in a list of skills says about who did the work. Null: nothing that is certain. */
 function authorOf(label: string): 'agent_assisted' | 'agent_written' | null {
-  if (/^(?:ai|agent|llm)[- ](?:assisted|aided|supported)\b/i.test(label)) return 'agent_assisted';
-  if (/^(?:ai|agent|llm)[- ](?:written|generated|built)\b/i.test(label)) return 'agent_written';
-  return null;
+  if (/\b(?:not|non|no|never|without|part(?:ly|ially)|some|mostly|half)\b/i.test(label))
+    return null;
+  const m = /\b(?:ai|agent|llm)[- ](?:(assisted|aided|supported)|written|generated|built)\b/i.exec(
+    label,
+  );
+  return m ? (m[1] ? 'agent_assisted' : 'agent_written') : null;
 }
+/** Words that seem to say that AI had a part in the work, in whatever order. */
+const TOOL = String.raw`(?:ai|a\.i\.|agents?|llms?|copilot|claude|codex|chatgpt|cursor)`;
+const DID = String.raw`(?:assist\w*|aided|help\w*|support\w*|augmented|written|generated|produced|built|coded|authored|made|paired|pairing)`;
+const NOTE = new RegExp(
+  String.raw`\b${TOOL}\b[- \w]{0,20}\b${DID}\b|\b${DID}\b[- \w]{0,20}\b${TOOL}\b|\b(?:with|using|via|through|by|without) ${TOOL}\b`,
+  'i',
+);
 /** Labels that take something back from the skills after them. Those are left to the owner. */
 const HEDGE =
   /\b(learning|basic|beginner|familiar(?:ity)?|exposure|some|limited|reading|interested)\b/i;
@@ -131,9 +141,14 @@ interface Skill {
 }
 /**
  * A list of skills. A label such as "AI-assisted:" holds for what follows it, until a semicolon or
- * the next label. One in brackets holds for its own skill. `left` is what was not taken.
+ * the next label, and labels can stand behind each other. One in brackets holds for its own skill.
+ * `outer` is a label above the list. `left` is what was not taken, and null means nothing was: there
+ * is a note about AI in it, and what it covers cannot be told.
  */
-function skillsIn(body: string): { skills: Skill[]; left: string[] } {
+function skillsIn(
+  body: string,
+  outer: Skill['authorship'] = 'unknown',
+): { skills: Skill[]; left: string[] } | null {
   const skills: Skill[] = [];
   const left: string[] = [];
   const cut = (s: string, on: RegExp) => {
@@ -149,25 +164,40 @@ function skillsIn(body: string): { skills: Skill[]; left: string[] } {
     return out.map((x) => x.trim()).filter(Boolean);
   };
   for (const segment of cut(body.replace(/\s{3,}/g, ', '), /[;|]/)) {
-    let author: Skill['authorship'] = 'unknown';
+    let author = outer;
     let hedge = false;
-    for (const part of cut(segment, /[,•]/)) {
-      const label = /^([^:()]{1,40}):(?:\s+|$)/.exec(part);
-      if (label) {
-        author = authorOf(label[1]!.trim()) ?? 'unknown';
-        hedge = HEDGE.test(label[1]!);
+    const parts = cut(segment, /[,•]/);
+    for (const [i, part] of parts.entries()) {
+      let name = part;
+      for (let first = true; ; first = false) {
+        const label = /^([^:]{1,40}):(?:\s+|$)/.exec(name);
+        if (!label) break;
+        const said = authorOf(label[1]!);
+        if (!said && NOTE.test(label[1]!)) return null;
+        if (first) [author, hedge] = [outer, false];
+        author = said ?? author;
+        hedge ||= HEDGE.test(label[1]!);
+        name = name.slice(label[0].length).trim();
       }
-      let name = part.slice(label?.[0].length ?? 0).trim();
       if (!name) continue;
       const own = /\s*\((?:with )?((?:ai|agent|llm)[- ][a-z]+)\)$/i.exec(name);
       const said = own && authorOf(own[1]!);
       if (said) name = name.slice(0, own.index).trim();
-      if (hedge || name.length > 60) left.push(part);
+      if (NOTE.test(name)) return null;
+      // Behind the last skill of a list it may be meant for all of them, so the words stay in view.
+      if (said && i > 0 && i === parts.length - 1) left.push(segment);
+      if (hedge || name.length > 60) left.push(author === 'unknown' ? part : segment);
       else skills.push({ name, authorship: said || author });
     }
   }
   return { skills, left };
 }
+
+/** Lines of one list. One that was cut short goes on in the next, and any other ends its skill. */
+const joined = (rows: string[]) =>
+  rows.reduce((a, b) =>
+    /\w-$/.test(a) ? a + b : /[,;&/-]$/.test(a) || /^[a-z]/.test(b) ? `${a} ${b}` : `${a}, ${b}`,
+  );
 
 const LINK = /^(?:https?:\/\/)?(?:www\.)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?$/i;
 /** "Built Larch, a tool that …": a thing with a name of its own, inside a line about a job. */
@@ -204,6 +234,19 @@ export function previewImport(text: string, sourceId: string): ImportPreview {
       } as FactItem,
     });
   };
+  const skill = (from: Line, to: Line, s: Skill) =>
+    push(
+      from,
+      to,
+      {
+        kind: 'experience',
+        competency: s.name,
+        basis: 'unknown',
+        authorship: s.authorship,
+        periods: [],
+      },
+      s.authorship === 'unknown' ? [] : ['authorship'],
+    );
   const leave = (l: Line, words = l.raw.trim()) => unmapped.push({ line: l.line, text: words });
   /** The line right below, unless there is an empty one or a heading between. */
   const below = (i: number) => {
@@ -263,33 +306,70 @@ export function previewImport(text: string, sourceId: string): ImportPreview {
     }
 
     if (section === 'skills') {
+      // A label about AI on a line of its own holds for the list right below it.
+      const alone = /^([^:,;]{1,40}):?$/.exec(body);
+      const above = alone && (authorOf(alone[1]!) ?? (NOTE.test(alone[1]!) ? 'unclear' : null));
+      if (alone && above) {
+        const rows: Line[] = [];
+        const points = isBullet(lines[i + 1]?.raw ?? '');
+        for (let next = below(i + rows.length); next; next = below(i + rows.length)) {
+          // A list in running lines ends at the next label, and one in points with the points.
+          const label = /^[^:,;]{1,40}:/.test(clean(next.raw));
+          if (isBullet(next.raw) !== points && !(points && indent(next.raw) > indent(l.raw))) break;
+          if (label && !points && rows.length && !/^[^:,;]{1,40}:/.test(clean(rows[0]!.raw))) break;
+          rows.push(next);
+        }
+        const first = rows[0];
+        // Lists with labels of their own, points beside it or a gap: what it covers cannot be told.
+        const whose =
+          above === 'unclear' ||
+          !first ||
+          (/^[^:,;]{1,40}:/.test(clean(first.raw)) && !points) ||
+          (bullet && points && indent(first.raw) <= indent(l.raw));
+        const lists = points
+          ? rows.map((x) => ({ x, to: x, words: clean(x.raw) }))
+          : first
+            ? [{ x: first, to: rows.at(-1)!, words: joined(rows.map((x) => clean(x.raw))) }]
+            : [];
+        const read = whose || lists.map((o) => ({ ...o, got: skillsIn(o.words, above) }));
+        if (read !== true && read.every((o) => o.got)) {
+          for (const { x, to, got } of read) {
+            for (const k of got!.skills) skill(x, to, k);
+            for (const w of got!.left) leave(x, w);
+          }
+        } else {
+          leave(l, body);
+          rows.forEach((x) => leave(x, clean(x.raw)));
+          // A list behind a gap may be meant as well.
+          if (!first) {
+            let n = i + 1;
+            while (n < lines.length && !clean(lines[n]!.raw)) n++;
+            if (lines[n] && n > i + 1 && !headingOf(lines[n]!.raw)) {
+              leave(lines[n]!, clean(lines[n]!.raw));
+              i = n;
+            }
+          }
+        }
+        i += rows.length;
+        continue;
+      }
       // A line that is cut short by the page goes on below. Its label holds there too.
       let last = l;
       let words = body;
+      const all = [l];
       for (let next = below(i); next && !isBullet(next.raw); next = below(i)) {
         const more = clean(next.raw);
         if (/^[^:,;]{1,40}:/.test(more) || !(/[,;&/-]$/.test(words) || /^[a-z]/.test(more))) break;
         words = /\w-$/.test(words) ? words + more : `${words} ${more}`;
         last = next;
+        all.push(next);
         i++;
       }
       // A list of words says nothing about where or how long.
-      const { skills, left } = skillsIn(words);
-      for (const s of skills) {
-        push(
-          l,
-          last,
-          {
-            kind: 'experience',
-            competency: s.name,
-            basis: 'unknown',
-            authorship: s.authorship,
-            periods: [],
-          },
-          s.authorship === 'unknown' ? [] : ['authorship'],
-        );
-      }
-      for (const x of left) leave(l, x);
+      const got = skillsIn(words);
+      if (!got) for (const x of all) leave(x, clean(x.raw));
+      for (const s of got?.skills ?? []) skill(l, last, s);
+      for (const x of got?.left ?? []) leave(l, x);
       continue;
     }
 
