@@ -95,6 +95,17 @@ const names = (quote: string, name: string) => {
   const want = words(name);
   return want.length > 0 && want.every((w) => said.has(w) || said.has(`${w}s`));
 };
+/** Short forms that stand for one city only. Written in capitals, as nobody means anything else by them. */
+const CITY: [RegExp, string][] = [
+  [/\bN\.?Y\.?C\b/, 'new york city'],
+  [/\bSF\b/, 'san francisco'],
+  [/\bPDX\b/, 'portland'],
+];
+const namesCity = (quote: string, city: string) =>
+  names(
+    CITY.reduce((q, [short, full]) => (short.test(q) ? `${q} ${full}` : q), quote),
+    city,
+  );
 const NOT = /\b(?:no|not|never|without|none|cannot|nor|neither|zero|optional)\b|n['’]t\b/i;
 
 const LOAD: Partial<Record<string, RegExp>> = {
@@ -131,7 +142,7 @@ export function bears(quote: string, a: Annotation): boolean {
     }
     case 'location': {
       if (a.board || !MODES[a.mode]!.test(quote)) return false;
-      return (a.offices ?? []).every((o) => names(quote, o.city));
+      return (a.offices ?? []).every((o) => namesCity(quote, o.city));
     }
     case 'location_badge':
       return MODES[a.mode]!.test(quote);
@@ -373,6 +384,9 @@ export function semanticHolds(text: string, x: Extraction): boolean {
  * What the rules read and what the model read, as one reading. Neither replaces the other: where
  * they disagree both stand, and the evaluation finds the contradiction. A fact that both found in
  * the same words counts once.
+ *
+ * One guess of the rules gives way: that a job may be done remotely, where the model read in the
+ * same words that it is done in an office. The other way round it stays, since that could clear one.
  */
 export function together(text: string, rules: Extraction, model: Extraction): Extraction {
   const say = (a: Annotation) => {
@@ -390,11 +404,23 @@ export function together(text: string, rules: Extraction, model: Extraction): Ex
         (say(r) === say(a) || (a.kind === 'title' && r.kind === 'title')) &&
         r.evidence.some((p) => a.evidence.some((q) => overlap(p, q))),
     );
+  const settled = (r: Annotation) =>
+    r.kind === 'location' &&
+    r.mode === 'remote' &&
+    r.option === true &&
+    r.board === true &&
+    model.annotations.some(
+      (a) =>
+        a.kind === 'location' &&
+        (a.mode === 'onsite' || a.mode === 'hybrid') &&
+        !a.option &&
+        r.evidence.every((p) => a.evidence.some((q) => overlap(p, q))),
+    );
   const read = {
-    annotations: [...rules.annotations, ...model.annotations.filter((a) => !twice(a))].slice(
-      0,
-      TOO_MANY,
-    ),
+    annotations: [
+      ...rules.annotations.filter((r) => !settled(r)),
+      ...model.annotations.filter((a) => !twice(a)),
+    ].slice(0, TOO_MANY),
     ignored: [...rules.ignored, ...model.ignored].slice(0, TOO_MANY),
   };
   const ids = new Set(read.annotations.map((a) => a.id));

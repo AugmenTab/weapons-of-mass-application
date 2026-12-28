@@ -145,6 +145,42 @@ describe('a reply about a text', () => {
     expect(r.refused).toEqual({ [why]: 1 });
     expect([x.annotations, x.ignored]).toEqual([[], []]);
   });
+  it('knows a city by its usual short form, and no city by anything less', () => {
+    const at = (words: string, city: string) => {
+      const text = `Tools Engineer\n\n${words}`;
+      const fact = {
+        kind: 'location',
+        mode: 'onsite',
+        residence: { rule: 'unspecified' },
+        offices: [{ city, state: null }],
+      };
+      return read(text, [[words, [{ quote: words, fact }], 'all_cited']]).x.annotations.length;
+    };
+    expect(at('This is an in-person role based in NYC.', 'New York City')).toBe(1);
+    expect(at('This is an in-person role based in NYC.', 'New York')).toBe(1);
+    expect(at('You work in our downtown SF office.', 'San Francisco')).toBe(1);
+    expect(at('This is an in-person role based in NYC.', 'Austin')).toBe(0);
+    expect(at('You work in our office on sf pages.', 'San Francisco')).toBe(0);
+  });
+  it('settles a guess of the rules that a job may be remote, and no guess the other way', () => {
+    const line = 'This is an in-person role based in NYC, with remote work on some days as needed.';
+    const text = `Tools Engineer\nLocation: New York City\nWorkplace type: OnSite\n\n${line}`;
+    const rules = readForms(text);
+    const remote = (x: Extraction) =>
+      x.annotations.filter((a) => a.kind === 'location' && a.mode === 'remote').length;
+    expect(remote(rules)).toBe(1);
+    const says = (mode: string, over = {}) => {
+      const offices = [{ city: 'New York City', state: 'NY' }];
+      const fact = { kind: 'location', mode, residence: { rule: 'unspecified' }, offices, ...over };
+      const { x } = read(text, [[line, [{ quote: line, fact }], 'all_cited']]);
+      expect(x.annotations).toHaveLength(1);
+      return remote(together(text, rules, x));
+    };
+    expect(says('onsite')).toBe(0);
+    expect(says('onsite', { option: true })).toBe(1);
+    // A model that reads remote work takes nothing of the rules away.
+    expect(says('remote', { offices: undefined })).toBe(2);
+  });
   it('one field given twice is refused, and so is what is no reply', () => {
     const twice = reply(t, [[PAGER, [onCall()]]]);
     twice.passages[0]!.facts[0]!.fact =
