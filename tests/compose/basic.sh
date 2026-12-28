@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A first start from nothing, and what survives stopping, restarting and recreating.
 source "$(dirname "$0")/lib.sh"
-use basic 45401; trap finish EXIT
+claim basic 1
 
 check 'the first start works with one command' 0 "$(dc up -d --no-build >/dev/null; echo $?)"
 # `board` and `probe` belong to the checks.
@@ -46,3 +46,4 @@ check 'without its database the app says so and stays up' '~^(200) (401|500)$' "
 dc start postgres >/dev/null; until_ 20 sql 'select 1' >/dev/null
 check 'and works again when it is back' "$kept" "$(probe kept "$a" "$e")"
 check 'nobody was asked anything, and no run was started' '{"sources":0,"forms":0,"posts":[]} 0' "$(probe board) $(sql 'select count(*) from discovery_runs')"
+finished

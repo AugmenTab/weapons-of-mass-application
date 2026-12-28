@@ -3,12 +3,10 @@
 # after it.
 source "$(dirname "$0")/lib.sh"
 OUT=$WOMA_CT_LOGS/recovery-files; mkdir -p "$OUT"
-all_gone() { to recovery-b 45404; gone; to recovery 45403; finish; }
-docker tag "${WOMA_CT_IMAGE:?}" woma-ct-recovery-b
-use recovery 45403; trap all_gone EXIT
-pass() { again >/dev/null; auto >/dev/null; }
+claim recovery-b 4; claim recovery 3
+pass() { { again; auto; } >>"$OUT/passes.txt"; }
 # Kills everything in a one-off admin container at the moment FILE appears.
-killed_at() { local id; until_ 20 eval 'id=$(docker ps -q --filter "name=$P-admin-run"); [[ -n $id ]]'; docker exec "$id" sh -c "until [ -e $1 ]; do :; done; kill -9 -1" >/dev/null 2>&1; }
+killed_at() { at_file "$1" 9; }
 
 # --- an instance with one application received, one unclear, and a permission
 dc up -d --no-build >/dev/null
@@ -23,10 +21,19 @@ turn discovery on; turn applications on; turn applications off
 # --- backup
 piped admin backup </dev/null >/dev/null & killed_at /woma/run/maintenance; wait
 check 'a backup that was killed is cleaned up by one command' '~(saving works again|working copy was removed)' "$(admin recover)"
-check 'a backup is made, with a key of its own' '~A key was made for it|^backup woma-backup' "$(admin backup)"
+# The first dump is held by a lock on one of its tables, and meanwhile another key is offered.
+head -c 32 /dev/urandom | base64 >"$OUT/other-key"
+sql 'begin; lock table users in access exclusive mode; select pg_sleep(15); commit' >/dev/null & held=$!
+sleep 1; admin backup >"$OUT/first.txt" & first=$!
+until_ 12 eval '[[ $(sql "select count(*) from pg_stat_activity where application_name = '"'pg_dump'"' and wait_event_type = '"'Lock'"'") -gt 0 ]]'
+check 'while the first backup is being made there is none yet' '0 0' "$? $(admin backups | wc -l)"
+check 'and no other key can take the place of its key' '~another backup of this instance is running' "$(piped admin import-key <"$OUT/other-key")"
+wait $held $first
+check 'the backup is made' '~^backup woma-backup' "$(cat "$OUT/first.txt")"
 check 'and verified' '~^archive verified' "$(admin verify)"
-dc run --rm -T admin export </dev/null >"$OUT/archive.wbk"; dc run --rm -T admin key </dev/null >"$OUT/key"
+save "$OUT/archive.wbk" export >/dev/null; save "$OUT/key" key >/dev/null
 check 'the archive and the key come out of the volumes' 'yes 45' "$([[ $(stat -c %s "$OUT/archive.wbk") -gt 10000 ]] && echo yes) $(stat -c %s "$OUT/key")"
+check 'a backup keeps its key: another one is refused afterwards too' '~has another key already' "$(piped admin import-key <"$OUT/other-key")"
 check 'the archive does not show what is in it' 0 "$(grep -acE 'Robin|alder|Acorn' "$OUT/archive.wbk")"
 check 'stored files match their recorded hashes' '~missing 0, damaged 0' "$(admin check-files)"
 shown=$(probe show)
@@ -37,7 +44,7 @@ source_now=$(probe show)
 check 'a project in use is never restored over' '~already holds an instance' "$(piped admin restore <"$OUT/archive.wbk")"
 
 # --- into a new project
-to recovery-b 45404
+to recovery-b 4; database
 head -c 32 /dev/urandom | base64 | piped admin import-key >/dev/null
 check 'with a wrong key nothing is restored' '~key' "$(piped admin restore <"$OUT/archive.wbk")"
 check 'and nothing was written' 0 "$(sql "select count(*) from pg_tables where schemaname = 'public'")"
@@ -46,8 +53,7 @@ piped admin restore <"$OUT/archive.wbk" >/dev/null & killed_at /woma/run/restori
 dc up -d --no-build >/dev/null
 check 'after a restore that broke off nothing starts' '~broke off' "$(dc logs --no-log-prefix init | tail -1)"
 check 'not even the app' '' "$(dc ps --services --status running | grep -x app)"
-gone; docker tag "$WOMA_CT_IMAGE" "$P"
-piped admin import-key <"$OUT/key" >/dev/null
+again_empty; database; piped admin import-key <"$OUT/key" >/dev/null
 check 'started over in an empty project, it goes through' '~Stop is ON, and every approval' "$(piped admin restore <"$OUT/archive.wbk")"
 dc up -d --no-build >/dev/null; probe signin >/dev/null
 check 'the entry has its id and the PDF its bytes' "$kept" "$(probe kept "$a" "$e")"
@@ -66,5 +72,6 @@ probe signin >/dev/null; admin new-secret >/dev/null
 check 'a new owner secret ends every session' '~"status":\[401,401\]' "$(probe kept "$a" "$e")"
 check 'and signs in' '{"status":200}' "$(probe signin)"
 
-to recovery 45403
+to recovery 3
 check 'the source was not touched by any of it' "$source_now" "$(probe show)"
+finished

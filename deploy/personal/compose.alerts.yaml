@@ -1,15 +1,42 @@
-# Job alerts: gives discovery one mail folder, to read only. Turn it on in .env:
+# Job alerts: gives discovery the messages of one mail folder. Turn it on in .env:
 #   COMPOSE_FILE=compose.yaml:compose.alerts.yaml
 #   WOMA_ALERTS=/full/path/of/that/folder
 # and say "alerts_folder": "/alerts" in the settings. See docs/personal/discovery.md.
+#
+# Nobody needs more rights to the folder than now. `alerts-copy` runs as you, reads it, has no
+# network, and keeps a copy in a volume that only discovery can read.
 x-alerts: &alerts
-  volumes:
-    - type: bind
-      source: ${WOMA_ALERTS:?the full path of the folder with the job alerts}
-      target: /alerts
-      read_only: true
-      # A wrong path is an error, not a new empty folder.
-      bind: { create_host_path: false }
+  volumes: ['alerts:/alerts:ro']
+  depends_on:
+    alerts-copy: { condition: service_healthy }
 services:
+  alerts-copy:
+    image: ${COMPOSE_PROJECT_NAME}
+    # With rootless Docker your own account is 0 in a container. Otherwise it is its number (id -u).
+    user: ${WOMA_ALERTS_USER:-0:0}
+    group_add: ['${WOMA_GID:-1000}']
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    network_mode: none
+    restart: unless-stopped
+    logging: { driver: local, options: { max-size: 5m, max-file: '3' } }
+    working_dir: /app/apps/worker
+    entrypoint: [node, --import, tsx, src/personal/alerts-copy.ts, /mail, /alerts, /tmp/ready]
+    healthcheck: { test: [CMD, test, -e, /tmp/ready], interval: 2s, timeout: 3s, retries: 15 }
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    volumes:
+      - alerts:/alerts
+      - type: bind
+        source: ${WOMA_ALERTS:?the full path of the folder with the job alerts}
+        target: /mail
+        read_only: true
+        # A wrong path is an error, not a new empty folder.
+        bind: { create_host_path: false }
   discovery: *alerts
   discovery-schedule: *alerts
+volumes:
+  alerts: {}

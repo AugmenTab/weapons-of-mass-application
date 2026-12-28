@@ -8,6 +8,7 @@ import {
   inCompose,
   personalPaths,
   resolveAbsolute,
+  scheduleTurn,
   schemaReady,
 } from '@wma/db/ops';
 import type { RuntimeConfig } from '@wma/shared';
@@ -53,6 +54,13 @@ export async function startPersonal(runtime: RuntimeConfig): Promise<void> {
     inflightFile: paths.inflightFile,
     webDist: env.WMA_WEB_DIST ?? WEB_DIST,
     filesDir: paths.filesDir,
+    automation: compose
+      ? () => ({
+          stop: existsSync(paths.stopFile),
+          discovery: scheduleTurn(paths, 'discovery') !== null,
+          applications: scheduleTurn(paths, 'applications') !== null,
+        })
+      : null,
   });
   const hostname = compose ? '0.0.0.0' : '127.0.0.1';
   const server = serve({ fetch: app.fetch, port, hostname }, (info) => {

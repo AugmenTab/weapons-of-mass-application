@@ -26,7 +26,7 @@ If WoMA ran on this machine before, do *An older installation* first.
 | `applications` | when you call it | the database, the web | records, files (receipts) |
 | `discovery-schedule`, `applications-schedule` | always, but each does nothing until you turn it on | like the command it repeats | like it |
 
-After the first start both schedules are off, there is no permission to send, and nothing is read or sent. The programs run without root, without capabilities and on a read-only image. Only `init` and `admin` get the password of the database owner. No container can control Docker.
+After the first start both schedules are off, there is no permission to send, and nothing is read or sent. The programs run without root, without capabilities and on a read-only image. With job alerts on, one more service copies your mail folder for discovery; see [discovery.md](discovery.md). Only `init` and `admin` get the password of the database owner. No container can control Docker.
 
 ## Every day
 
@@ -42,6 +42,8 @@ After the first start both schedules are off, there is no permission to send, an
 | `docker compose logs -f discovery-schedule` | What a schedule said |
 | `docker compose down` | Stop everything, the schedules too. All data stays |
 
+`admin` starts nothing, not even the database. If a command needs it and it is not running, it says so: `docker compose up -d --wait postgres` starts the database alone.
+
 **Never add `-v` to `down`.** It deletes the database, the files, the backups and the key. No problem described here is solved by it.
 
 After a restart of the machine, Docker brings back what was running, if Docker itself starts at boot. For rootless Docker that needs `loginctl enable-linger`.
@@ -52,6 +54,8 @@ After a restart of the machine, Docker brings back what was running, if Docker i
 docker compose run --rm admin stop      # from now on nothing is read or sent
 docker compose run --rm admin resume
 ```
+
+Both work while the database is down or still starting, and neither starts it. So does `admin schedule … off`. In an emergency run `admin stop` first and look for the cause afterwards: whatever Docker restarts then finds stop on. If even that command does not run, `docker compose down` ends everything.
 
 Stop reaches a program that is at work before its next step. A form that is being filled in is not sent. A request that has already left cannot be called back; its attempt is *Received* or *Unclear*. The app stays usable. Stop survives restarts.
 
@@ -65,16 +69,19 @@ docker compose run --rm admin schedule applications on    # after a run, sends w
 docker compose run --rm admin schedule applications off
 ```
 
-They stay as you set them through `down`, `up` and an upgrade. `admin status` shows them. Turning one off also ends what it is doing, like stop does. With only `discovery` on, nothing is ever sent, also when a permission is on. `applications` without a permission (**Applications** in the app) does nothing. See [discovery.md](discovery.md) and [applying.md](applying.md).
+They stay as you set them through `down`, `up` and an upgrade. `admin status` shows them. Turning one off also ends what it is doing, like stop does: what it started may not send any more from the moment the command has answered, also if you turn the schedule on again at once. A request that has already left cannot be called back. Commands that you run yourself, such as `applications send`, do not depend on a schedule. With only `discovery` on, nothing is ever sent, also when a permission is on. `applications` without a permission (**Applications** in the app) does nothing. See [discovery.md](discovery.md) and [applying.md](applying.md).
 
 ## Settings
 
+Keep the file in a private folder outside the repository, because it says what you look for:
+
 ```bash
-docker compose run --rm -T admin settings > discovery.json
-docker compose run --rm -T admin set-settings < discovery.json
+mkdir -p -m 700 ~/woma-private
+./save.sh ~/woma-private/discovery.json settings
+docker compose run --rm -T admin set-settings < ~/woma-private/discovery.json
 ```
 
-Wrong settings are refused by name, and the old ones stay. Port, time zone and the mail folder are in `.env`; see `.env.example`. Keep `discovery.json` out of the repository; it says what you look for.
+Before you have set any, the file holds `{}`, which stands for the defaults. Wrong settings are refused by name, and the old ones stay. Port, time zone and the mail folder are in `.env`; see `.env.example`.
 
 ## Sign-in
 
@@ -83,11 +90,14 @@ Wrong settings are refused by name, and the old ones stay. Port, time zone and t
 ## Backup
 
 ```bash
+mkdir -p -m 700 ~/woma-private
 docker compose run --rm admin backup
-docker compose run --rm admin verify                                 # decrypts and checks the newest
-docker compose run --rm -T admin export > ~/woma.wbk                 # copy it out of Docker
-docker compose run --rm -T admin key > ~/woma.key && chmod 600 ~/woma.key
+docker compose run --rm admin verify               # decrypts and checks the newest
+./save.sh ~/woma-private/woma.wbk export           # copy it out of Docker
+./save.sh ~/woma-private/woma.key key
 ```
+
+`save.sh` makes a file that only you can read, whatever your umask is. It appears when all of it is there. If anything fails, a file that was there before stays as it was. Do not use `>` for these: it makes the file readable first, and empties the old one before Docker has even started.
 
 A backup that only exists in a Docker volume is lost with it, so always export. Keep the archive and the key apart. Without the key nobody can read the archive. The discovery settings are not in it: keep your `discovery.json` too. While a backup is made, saving pauses for a moment. A form that is being filled in just then is either not sent, or is in the backup as an attempt, so that a restored copy does not send it again.
 
@@ -102,24 +112,27 @@ A restore fills a **new** project and never touches the old one. Give it a name 
 ```bash
 export COMPOSE_PROJECT_NAME=woma-restored WOMA_PORT=4318
 docker compose build
-docker compose run --rm -T admin import-key < ~/woma.key
-docker compose run --rm -T admin restore < ~/woma.wbk
+docker compose up -d --wait postgres      # only the database
+docker compose run --rm -T admin import-key < ~/woma-private/woma.key
+docker compose run --rm -T admin restore < ~/woma-private/woma.wbk
 docker compose up -d
-docker compose run --rm -T admin set-settings < discovery.json    # they are not in a backup
+docker compose run --rm -T admin set-settings < ~/woma-private/discovery.json    # they are not in a backup
 docker compose run --rm admin secret
 ```
+
+A start and a restore of the same project never mix: the one that comes second waits, and a restore is refused when the project has been set up meanwhile.
 
 Afterwards stop is on, both schedules are off, every approval and permission is withdrawn, and earlier sessions are over. Attempts, unclear ones, receipts and the history are there as they were.
 
 **Before `admin resume`: enter in the app every application that was sent after the backup.** The copy cannot know about them and could send them again. Your mail and the old project show them. Stop the old project for good, so that two do not send for you.
 
-- *A wrong key*: nothing is changed. Import the right one and repeat.
+- *A wrong key*: nothing is changed. Import the right one and repeat. That works as long as the project has no backup of its own and none is being made.
 - *The restore breaks off*: that project refuses to start. Remove that new, half-filled project (`docker compose -p woma-restored down -v`, with that name and no other) and begin again. The archive and the old project are not affected.
 
 ## Upgrade and going back
 
 ```bash
-docker compose run --rm admin backup && docker compose run --rm -T admin export > ~/before.wbk
+docker compose run --rm admin backup && ./save.sh ~/woma-private/before.wbk export
 git pull
 docker compose up -d --build
 ```
@@ -132,9 +145,9 @@ An earlier version refuses a newer database and changes nothing. To go back afte
 
 Until this version WoMA ran on the host (`pnpm personal:up`), with a systemd timer if you had installed it. This project does not take that over, change it or delete it. Two instances that both send could apply twice, so move in this order:
 
-1. `./find-older.sh` lists what is there. It only looks.
-2. If it shows a timer that is ON, switch it off: `systemctl --user disable --now woma-discover.timer`. Turn off the standing permission in the old app.
-3. Build, but do not start, the new project: `docker compose build`.
+1. `./find-older.sh` lists what is there. It only looks. If the old one had its own `WMA_HOME`, `WMA_BACKUP_KEY_FILE`, `XDG_CONFIG_HOME` or `XDG_DATA_HOME`, set them for this command too. If it says **INCOMPLETE**, something could not be looked at: do not take the list for all there is.
+2. If it shows a timer that runs now or starts by itself, switch it off: `systemctl --user disable --now woma-discover.timer`. Run step 1 again, and go on when it says *not running now, does not start by itself*. If systemd did not answer, find out first. Turn off the standing permission in the old app.
+3. Give the new project a port of its own, since the old app has 4317 as well: write `WOMA_PORT=4318` into `deploy/personal/.env`. Then build, but do not start: `docker compose build`.
 4. Make a backup of the old instance. Its database container has to be running.
 
    ```bash
@@ -149,12 +162,13 @@ Until this version WoMA ran on the host (`pnpm personal:up`), with a systemd tim
 5. Fill the new project with it. The archive is in `~/.local/share/woma/backups`.
 
    ```bash
+   docker compose up -d --wait postgres
    docker compose run --rm -T admin import-key < ~/.config/woma/backup.key
    docker compose run --rm -T admin restore < ~/.local/share/woma/backups/woma-backup-….wbk
    docker compose up -d
    ```
 
-6. Compare the two in the browser. Then stop the old one's containers (`docker stop`, with the names from step 1) and its API process. Keep its folder, volume and key until you are sure.
+6. Compare the two in the browser, the old one at port 4317 and the new one at 4318. Open one of them in a private window: a browser keeps one sign-in for 127.0.0.1, whatever the port. Then stop the old one's containers (`docker stop`, with the names from step 1) and its API process. Keep its folder, volume and key until you are sure. The new one can stay at 4318, or take 4317 now: change `.env` and run `docker compose up -d`.
 7. The settings are not in a backup: `docker compose run --rm -T admin set-settings < ~/.local/share/woma/config/discovery.json`
 8. `docker compose run --rm admin resume`, give the permission again if you want one, and turn on the schedules you want.
 
@@ -170,8 +184,9 @@ To go back before step 8, `docker compose down` and start the old containers. No
 | `the database is newer than this version` | *Upgrade and going back* |
 | `not ready` from a command or a schedule | A migration did not go through: `docker compose logs init` |
 | Saving says a backup is in progress, and none is | `admin recover` |
-| Job alerts cannot be read | The programs run as user 1000. With rootless Docker that is not your account, so let others read that one folder (`chmod o+rX`, and `o+x` on the folders above it) |
+| `the database is not running` | `docker compose up -d`, or `docker compose up -d --wait postgres` before a restore |
+| `alerts-copy` is unhealthy, or job alerts cannot be read | `docker compose logs alerts-copy`. It reads the folder as you. Without rootless Docker, say who you are in `.env`: `WOMA_ALERTS_USER=` with the numbers of `id -u` and `id -g`, such as `1000:1000`. Do not open the folder to others |
 
 ## Checks
 
-`tests/compose/run.sh` runs this whole stack against made-up job boards in throwaway projects named `woma-ct-*`: first start, restarts, schedules, sending, stop, crash, backup, restore, upgrade and going back. It needs bash, curl and Docker.
+`tests/compose/run.sh` runs this whole stack against made-up job boards in throwaway projects named `woma-ct-<run>-*`: first start, restarts, schedules, sending, stop, crash, backup, restore, upgrade and going back. It needs bash, curl and Docker. It removes only what that run made, and fails if any part does not get to its end.

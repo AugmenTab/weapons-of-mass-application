@@ -3,7 +3,8 @@
  *
  *   docker compose run --rm admin <command>
  *
- * It runs inside the stack, next to the database, and starts no other container. `setup` and `init`
+ * It runs inside the stack, next to the database, and starts no other container, not even the
+ * database: `stop` has to work, and to change nothing else, when that is down. `setup` and `init`
  * are what `docker compose up` runs before anything else. A secret or an archive is only ever
  * written to a pipe or a terminal that asked for it, and this service keeps no log.
  */
@@ -45,6 +46,7 @@ import {
   personalPaths,
   readPersonalConfig,
   scheduleFile,
+  scheduleTurn,
   type PersonalPaths,
 } from './paths';
 import { acquireBackupLock, publishExclusive, QuiesceError, removeQuietly } from './quiesce';
@@ -58,12 +60,28 @@ const databaseUrl = (): string => {
   return `postgres://woma_owner:${encodeURIComponent(password)}@${COMPOSE_DB_HOST}:5432/woma`;
 };
 async function query<T extends pg.QueryResultRow>(url: string, sql: string): Promise<T[]> {
-  const c = new pg.Client({ connectionString: url });
+  const c = new pg.Client({ connectionString: url, connectionTimeoutMillis: 5_000 });
   await c.connect();
   try {
     return (await c.query<T>(sql)).rows;
   } finally {
     await c.end();
+  }
+}
+/** The database, once it answers. It may still be starting. */
+async function runningDatabase(): Promise<string> {
+  const url = databaseUrl();
+  for (let i = 1; ; i++) {
+    try {
+      await query(url, 'select 1');
+      return url;
+    } catch {
+      if (i === 10)
+        throw new OpsError(
+          'the database is not running. Start it with: docker compose up -d --wait postgres',
+        );
+      await new Promise((r) => setTimeout(r, 1_000));
+    }
   }
 }
 /** While it is there, the copy is half restored and nothing may start on it. */
@@ -89,17 +107,27 @@ function setup(paths: PersonalPaths): void {
   once(DB_APP_SECRET, randomBytes(24).toString('hex'), 0o600);
 }
 
-const INIT_LOCK = "hashtextextended('woma_init', 0)";
+/**
+ * Setting a project up and filling it from a backup, one at a time, each to its end. The database
+ * gives the lock back when this process ends, however it ends.
+ */
+async function projectLock(url: string) {
+  const lock = new pg.Client({ connectionString: url });
+  let lost = false;
+  for (const e of ['error', 'end'] as const) lock.on(e, () => (lost = true));
+  await lock.connect();
+  await lock.query("select pg_advisory_lock(hashtextextended('woma_init', 0))");
+  return Object.assign(lock, { held: () => !lost });
+}
 /** After the database is up and before anything that uses it. Safe to repeat, and it often is. */
 async function init(paths: PersonalPaths, url: string): Promise<void> {
-  if (existsSync(restoringFile(paths)))
-    throw new OpsError(
-      'a restore into this project broke off. Nothing was started. Remove this copy and restore again, see operating.md',
-    );
-  const lock = new pg.Client({ connectionString: url });
-  await lock.connect();
+  const lock = await projectLock(url);
   try {
-    await lock.query(`select pg_advisory_lock(${INIT_LOCK})`);
+    // Only now: before the lock it could be a restore that is still going on.
+    if (existsSync(restoringFile(paths)))
+      throw new OpsError(
+        'a restore into this project broke off. Nothing was started. Remove this copy and restore again, see operating.md',
+      );
     const there = await lock.query("select to_regclass('drizzle.__drizzle_migrations') t");
     const applied = there.rows[0].t
       ? (await lock.query('select count(*)::int n from drizzle.__drizzle_migrations')).rows[0].n
@@ -202,8 +230,12 @@ async function status(paths: PersonalPaths, url: string): Promise<number> {
   return h && db && ready ? 0 : 1;
 }
 
-/** Fills a project that holds nothing yet. Checked before the first change. */
-async function restore(paths: PersonalPaths, url: string): Promise<void> {
+async function mustBeEmpty(paths: PersonalPaths, url: string): Promise<void> {
+  if (existsSync(restoringFile(paths)))
+    throw new BackupError(
+      'refused',
+      'a restore into this project is going on or broke off. If it broke off, remove this copy, see operating.md',
+    );
   const tables = await query<{ n: number }>(
     url,
     "select count(*)::int n from pg_tables where schemaname not in ('pg_catalog', 'information_schema')",
@@ -215,12 +247,20 @@ async function restore(paths: PersonalPaths, url: string): Promise<void> {
       'refused',
       'this project already holds an instance. Restore into a new project: docker compose -p <new name> …',
     );
+}
+/** Fills a project that holds nothing yet. Checked again, with the lock, before the first change. */
+async function restore(paths: PersonalPaths, url: string): Promise<void> {
+  await mustBeEmpty(paths, url);
   const dir = mkdtempSync(join(tmpdir(), 'woma-in-'));
   try {
     const file = join(dir, 'archive.wbk');
     await pipeline(process.stdin, createWriteStream(file, { mode: 0o600 }));
     const opened = await openArchive(file, defaultKeyFile());
+    let lock: Awaited<ReturnType<typeof projectLock>> | null = null;
     try {
+      // The archive can take as long as it likes to arrive. Until here nothing was changed.
+      lock = await projectLock(url);
+      await mustBeEmpty(paths, url);
       writePrivateFile(restoringFile(paths), '');
       // Nobody knows yet what was sent after the backup.
       writePrivateFile(paths.stopFile, 'restored from a backup\n');
@@ -230,6 +270,7 @@ async function restore(paths: PersonalPaths, url: string): Promise<void> {
         appPassword,
         tools: directPgTools(url),
       });
+      if (!lock.held()) throw new OpsError('the connection to the database was lost');
       rmSync(restoringFile(paths));
       out(`restored ${opened.manifest.components.length} parts, all as they were`);
       out(`  the backup is from ${opened.manifest.created_at}`);
@@ -238,9 +279,31 @@ async function restore(paths: PersonalPaths, url: string): Promise<void> {
       out('record here whatever was sent after that time. Otherwise it could be sent twice.');
     } finally {
       opened.cleanup();
+      await lock?.end().catch(() => undefined);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+/**
+ * A wrong key can be put right as long as nothing here was locked with it. A backup reads the key at
+ * its start and shows its archive at its end, so both are looked at with the lock of the backups.
+ */
+async function importKey(paths: PersonalPaths, url: string, file: string): Promise<void> {
+  const key = Buffer.from((await text(process.stdin)).trim(), 'base64');
+  if (key.length !== 32) throw new OpsError('that is not a backup key');
+  const lock = await acquireBackupLock(url, { waitMs: 0 });
+  try {
+    if (
+      archives(paths).length > 0 &&
+      existsSync(file) &&
+      !loadKey(file, { create: false }).key.equals(key)
+    )
+      throw new OpsError('this project has another key already, and its backups need it');
+    if (!lock.held()) throw new OpsError('the connection to the database was lost');
+    writePrivateFile(file, `${key.toString('base64')}\n`);
+  } finally {
+    await lock.release();
   }
 }
 /** A secret goes to who asked, never into a file or a log by itself. */
@@ -265,6 +328,8 @@ async function backup(paths: PersonalPaths, url: string, keyFile: string): Promi
 }
 
 const USAGE = `usage: docker compose run --rm admin <command>
+Without the database, too: status, stop, resume, schedule, secret, backups, verify, export, key,
+settings, set-settings.
   status                 what runs, what is stopped, what may be sent
   secret                 show the owner secret for signing in
   new-secret             replace it and end every session
@@ -275,12 +340,13 @@ const USAGE = `usage: docker compose run --rm admin <command>
   verify [NAME]          decrypt and check one, the newest without a name
   recover                undo what an interrupted backup left
   check-files            compare stored files with their recorded hashes
-With run --rm -T, and > or <:
-  export [NAME] > FILE   copy a backup out
-  key > FILE             copy the backup key out
+Into a private file, with ./save.sh FILE COMMAND:
+  export [NAME]          copy a backup out
+  key                    copy the backup key out
+  settings               copy the discovery settings out, {} for the defaults
+With run --rm -T, and <:
   import-key < FILE      use that key, in a new project
   restore < FILE         fill a new project from a backup
-  settings [> FILE]      show the discovery settings
   set-settings < FILE    check and replace them`;
 
 export async function main(argv: string[]): Promise<number> {
@@ -296,7 +362,7 @@ export async function main(argv: string[]): Promise<number> {
       setup(paths);
       return 0;
     case 'init':
-      await init(paths, databaseUrl());
+      await init(paths, await runningDatabase());
       return 0;
     case 'status':
       return status(paths, databaseUrl());
@@ -305,7 +371,7 @@ export async function main(argv: string[]): Promise<number> {
       process.stdout.write(readFileSync(paths.ownerSecretFile));
       return 0;
     case 'new-secret':
-      await replaceOwnerSecret(paths, databaseUrl());
+      await replaceOwnerSecret(paths, await runningDatabase());
       out('new owner secret made, every session ended. Show it with: admin secret');
       return 0;
     case 'stop':
@@ -321,14 +387,17 @@ export async function main(argv: string[]): Promise<number> {
       const to = argv[2];
       if ((name !== 'discovery' && name !== 'applications') || (to !== 'on' && to !== 'off'))
         throw new OpsError('schedule discovery|applications on|off');
-      if (to === 'on') writePrivateFile(scheduleFile(paths, name), 'turned on by the owner\n');
-      else rmSync(scheduleFile(paths, name), { force: true });
+      // A new name each time, see scheduleTurn. One that is on already keeps what it is doing.
+      if (to === 'on') {
+        if (!scheduleTurn(paths, name))
+          writePrivateFile(scheduleFile(paths, name), `${randomBytes(16).toString('hex')}\n`);
+      } else rmSync(scheduleFile(paths, name), { force: true });
       out(`the schedule for ${name} is ${to}`);
       if (to === 'on' && existsSync(paths.stopFile)) out('stop is ON, so it does nothing yet');
       return 0;
     }
     case 'backup':
-      await backup(paths, databaseUrl(), keyFile);
+      await backup(paths, await runningDatabase(), keyFile);
       return 0;
     case 'backups':
       archives(paths).forEach((f) =>
@@ -344,12 +413,13 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case 'recover': {
-      const r = await recoverBackup(paths, databaseUrl());
+      const r = await recoverBackup(paths, await runningDatabase());
       sayRecovered(r);
       if (!r.recovered) out('no interrupted backup found');
       return r.pending.length ? 1 : 0;
     }
     case 'check-files': {
+      await runningDatabase();
       const db = createDb(appConnection(paths)!.url);
       try {
         const owner = await db.localOwner();
@@ -373,26 +443,19 @@ export async function main(argv: string[]): Promise<number> {
       notOnScreen();
       process.stdout.write(`${loadKey(keyFile, { create: false }).key.toString('base64')}\n`);
       return 0;
-    case 'import-key': {
-      const key = Buffer.from((await text(process.stdin)).trim(), 'base64');
-      if (key.length !== 32) throw new OpsError('that is not a backup key');
-      // A wrong key can be put right as long as nothing here was locked with it.
-      if (
-        archives(paths).length > 0 &&
-        existsSync(keyFile) &&
-        !loadKey(keyFile, { create: false }).key.equals(key)
-      )
-        throw new OpsError('this project has another key already, and its backups need it');
-      writePrivateFile(keyFile, `${key.toString('base64')}\n`);
+    case 'import-key':
+      await importKey(paths, await runningDatabase(), keyFile);
       out('key stored');
       return 0;
-    }
     case 'restore':
-      await restore(paths, databaseUrl());
+      await restore(paths, await runningDatabase());
       return 0;
     case 'settings':
       if (existsSync(settings)) process.stdout.write(readFileSync(settings));
-      else out('there are none, so the defaults apply. See discovery.md');
+      else {
+        out('{}');
+        process.stderr.write('there are none, so the defaults apply. See discovery.md\n');
+      }
       return 0;
     case 'set-settings': {
       const wanted = await text(process.stdin);

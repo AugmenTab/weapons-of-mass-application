@@ -19,6 +19,8 @@ export interface LocalStatus {
   database: 'ok' | 'unavailable';
   storage: 'ok' | 'unavailable' | 'not_configured';
   inactive_services: string[];
+  /** Null where this app runs without the services beside it. */
+  automation: { stop: boolean; discovery: boolean; applications: boolean } | null;
   denied_probes_24h: number;
 }
 

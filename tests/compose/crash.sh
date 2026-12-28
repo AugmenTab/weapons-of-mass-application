@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # What may interrupt an application while it is under way, and that none goes out twice.
 source "$(dirname "$0")/lib.sh"
-docker tag "${WOMA_CT_IMAGE:?}" woma-ct-crash-b
-use crash 45406; trap both_gone EXIT
-both_gone() { to crash-b 45407; gone; to crash 45406; finish; }
+claim crash-b 7; claim crash 6
 FAST='"slow":false'; OK='{"status":200,"body":"<h1>Application submitted</h1><p>Position: Search Engineer</p><p>Confirmation number: LV-20418</p>"}'
 dc up -d --no-build >/dev/null
 probe signin >/dev/null; probe profile >/dev/null; settings 00:01 | dc run --rm -T admin set-settings >/dev/null
@@ -20,8 +18,15 @@ admin resume >/dev/null; later
 # --- the same by turning the schedule off
 probe set '{"more":[6]}' >/dev/null; again >/dev/null; turn applications on
 until_ 30 sending; check 'the schedule is filling in another' 0 "$?"
-turn applications off; until_ 20 eval '! sending'
-check 'turned off, it does not send it' '0 0' "$? $(posts)"
+# The clock itself is held, so it cannot end what it started. Off, and at once on again.
+clock() { dc exec -T applications-schedule sh -c 'for p in /proc/[0-9]*; do case $(tr "\0" " " <$p/cmdline 2>/dev/null) in /usr/local/bin/node*schedule.ts*|node*schedule.ts*) kill -'"$1"' ${p#/proc/}; echo held;; esac; done'; }
+check 'its clock is held' 'held' "$(clock STOP)"
+turn applications off; turn applications on
+until_ 60 eval '! sending'
+check 'off and on again: what the earlier turn had filled in is not sent' '0 0 not_sent' "$? $(posts) $(sql "select state from application_attempts order by sending_at desc nulls last limit 1")"
+clock CONT >/dev/null; sleep 5
+check 'and the new turn does not send it either while that pass is taken' 0 "$(posts)"
+turn applications off
 later
 
 # --- a backup in the middle of it
@@ -38,11 +43,11 @@ check 'no request without an attempt' "$base" "$(sql "select count(*) from appli
 check 'the backup is whole' '~^archive verified' "$(admin verify)"
 later
 OUT=$WOMA_CT_LOGS/crash-files; mkdir -p "$OUT"
-dc run --rm -T admin export </dev/null >"$OUT/archive.wbk"; dc run --rm -T admin key </dev/null >"$OUT/key"
-to crash-b 45407
+save "$OUT/archive.wbk" export >/dev/null; save "$OUT/key" key >/dev/null
+to crash-b 7; database
 piped admin import-key <"$OUT/key" >/dev/null; piped admin restore <"$OUT/archive.wbk" >/dev/null
 check 'and has the attempt that was under way' '~^(sending|not_sent|acknowledged|unknown)$' "$(sql "select state from application_attempts where id = '$under_way'")"
-to crash 45406
+to crash 6
 
 # --- the board takes it and never answers, then the container is killed
 probe set "{\"more\":[6,7,8],$FAST,\"answer\":\"silent\"}" >/dev/null; again >/dev/null
@@ -56,3 +61,4 @@ later; auto >/dev/null; again >/dev/null; auto >/dev/null
 check 'what may have arrived is unclear' '~"reserved>sending>unknown"' "$(probe show)"
 check 'and each posting got at most one request, that one too' '1 0' "$(probe board | grep -oE '"to":"[^"]+"' | sort | uniq -c | awk '{if($1>m)m=$1;if($1>1)d++}END{print m, d+0}')"
 check 'the history has the received ones only' "$(sql "select count(*) from application_attempts where state = 'acknowledged'")" "$(sql "select count(*) from ledger_activities where kind = 'application'")"
+finished

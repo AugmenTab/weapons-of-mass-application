@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The two schedules over made-up sources and a made-up job board that counts every request.
 source "$(dirname "$0")/lib.sh"
-use sending 45402; trap finish EXIT
+claim sending 2
 forms() { probe board | sed -E 's/.*"forms":([0-9]+).*/\1/'; }
 runs() { sql 'select count(*) from discovery_runs'; }
 passes() { sql "select count(*) from application_runs where finished_at is not null"; }
@@ -56,3 +56,19 @@ said() { dc logs --no-log-prefix --tail 3 applications-schedule | grep -q 'faile
 until_ 15 said; check 'without the database the schedule says so and goes on' '0 running' "$? $(docker inspect -f '{{.State.Status}}' "$P-applications-schedule-1")"
 dc start postgres >/dev/null; until_ 20 sql 'select 1' >/dev/null
 check 'and nothing was sent meanwhile' "$before 0" "$(sql 'select count(*) from application_attempts') $(posts)"
+
+# --- the emergency stop while the database is down and a pass is due
+turn applications off; probe signin >/dev/null; probe set '{"more":[6]}' >/dev/null; again >/dev/null
+pg() { docker inspect -f '{{.State.Status}} {{.State.StartedAt}}' "$P-postgres-1"; }
+dc stop postgres >/dev/null; down=$(pg)
+check 'with the database down a schedule can be turned on' '~applications is on' "$(admin schedule applications on)"
+check 'stop goes on record at once' '~^stop is ON' "$(admin stop)"
+check 'status still answers' '~database +not reachable.*stop +ON.*applications ON' "$(admin status | tr '\n' ' ')"
+check 'what needs the database says how to start it' '~docker compose up -d --wait postgres' "$(piped admin backup </dev/null)"
+check 'and none of them started it' "$down" "$(pg)"
+dc start postgres >/dev/null; until_ 20 sql 'select 1' >/dev/null
+dc restart applications-schedule >/dev/null; sleep 10
+check 'back again with a pass due, nothing is sent' '0 0' "$(posts) $(forms)"
+admin resume >/dev/null; dc restart applications-schedule >/dev/null
+until_ 60 more_than posts 0; check 'that pass was due: after resume it goes out' '0 1' "$? $(posts)"
+finished

@@ -30,7 +30,7 @@ One run reads up to 200 boards: yours every time, then those that have waited lo
 
 ## Settings
 
-Optional. Store them with `docker compose run --rm -T admin set-settings < discovery.json`. These are the defaults, with two boards and a folder as an example:
+Optional. Store them with `docker compose run --rm -T admin set-settings < ~/woma-private/discovery.json`. These are the defaults, with two boards and a folder as an example:
 
 ```json
 {
@@ -92,7 +92,7 @@ On a day when the clocks skip `at`, it runs an hour later. When the clocks repea
 1. In LinkedIn or Indeed, turn on e-mail alerts for your searches.
 2. In your mail provider, let a filter put those messages into a folder of their own.
 3. Synchronize only that folder to this machine as a Maildir, with a tool such as `mbsync` or `offlineimap` that you set up and schedule yourself. WoMA never sees the account or its password.
-4. In `deploy/personal/.env`, set `WOMA_ALERTS` to its full path and `COMPOSE_FILE=compose.yaml:compose.alerts.yaml`. In the settings, set `"alerts_folder": "/alerts"`. Discovery can only read it, and no other service sees it.
+4. In `deploy/personal/.env`, set `WOMA_ALERTS` to its full path and `COMPOSE_FILE=compose.yaml:compose.alerts.yaml`. In the settings, set `"alerts_folder": "/alerts"`. The folder keeps the rights it has, also when only you can read it: `alerts-copy` reads it as you, has no network, and keeps a copy that only discovery can read. A new message is there within about ten seconds. This is made for rootless Docker; otherwise set `WOMA_ALERTS_USER` as well, see `.env.example`.
 
 Saving messages into the folder by hand works too. Each message is read once, by its content. Links are not followed, trackers are dropped, anything but a regular file is passed over, and nothing a message says is taken as an instruction.
 

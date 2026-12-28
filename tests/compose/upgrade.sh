@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # An instance in use from before the newest migration, a migration that fails, and the way back.
 source "$(dirname "$0")/lib.sh"
-use upgrade 45405; trap finish EXIT
+claim upgrade 5
 OUT=$WOMA_CT_LOGS/upgrade-files; mkdir -p "$OUT"; chmod 755 "$OUT"
 NOW=("${C[@]}")
 in_image() { docker run --rm -i --network none --entrypoint node "$P" -e "$1"; }
@@ -26,7 +26,7 @@ kept=$(probe kept "$a" "$e")
 check 'and holds a pass that broke off' '~"visits":24' "$(probe brokenpass)"
 visits() { sql "select md5(string_agg(to_jsonb(v)::text, ',' order by id)) from application_visits v"; }
 before=$(visits); admin backup >/dev/null
-dc run --rm -T admin export </dev/null >"$OUT/before.wbk"; dc run --rm -T admin key </dev/null >"$OUT/key"
+save "$OUT/before.wbk" export >/dev/null; save "$OUT/key" key >/dev/null
 turn applications on
 
 # --- a new version whose migration fails
@@ -48,8 +48,9 @@ probe signin >/dev/null; check 'records and files are the same' "$kept" "$(probe
 # --- going back
 with old.json; dc up -d --no-build >/dev/null
 check 'the version before refuses the newer database, and changes nothing' '~newer than this version.* 39$' "$(dc logs --no-log-prefix init | tail -1) $(sql 'select count(*) from drizzle.__drizzle_migrations')"
-gone; docker tag "$WOMA_CT_IMAGE" "$P"
+again_empty; database
 dc run --rm -T admin import-key <"$OUT/key" >/dev/null
 check 'the backup from before restores into an empty project of that version' '~^restored' "$(dc run --rm -T admin restore <"$OUT/before.wbk" | head -1)"
 dc up -d --no-build >/dev/null; probe signin >/dev/null
 check 'and it runs there with everything it had' "38 $kept" "$(sql 'select count(*) from drizzle.__drizzle_migrations') $(probe kept "$a" "$e")"
+finished

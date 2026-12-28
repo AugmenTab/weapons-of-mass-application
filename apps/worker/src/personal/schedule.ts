@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { personalPaths, scheduleFile } from '@wma/db/ops';
+import { personalPaths, scheduleTurn, TURN_ENV } from '@wma/db/ops';
 
 /**
  * The clock of one service in deploy/personal/compose.yaml: `schedule.ts discovery` or
@@ -9,6 +8,8 @@ import { personalPaths, scheduleFile } from '@wma/db/ops';
  * `admin schedule`. So one can be on without the other, and the one that reads has no way to send.
  * It only asks. Whether a run is due, who has it, and whether anything may be sent is decided by the
  * command and the database, so asking twice, or late, changes nothing.
+ * What it starts knows for which turn it was, and asks for itself before every step and before a
+ * request leaves whether that turn is still on. Ending it from here only makes it end sooner.
  */
 export const SCHEDULES = {
   discovery: { mode: 'discover', run: ['src/personal/main.ts', 'due'], minutes: 15 },
@@ -29,7 +30,7 @@ const LOOK_MS = 2_000;
 
 async function keepAsking(name: Schedule): Promise<void> {
   const { mode, run, minutes } = SCHEDULES[name];
-  const isOn = () => existsSync(scheduleFile(personalPaths(process.env.WMA_HOME!), name));
+  const turnNow = () => scheduleTurn(personalPaths(process.env.WMA_HOME!), name);
   const log = (s: string) => process.stdout.write(`${new Date().toISOString()} ${s}\n`);
   let child: ChildProcess | null = null;
   let ending = false;
@@ -46,17 +47,18 @@ async function keepAsking(name: Schedule): Promise<void> {
       const t = setTimeout(r, ms);
       wake = () => (clearTimeout(t), r());
     });
-  let on: boolean | null = null;
+  let turn: string | null | undefined;
   let before = '';
   let next = 0;
   while (!ending) {
-    if (isOn() !== on) {
-      on = isOn();
+    const now = turnNow();
+    if (now !== turn) {
+      turn = now;
       before = '';
       next = 0;
-      log(`the schedule for ${name} is ${on ? 'on' : 'off'}`);
+      log(`the schedule for ${name} is ${turn ? 'on' : 'off'}`);
     }
-    if (!on || Date.now() < next) {
+    if (!turn || Date.now() < next) {
       await sleep(LOOK_MS);
       continue;
     }
@@ -64,12 +66,12 @@ async function keepAsking(name: Schedule): Promise<void> {
     const status = await new Promise<number>((done) => {
       const c = spawn(process.execPath, ['--import', 'tsx', ...run], {
         cwd: resolve(import.meta.dirname, '../..'),
-        env: { ...process.env, WMA_MODE: mode },
+        env: { ...process.env, WMA_MODE: mode, [TURN_ENV]: `${name}:${turn}` },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       child = c;
       // Turned off while it works: it ends as it does for `stop`, before its next step.
-      const look = setInterval(() => isOn() || c.kill('SIGTERM'), LOOK_MS);
+      const look = setInterval(() => turnNow() === turn || c.kill('SIGTERM'), LOOK_MS);
       const over = (n: number) => (clearInterval(look), done(n));
       for (const s of [c.stdout, c.stderr]) s.on('data', (d) => (said += d));
       c.on('error', () => over(1));

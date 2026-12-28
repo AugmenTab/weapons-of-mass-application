@@ -77,14 +77,24 @@ describe('deploy/personal', () => {
     ]);
     expect(at('.dockerignore').split('\n')).toContain('.local');
   });
-  it('gives discovery the alerts to read only, and nobody else', () => {
+  it('gives the mail folder to the copier only, and its copy to discovery only', () => {
     const alerts = at('deploy/personal/compose.alerts.yaml');
     expect(alerts).toMatch(/read_only: true/);
     expect(alerts).toMatch(/create_host_path: false/);
-    expect(alerts.slice(alerts.indexOf('\nservices:')).match(/^ {2}[\w-]+/gm)).toEqual([
+    const services = alerts.slice(alerts.indexOf('\nservices:'), alerts.indexOf('\nvolumes:'));
+    expect(services.match(/^ {2}[\w-]+/gm)).toEqual([
+      '  alerts-copy',
       '  discovery',
       '  discovery-schedule',
     ]);
+    // The mail is mounted once, in the one that has no network.
+    expect(bare(alerts).match(/WOMA_ALERTS:/g)).toHaveLength(1);
+    expect(services).toMatch(/alerts-copy:\n(?: {4}.*\n)*? {4}network_mode: none\n/);
+    expect(alerts).toMatch(/x-alerts: &alerts\n {2}volumes: \['alerts:\/alerts:ro'\]/);
+  });
+  it('lets admin run without the database, and start nothing', () => {
+    expect(bare(part('admin'))).not.toContain('depends_on');
+    expect(bare(part('x-admin'))).not.toContain('depends_on');
   });
   it('names in the runbook only commands that exist', () => {
     const admin = at('packages/db/src/ops/admin.ts');

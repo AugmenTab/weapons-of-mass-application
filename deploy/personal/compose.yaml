@@ -159,8 +159,7 @@ services:
     networks: [db]
     # What it prints can be a secret.
     logging: { driver: none }
-    depends_on:
-      postgres: { condition: service_healthy }
+    # On purpose without depends_on: `admin stop` must neither wait for the database nor start it.
 
   discovery:
     <<: *discovery

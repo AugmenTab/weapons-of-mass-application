@@ -31,7 +31,8 @@ COPY --from=build /app /app
 # the database server, which has to read its own password.
 RUN install -d -o ${WOMA_UID} -g ${WOMA_GID} -m 700 /woma /woma/config /woma/files /woma/run \
       /woma/access /woma/key /woma/backups /secrets/db-app \
- && install -d -o ${WOMA_UID} -g 999 -m 2750 /secrets/db-owner
+ && install -d -o ${WOMA_UID} -g 999 -m 2750 /secrets/db-owner \
+ && install -d -o ${WOMA_UID} -g ${WOMA_GID} -m 2770 /alerts
 ENV NODE_ENV=production HOME=/tmp \
     PATH=/usr/local/bin:/usr/lib/postgresql/16/bin:/usr/bin:/bin
 WORKDIR /app/packages/db

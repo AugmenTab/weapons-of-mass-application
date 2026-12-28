@@ -169,3 +169,17 @@ export function appConnection(
 /** There while the owner has that schedule on. Not in a backup, so a restored copy has both off. */
 export const scheduleFile = (paths: PersonalPaths, name: 'discovery' | 'applications') =>
   join(paths.runDir, `schedule-${name}`);
+/**
+ * What tells this time of being on from every other one, or null while it is off. Turning it off and
+ * on again gives another, so what the earlier one started cannot take the new one for its own.
+ */
+export function scheduleTurn(
+  paths: PersonalPaths,
+  name: 'discovery' | 'applications',
+): string | null {
+  try {
+    return readFileSync(scheduleFile(paths, name), 'utf8').trim() || 'on';
+  } catch {
+    return null;
+  }
+}
