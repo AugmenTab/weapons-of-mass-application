@@ -89,7 +89,8 @@ What rules read is never marked as checked by you. It cannot lift a reason you c
 If you permit it, Codex reads the open postings that hold passages no rule reads ([inference.md](inference.md)). What it says is a claim until it passes these checks (`packages/shared/src/evaluation/semantic.ts`), and the same checks run again every time it is used:
 
 - The words it quotes stand in that one passage, once, and they speak of what it claims: its numbers and names, its subject, and no refusal taken for a demand. "Not required" is not *required*, and "agents" in a product is no permission to use one.
-- A second call, which does not know it is checking a model, agrees.
+- A second call, which does not know it is checking a model, agrees. It sees the heading above the words, and gets "A or B" as one claim.
+- A way of working that is called one of several has another one beside it. Otherwise it would hide that the job is tied to an office, so it is refused.
 - One bad claim about a passage, and the rest of that passage stays unread, also where another fact quotes the same words.
 - A part of the reply that does not keep to the agreed format is dropped, and its passage stays unread. The rest of the reply still counts. Alternatives ("A or B") that are malformed go together with every fact they named: read one by one, each would look like a demand of its own. If a broken group does not say what it joined, no fact it could have meant is kept.
 - A passage left out of the reply, or spoken of twice, is not read.

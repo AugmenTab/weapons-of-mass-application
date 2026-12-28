@@ -22,7 +22,7 @@ import { sentences } from './statements';
  *
  * Saved readings count only while these checks pass them again, so a change needs a new version.
  */
-export const SEMANTIC_READER = 'posting-model/2';
+export const SEMANTIC_READER = 'posting-model/3';
 const TOO_MANY = 400;
 
 /** The passages of a text, numbered from one. One sentence or one line each. */
@@ -289,9 +289,11 @@ const WEIGHTY =
   /on[\s-]?call|pager|rotation|after[\s-]hours|weekend|overtime|\bhours?\b|night|shift|travel|relocat|remote|hybrid|on[\s-]?site|office|in[\s-]person|\bdays?\b|resid|located|based (?:in|at|out)|time ?zone|visa|sponsor|authori[sz]|citizen|clearance|degree|bachelor|master|ph\.?d|\byears?\b|\bmust\b|requir|need to|minimum|at least|certif|licen[sc]e|by hand|hand[\s-](?:writ|cod)|\bA\.?I\b|agent|contract|client|staffing|agency|experience|proficien|fluen|\bUSD\b|[$€£]/i;
 
 export interface SemanticClaim {
-  /** Position in `annotations`, or in `asides`. */
-  of: 'fact' | 'aside';
+  /** Position in `annotations`, `groups` or `asides`. Facts of a group are asked about as one. */
+  of: 'fact' | 'group' | 'aside';
   i: number;
+  /** The heading above it, since "Nice to have" often stands there and nowhere else. */
+  under: string | null;
   words: string;
   /** The passage around it, so that a condition beside the quote can be seen. */
   passage: string;
@@ -424,6 +426,13 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
       if (one ? at === `${n}.${fact}` : at.startsWith(`${n}.`)) lost.add(id);
   };
   parts.apart.forEach((x) => lose(x.n, x.fact));
+  // One of several ways to work, and no other way anywhere: it says both that there is a choice and
+  // that there is none. Taken as a choice it would hide that the job is tied to an office.
+  const choices = out.annotations.filter((a) => a.kind === 'location' && a.option);
+  if (choices.length === 1) {
+    lost.add(choices[0]!.id);
+    refuse('option_alone', 'fact', JSON_AT);
+  }
   const fell = new Set<number>();
   const uses = (id: string) => groups.filter((g) => g.members.includes(id)).length;
   for (let before = -1; before !== fell.size;) {
@@ -462,23 +471,51 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
   return out;
 }
 
-/** What to ask again: every fact, and every passage set aside that has a weighty word. */
+/** What to ask again: every fact, every "A or B" as a whole, and every passage set aside that has a weighty word. */
 export function claimsOf(text: string, r: SemanticReading): SemanticClaim[] {
   const passages = passagesOf(text);
   const around = (at: Range) =>
     passages.find((p) => p.at.start <= at.start && at.end <= p.at.end)?.words ??
     text.slice(at.start, at.end);
+  const headings = r.asides.filter((h) => h.kind === 'heading').map((h) => h.at);
+  const under = (at: Range) => {
+    const above = headings.filter((h) => h.end <= at.start).at(-1);
+    return above ? text.slice(above.start, above.end) : null;
+  };
+  const fact = ({ id, evidence, ...rest }: Annotation) => {
+    void id;
+    void evidence;
+    return compactKey(rest);
+  };
+  const joined = new Set(r.groups.flatMap((g) => g.members));
+  const words = (at: Range) => text.slice(at.start, at.end);
   return [
-    ...r.annotations.map((a, i): SemanticClaim => {
-      const { id, evidence, ...fact } = a;
-      void id;
-      const at = evidence[0]!;
+    ...r.annotations.flatMap((a, i): SemanticClaim[] => {
+      const at = a.evidence[0]!;
+      return joined.has(a.id)
+        ? []
+        : [
+            {
+              of: 'fact',
+              i,
+              words: words(at),
+              passage: around(at),
+              under: under(at),
+              says: fact(a),
+            },
+          ];
+    }),
+    // Each alone would be a demand that the text does not make, and would rightly be denied.
+    ...r.groups.map((g, i): SemanticClaim => {
+      const members = r.annotations.filter((a) => g.members.includes(a.id));
+      const at = members.map((a) => a.evidence[0]!);
       return {
-        of: 'fact',
+        of: 'group',
         i,
-        words: text.slice(at.start, at.end),
-        passage: around(at),
-        says: compactKey(fact),
+        words: at.map(words).join(' \u2026 '),
+        passage: [...new Set(at.map(around))].join('\n'),
+        under: under(at[0]!),
+        says: `any one of these is enough (${g.strength}): ${members.map(fact).join(' | ')}`,
       };
     }),
     ...r.asides.flatMap((s, i): SemanticClaim[] =>
@@ -487,9 +524,10 @@ export function claimsOf(text: string, r: SemanticReading): SemanticClaim[] {
             {
               of: 'aside',
               i,
-              words: text.slice(s.at.start, s.at.end),
+              words: words(s.at),
               passage: around(s.at),
-              says: 'states no condition',
+              under: under(s.at),
+              says: 'background only',
             },
           ]
         : [],
@@ -503,11 +541,11 @@ export function confirmed(
   claims: readonly SemanticClaim[],
   held: readonly boolean[],
 ): Extraction {
-  const lost = { fact: new Set<number>(), aside: new Set<number>() };
+  const lost = { fact: new Set<number>(), group: new Set<number>(), aside: new Set<number>() };
   claims.forEach((c, n) => held[n] !== true && lost[c.of].add(c.i));
   const gone = new Set(r.annotations.filter((_, i) => lost.fact.has(i)).map((a) => a.id));
   // Of "A or B", B alone would be a demand that nobody made.
-  const broken = r.groups.filter((g) => g.members.some((m) => gone.has(m)));
+  const broken = r.groups.filter((g, i) => lost.group.has(i) || g.members.some((m) => gone.has(m)));
   broken.forEach((g) => g.members.forEach((m) => gone.add(m)));
   // Somebody read a condition here and nobody confirmed it. Another fact from the same words does
   // not settle that.

@@ -61,7 +61,8 @@ describe('model reading (fake only)', () => {
     expect(r.extraction.groups).toEqual([
       { id: 'mg0', op: 'any', strength: 'required', members: ['m0', 'm1'] },
     ]);
-    expect([r.claims, r.held]).toEqual([2, 2]);
+    // Alternatives are one claim.
+    expect([r.claims, r.held]).toEqual([1, 1]);
   });
 
   it('keeps nothing that the second call does not confirm', async () => {

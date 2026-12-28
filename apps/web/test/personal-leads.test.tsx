@@ -253,7 +253,7 @@ describe('lead screens', () => {
       body: Extraction.parse({
         schema: 'woma.extraction/1',
         method: 'model',
-        producer: 'posting-model/2',
+        producer: 'posting-model/3',
         reviewed: false,
         form: 'listing',
         completeness: 'partial',

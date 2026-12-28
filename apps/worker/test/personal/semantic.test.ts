@@ -170,7 +170,7 @@ describe('a posting that rules cannot read in full', () => {
       [l.obs, 'm-1', 'done'],
       [l.obs, 'm-1', 'done'],
     ]);
-    expect(rows.map((r) => r.prompt).sort()).toEqual(['posting-check/1', 'posting-read/2']);
+    expect(rows.map((r) => r.prompt).sort()).toEqual(['posting-check/2', 'posting-read/3']);
     // Decided, so nothing is left to ask.
     expect(await go(c)).toMatchObject({ outcomes: {}, ended: null });
     expect(c.sent).toHaveLength(2);
@@ -287,7 +287,7 @@ describe('what counts as shown to work', () => {
       before: 'review',
       after: 'reject',
     });
-    expect(got!.calls.map((c) => c.prompt).sort()).toEqual(['posting-check/1', 'posting-read/2']);
+    expect(got!.calls.map((c) => c.prompt).sort()).toEqual(['posting-check/2', 'posting-read/3']);
     for (const other of [{ build: 'build-2' }, { cli: 'cli-2' }, { model: 'm-2' }])
       expect(await proof(other)).toBeNull();
   });

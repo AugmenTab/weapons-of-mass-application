@@ -153,7 +153,7 @@ describe('a reply on its whole way', () => {
   it('one that is sound loses nothing and leaves no issue', async () => {
     const g = await go(sound());
     expect(g.facts).toEqual([PAGER, 'Haskell', 'Rust']);
-    expect([g.groups, g.logged, g.calls]).toEqual([1, [], ['posting-read/2', 'posting-check/1']]);
+    expect([g.groups, g.logged, g.calls]).toEqual([1, [], ['posting-read/3', 'posting-check/2']]);
     expect(g.left).not.toContain(PAGER);
     expect(g.left).not.toContain(TEA);
   });
@@ -282,11 +282,11 @@ describe('a reply on its whole way', () => {
 
   it('a malformed answer in the second look is no yes, and the others count', async () => {
     const yes = (n: number) => ({ n, holds: 'yes' });
-    // 1 is the pager, 2 and 3 are the two languages.
-    const g = await go(sound(), { answers: [yes(1), { n: 2, holds: 'zebra' }, yes(3)] });
+    // 1 is the pager, 2 is "Haskell or Rust" as a whole.
+    const g = await go(sound(), { answers: [yes(1), { n: 2, holds: 'zebra' }] });
     expect([g.facts, g.groups]).toEqual([[PAGER], 0]);
     expect(g.left!.join('\n')).toContain('Haskell');
-    const twice = await go(sound(), { answers: [yes(1), yes(1), yes(2), yes(3), yes(9)] });
+    const twice = await go(sound(), { answers: [yes(1), yes(1), yes(2), yes(9)] });
     expect(twice.facts).toEqual(['Haskell', 'Rust']);
     expect(twice.logged.map((i) => i.code).sort()).toEqual(['claim_repeated', 'no_such_claim']);
   });

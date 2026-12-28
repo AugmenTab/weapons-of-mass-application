@@ -162,6 +162,33 @@ describe('a reply about a text', () => {
     expect(at('This is an in-person role based in NYC.', 'Austin')).toBe(0);
     expect(at('You work in our office on sf pages.', 'San Francisco')).toBe(0);
   });
+  it('refuses one of several ways to work when it names no other way', () => {
+    const line = 'You work in our Fargo office, or fully remote.';
+    const u = text(line, 'We like tea.');
+    const way = (quote: string, mode: string) => ({
+      quote,
+      fact: { kind: 'location', mode, option: true, residence: { rule: 'unspecified' } },
+    });
+    const office = way('You work in our Fargo office', 'onsite');
+    const alone = read(u, [[line, [office]]]);
+    expect([alone.r.refused, alone.x.annotations]).toEqual([{ option_alone: 1 }, []]);
+    expect(alone.x.unread).toHaveLength(1);
+    const both = read(u, [[line, [office, way('or fully remote', 'remote')]]]);
+    expect([both.r.refused, both.x.annotations.length]).toEqual([{}, 2]);
+  });
+  it('shows the second look the heading above', () => {
+    const u = text('Nice to have', 'Haskell.');
+    const fact = {
+      kind: 'requirement',
+      strength: 'preferred',
+      needs: { test: 'skill', competency: 'Haskell', level: 'proficient' },
+    };
+    const { claims } = read(u, [
+      ['Nice to have', [], 'heading'],
+      ['Haskell.', [{ quote: 'Haskell', fact }]],
+    ]);
+    expect(claims).toMatchObject([{ under: 'Nice to have' }]);
+  });
   it('settles a guess of the rules that a job may be remote, and no guess the other way', () => {
     const line = 'This is an in-person role based in NYC, with remote work on some days as needed.';
     const text = `Tools Engineer\nLocation: New York City\nWorkplace type: OnSite\n\n${line}`;
@@ -173,10 +200,10 @@ describe('a reply about a text', () => {
       const offices = [{ city: 'New York City', state: 'NY' }];
       const fact = { kind: 'location', mode, residence: { rule: 'unspecified' }, offices, ...over };
       const { x } = read(text, [[line, [{ quote: line, fact }], 'all_cited']]);
-      expect(x.annotations).toHaveLength(1);
       return remote(together(text, rules, x));
     };
     expect(says('onsite')).toBe(0);
+    // A choice with nothing to choose from is refused, so the guess stays and nothing is settled.
     expect(says('onsite', { option: true })).toBe(1);
     // A field of the board is no guess, and neither is a quote that does not say remote.
     const board = `Tools Engineer\nLocation: New York, NY (Hybrid) or Remote (US)\n\nWe mend.`;
@@ -229,8 +256,13 @@ describe('a reply about a text', () => {
     ];
     const r = readReply(u, reply(u, [[line, [skill('Haskell'), skill('Rust')]]], both))!;
     const claims = claimsOf(u, r);
-    expect(confirmed(r, claims, [true, true]).groups).toHaveLength(1);
-    expect(confirmed(r, claims, [true, false]).annotations).toEqual([]);
+    // Asked about as one, since each alone would be a demand that nobody made.
+    expect(claims).toMatchObject([{ of: 'group', words: 'Haskell \u2026 Rust', passage: line }]);
+    expect(claims[0]!.says).toMatch(
+      /^any one of these is enough \(required\): .*Haskell.* \| .*Rust/,
+    );
+    expect(confirmed(r, claims, [true]).groups).toHaveLength(1);
+    expect(confirmed(r, claims, [false]).annotations).toEqual([]);
     const lost = [
       {
         strength: 'required',
@@ -408,6 +440,31 @@ describe('what it does to an evaluation', () => {
     expect(judge(a).action).not.toBe('continue');
     const silent = read(a, []);
     expect(judge(a, silent.x).action).not.toBe('continue');
+  });
+  it('an office with some remote days is no choice, and an office elsewhere rules the job out', () => {
+    const line = 'This is an in-person role based in NYC, with remote work on some days as needed.';
+    const u = text(
+      'Company: Juniper Example',
+      'Location: New York City',
+      'Workplace type: OnSite',
+      line,
+    );
+    const at = (over = {}) => ({
+      kind: 'location',
+      mode: 'hybrid',
+      residence: { rule: 'unspecified' },
+      offices: [{ city: 'NYC', state: 'NY' }],
+      ...over,
+    });
+    const said = (fact: object) => judge(u, read(u, [[line, [{ fact }]]]).x);
+    expect(judge(u).action).toBe('review');
+    // Said wrongly it settles nothing. It must not clear the job, nor look read.
+    expect(said(at({ option: true })).action).toBe('review');
+    const r = said(at());
+    expect(r.action).toBe('reject');
+    const [f] = r.sources[0]!.screening!.reasons;
+    const cited = f!.evidence.flatMap((e) => ('start' in e ? [u.slice(e.start, e.end)] : []));
+    expect([f!.code, cited.at(-1)]).toEqual(['remote', line]);
   });
   it('disagreement with the rules is not settled in favour of either', () => {
     const u = text(
