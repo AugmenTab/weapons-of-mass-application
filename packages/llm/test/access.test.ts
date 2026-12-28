@@ -64,6 +64,35 @@ describe('what an account report proves', () => {
     expect(billing(s)).toBe('unknown');
   });
 
+  it.each(['free', 'go', 'plus', 'pro', 'prolite'])(
+    'the personal plan %s passes with no credits and never with some',
+    (planType) => {
+      const plan = { type: 'chatgpt', planType };
+      expect(billing(seen(empty, plan))).toBe('no_credits');
+      expect(billing(seen({ ...empty, hasCredits: true }, plan))).toBe('overflow_possible');
+      expect(billing(seen({ ...empty, balance: '0.01' }, plan))).toBe('overflow_possible');
+      expect(billing(seen(null, plan))).toBe('unknown');
+    },
+  );
+
+  // Every other plan that codex-cli 0.157.0 can name.
+  it.each([
+    'team',
+    'self_serve_business_prolite',
+    'self_serve_business_usage_based',
+    'business',
+    'ent26',
+    'enterprise_cbp_automation',
+    'enterprise_cbp_usage_based',
+    'enterprise',
+    'edu',
+    'edu_plus',
+    'edu_pro',
+    'unknown',
+  ])('the plan %s proves nothing', (planType) => {
+    expect(billing(seen(empty, { type: 'chatgpt', planType }))).toBe('unknown');
+  });
+
   it('needs the owner to say that automatic reload is off, and to say so again later', () => {
     expect(billing(seen(), null)).toBe('unknown');
     expect(billing(seen(), { ...off, said_at: ago(STATEMENT_MS + 1) })).toBe('unknown');

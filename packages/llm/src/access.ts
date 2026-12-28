@@ -45,7 +45,7 @@ const Limits = z.object({
 });
 
 /** Plans of one person. A workspace may pay from a pool that this account does not show. */
-const PERSONAL = new Set(['free', 'go', 'plus', 'pro']);
+const PERSONAL = new Set(['free', 'go', 'plus', 'pro', 'prolite']);
 /** A balance can change at any time, so it only counts for the run right after it. */
 export const SNAPSHOT_MS = 60_000;
 export const STATEMENT_MS = 30 * 86_400_000;
