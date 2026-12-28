@@ -4,6 +4,7 @@ import { errorMessage } from '../../api';
 import { Choice, FieldInput, Text } from '../profile/ItemForm';
 import { words } from '../profile/fields';
 import { leadsApi, type Lead } from './api';
+import { ResearchView } from './ResearchView';
 import { explain, Problem } from './shared';
 import {
   found,
@@ -78,6 +79,7 @@ export function VerificationPanel({
           </ul>
         </details>
       )}
+      <ResearchView v={v} />
       <Links lead={lead} v={v} listings={listings} links={links} act={act} />
       <EvidenceForm lead={lead} act={act} />
       <CheckForm lead={lead} v={v} links={links} act={act} />
