@@ -160,7 +160,7 @@ describe('a reply on its whole way', () => {
   it('one that is sound loses nothing and leaves no issue', async () => {
     const g = await go(sound());
     expect(g.facts).toEqual([PAGER, 'Haskell', 'Rust']);
-    expect([g.groups, g.logged, g.calls]).toEqual([1, [], ['posting-read/5', 'posting-check/4']]);
+    expect([g.groups, g.logged, g.calls]).toEqual([1, [], ['posting-read/6', 'posting-check/5']]);
     expect(g.left).not.toContain(PAGER);
     expect(g.left).not.toContain(TEA);
   });

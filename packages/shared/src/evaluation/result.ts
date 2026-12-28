@@ -19,6 +19,8 @@ export const EVALUATION_SCHEMA = 'woma.evaluation/1';
  * 9: what a model read counts beside the rules, while its words still pass every check made here.
  * 10: a skill is known by its other names, and years that are firmly demanded and clearly not there
  *    reject, whatever is said about gaps, unless agents do the work.
+ * 11: a skill is known behind praise and size, an office abroad is one also when no way of working is
+ *    named, and what a model read more fully in a field of the board stands for that field.
  */
 export type EvaluationRuleset =
   | 'evaluation/1'
@@ -30,11 +32,14 @@ export type EvaluationRuleset =
   | 'evaluation/7'
   | 'evaluation/8'
   | 'evaluation/9'
-  | 'evaluation/10';
-export const EVALUATION_RULESET = 'evaluation/10' satisfies EvaluationRuleset;
+  | 'evaluation/10'
+  | 'evaluation/11';
+export const EVALUATION_RULESET = 'evaluation/11' satisfies EvaluationRuleset;
 /** Whether a ruleset has what the numbered one introduced. */
-export const since = (ruleset: EvaluationRuleset, n: 2 | 3 | 4 | 5 | 7 | 8 | 9 | 10): boolean =>
-  Number(ruleset.split('/')[1]) >= n;
+export const since = (
+  ruleset: EvaluationRuleset,
+  n: 2 | 3 | 4 | 5 | 7 | 8 | 9 | 10 | 11,
+): boolean => Number(ruleset.split('/')[1]) >= n;
 
 export type Dimension =
   'eligibility' | 'daily_work' | 'workload' | 'terms' | 'compensation' | 'principles' | 'evidence';

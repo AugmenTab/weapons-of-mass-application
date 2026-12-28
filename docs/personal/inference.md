@@ -167,4 +167,5 @@ application, an activity or revenue.
 
 `evaluation disable` turns it off and leaves everything that was read. Going back to an earlier version needs
 a backup from before the upgrade ([operating.md](operating.md#upgrade-and-going-back)): readings count from
-`evaluation/9` on, and skills go by their other names from `evaluation/10` on. Earlier versions know neither.
+`evaluation/9` on, skills go by their other names from `evaluation/10` on, and the readings of
+`posting-model/5` and `evaluation/11` came last. Earlier versions do not know them.

@@ -413,7 +413,7 @@ describe('rules that are not there, or are only a draft', () => {
   ];
   const old = owner(RULES.filter((x) => ['location', 'exclusions'].includes(x.kind)));
   const strip = (r: unknown) =>
-    JSON.parse(JSON.stringify(r).replaceAll('evaluation/10', 'evaluation/6'));
+    JSON.parse(JSON.stringify(r).replaceAll('evaluation/11', 'evaluation/6'));
   it('without one, an older profile is judged exactly as before', () => {
     const now = evaluateLead(input({ lines: lines.filter((_, i) => i !== 4) }, { items: old }));
     const then = evaluateLead(

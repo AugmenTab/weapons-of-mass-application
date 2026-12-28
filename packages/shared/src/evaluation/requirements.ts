@@ -1,4 +1,4 @@
-import { competencyKey, isAbout, isKindOf, SOFTWARE } from '../owner-profile/competency';
+import { bareSkill, competencyKey, isAbout, isKindOf, SOFTWARE } from '../owner-profile/competency';
 import type { AnswerItem, FactItem, PreferenceItem } from '../owner-profile/contract';
 import {
   competencyTenure,
@@ -175,7 +175,26 @@ function authorization(answers: readonly AnswerItem[], what: string): Leaf {
     : leaf('unmet', 'reject', 'answer_conflicts', [a.item_id]);
 }
 
+/**
+ * Looks a skill up as the posting writes it, and if nothing is known then, by its bare name. What is
+ * asked for beyond the bare name is not shown by it, so that stays open and says what it rests on.
+ */
 function check(needs: RequirementTest, p: RequirementProfile): Leaf {
+  const l = checkNamed(needs, p);
+  if (!p.bare_names || !('competency' in needs) || !needs.competency) return l;
+  const { skill, more } = bareSkill(needs.competency);
+  if (!skill || competencyKey(skill) === competencyKey(needs.competency)) return l;
+  const bare = checkNamed({ ...needs, competency: skill }, p);
+  // What the owner rules out holds for every form of it.
+  if (bare.code === 'vetoed_learning') return bare;
+  if (l.status !== 'unknown') return l;
+  if (!more) return bare;
+  return bare.status === 'met' && needs.test !== 'experience'
+    ? leaf('unknown', 'unknown', 'skill_shown_in_part', bare.fact_ids)
+    : l;
+}
+
+function checkNamed(needs: RequirementTest, p: RequirementProfile): Leaf {
   const same: SameSkill = p.exact_names ? sameName : isAbout;
   /** Entries that are one kind of what is asked for. They show that it was done, never how long. */
   const kinds = (skill: string, bases: readonly string[]) =>
@@ -293,6 +312,8 @@ export interface RequirementProfile {
   not_learning?: readonly string[];
   /** As rules before `evaluation/10` did it: only the very same name is the same skill. */
   exact_names?: boolean;
+  /** From `evaluation/11` on: a name is looked up without praise, size and examples as well. */
+  bare_names?: boolean;
 }
 
 /** Preferred never counts against. Ambiguous wording can ask, but it cannot reject. */
@@ -314,7 +335,9 @@ export function checkRequirements(
   }));
   // "Knowledge of X, or keen to learn it": who will not learn X has to know it already. That the
   // profile does not mention X leaves nothing open then.
-  const key = profile.exact_names ? nameKey : competencyKey;
+  const key = profile.exact_names
+    ? nameKey
+    : (s: string) => competencyKey(profile.bare_names ? bareSkill(s).skill : s);
   const about = new Map(
     needs.map((a) => [a.id, 'competency' in a.needs ? key(a.needs.competency ?? '') : '']),
   );

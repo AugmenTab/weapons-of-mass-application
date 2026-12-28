@@ -44,6 +44,8 @@ export const REASON: Record<string, string> = {
   experience_absent: 'You recorded that you do not have this',
   skill_absent: 'You recorded that you do not have this skill',
   skill_not_recorded: 'Your profile does not mention this skill',
+  skill_shown_in_part:
+    'Your profile shows this skill, but not at the size or in the role asked for',
   interest_not_recorded: 'Your profile does not say whether you would learn this',
   independent_skill_unknown: 'Your profile does not show you can do this without an agent',
   graduate_degree_not_held: 'A graduate degree is required',

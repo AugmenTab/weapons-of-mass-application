@@ -346,7 +346,9 @@ describe('a reply about a text', () => {
       ['no list of groups', null, ['You work in our office in Fargo']],
     ])('%s: what it joined is dropped and stays unread', (_n, alternatives, kept) => {
       const r = got(alternatives);
-      expect([r.kept, r.groups]).toEqual([kept, 0]);
+      // The line says "or" itself, so where nothing about it was lost its two stay one choice.
+      const whole = kept.includes('Haskell') && kept.includes('Rust');
+      expect([r.kept, r.groups]).toEqual([kept, whole ? 1 : 0]);
       const all = ['Haskell', 'Rust', 'You work in our office in Fargo', 'Bachelor degree.'];
       expect(r.unread.sort()).toEqual(all.filter((q) => !kept.includes(q)).sort());
     });

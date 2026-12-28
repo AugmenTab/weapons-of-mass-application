@@ -95,16 +95,21 @@ If you permit it, Codex reads the open postings that hold passages no rule reads
 - A second call, which does not know it is checking a model, agrees. It sees the heading above the words, and gets "A or B" as one claim.
 - The words beside a demand do not take it back. From "no Rust needed" nobody can cite "Rust" alone.
 - "Knowledge of X or excitement to learn it" is one demand that either meets. Who works in X gladly meets it without experience, and for a technology you will not learn only knowing it already does.
+- Whether a line is required is read off the line and then off its heading. Under "The ideal candidate" or "You might be a good fit if you", a line with no "a plus" or "preferred" of its own is asked about as required, whatever the first call said.
+- "A, B, or another C" is one choice, also when the reply lists its parts one by one. A choice that lacks a part, or whose line lost anything, is dropped with all its parts: without the missing one it would ask for more than the posting does.
+- In "7 years of software engineering experience building X" the years count for software engineering, and X is asked about as a skill beside it.
 - A way of working that is called one of several has another one beside it. Otherwise it would hide that the job is tied to an office, so it is refused.
 - One bad claim about a passage, and the rest of that passage stays unread, also where another fact quotes the same words.
 - A part of the reply that does not keep to the agreed format is dropped, and its passage stays unread. The rest of the reply still counts. Alternatives ("A or B") that are malformed go together with every fact they named: read one by one, each would look like a demand of its own. If a broken group does not say what it joined, no fact it could have meant is kept.
 - A passage left out of the reply, or spoken of twice, is not read.
 
-What passes counts beside what the rules read. It can reject a job, with the sentence it rests on, and it can clear one, but only when **no** passage is left unread. That no line warns of something never clears a job. Where Codex and the rules say different things, both stand, and the lead says that the text contradicts itself. A newer text of the posting puts an end to what was read in the older one. Facts you save yourself replace all of it.
+What passes counts beside what the rules read. It can reject a job, with the sentence it rests on, and it can clear one, but only when **no** passage is left unread. That no line warns of something never clears a job. Where Codex and the rules say different things, both stand, and the lead says that the text contradicts itself. That does not go for a line in which the rules found the way of working but no office: where Codex read the same way of working there and named the office, its reading stands for the line. An office in a city known to be abroad rules a job out also when no way of working is named, unless the posting speaks of remote work or of people in the United States.
+
+A skill is compared under its bare name: "core X" is X. "Large-scale X" or "operating X" asks for more than an entry named X shows, so it stays open and says which entry shows a part of it. A newer text of the posting puts an end to what was read in the older one. Facts you save yourself replace all of it.
 
 ## What is kept
 
-Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/9`) stay readable and still compute to the same result with those rules. New ones use `evaluation/10`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
+Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/10`) stay readable and still compute to the same result with those rules. New ones use `evaluation/11`. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
 
 All of it is in the database, so your encrypted backup includes it.
 

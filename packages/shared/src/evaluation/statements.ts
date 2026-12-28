@@ -64,6 +64,9 @@ const ABROAD_CITIES = new Set(
     'shanghai|hong kong|sydney|canberra|melbourne|stockholm|copenhagen|oslo|zurich|zürich'
   ).split('|'),
 );
+/** A city that is written without a state or country and is known to lie outside the United States. */
+export const isCityAbroad = (city: string): boolean =>
+  ABROAD_CITIES.has(city.toLowerCase().replace(/\s+/g, ' ').trim());
 /** Countries and regions without the United States. "Georgia" is a state here. */
 const ABROAD = new Set(
   (

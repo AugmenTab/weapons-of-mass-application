@@ -11,6 +11,7 @@ import {
   type Annotation,
   type Range,
 } from './extraction';
+import { competencyKey } from '../owner-profile/competency';
 import { compactKey, repeatedKey } from './json';
 import { sentences } from './statements';
 
@@ -23,9 +24,13 @@ import { sentences } from './statements';
  *
  * Saved readings count only while these checks pass them again, so a change needs a new version.
  */
-export const SEMANTIC_READER = 'posting-model/4';
+export const SEMANTIC_READER = 'posting-model/5';
 /** Readings that still count when they pass today's checks. The last one quoted the text itself. */
-export const SEMANTIC_READERS: readonly string[] = [SEMANTIC_READER, 'posting-model/3'];
+export const SEMANTIC_READERS: readonly string[] = [
+  SEMANTIC_READER,
+  'posting-model/4',
+  'posting-model/3',
+];
 export const readByModel = (producer: string | null): boolean =>
   producer !== null && SEMANTIC_READERS.includes(producer);
 const TOO_MANY = 400;
@@ -462,6 +467,79 @@ export function bears(quote: string, a: Annotation): boolean {
 const WEIGHTY =
   /on[\s-]?call|pager|rotation|after[\s-]hours|weekend|overtime|\bhours?\b|night|shift|travel|relocat|remote|hybrid|on[\s-]?site|office|in[\s-]person|\bdays?\b|resid|located|based (?:in|at|out)|time ?zone|visa|sponsor|authori[sz]|citizen|clearance|degree|bachelor|master|ph\.?d|\byears?\b|\bmust\b|requir|need to|minimum|at least|certif|licen[sc]e|by hand|hand[\s-](?:writ|cod)|\bA\.?I\b|agent|contract|client|staffing|agency|experience|proficien|fluen|\bUSD\b|[$€£]/i;
 
+const BULLET = /^\s*[-•*·–]\s/;
+/** The line that heads the list a passage stands in, or null when that is not certain. */
+export function headingOver(text: string, at: Range): string | null {
+  const lines = [...text.matchAll(/[^\r\n]+/g)]
+    .map((m) => ({ words: m[0], start: m.index, end: m.index + m[0].length }))
+    .filter((l) => /[\p{L}\p{N}]/u.test(l.words));
+  const mine = lines.findIndex((l) => l.start <= at.start && at.end <= l.end);
+  if (mine < 1) return null;
+  const heads = (i: number) =>
+    !BULLET.test(lines[i]!.words) &&
+    (/:\W*$/.test(lines[i]!.words) ||
+      (BULLET.test(lines[i + 1]?.words ?? '') &&
+        lines[i]!.words.trim().length <= 90 &&
+        !/[.!]\s*$/.test(lines[i]!.words)));
+  let i = mine - 1;
+  // Anything but a bullet between them, and the list of that heading may be over.
+  if (BULLET.test(lines[mine]!.words)) while (i >= 0 && BULLET.test(lines[i]!.words)) i--;
+  return i >= 0 && heads(i) ? lines[i]!.words.trim() : null;
+}
+/** Headings over what is asked of a person, however friendly they are. */
+const SOUGHT =
+  /\bideal candidate\b|\b(?:good|great|strong) (?:fit|match) if\b|^who you are\b|^about you\b|\b(?:we are|we['’]re) looking for\b|\byou['’]ll (?:bring|need)\b|^you (?:have|bring|are)\b|^what you (?:have|bring|need)\b|^(?:(?:minimum|basic|required|key|job) )?(?:requirements|qualifications)\b|\bmust[- ]haves?\b/i;
+const WISH_AFTER =
+  /\b(?:a |huge |big |strong )?(?:plus|bonus|advantage)\b|\bnice[- ]to[- ]haves?\b|\b(?:is|are|also|strongly|highly) (?:preferred|desired|desirable|helpful|beneficial|appreciated|welcome)\b|\bpreferred\b|\bwould be (?:great|nice|ideal|helpful)\b|\b(?:not|n['’]t) (?:be )?(?:required|necessary|needed|expected|mandatory)\b|\boptional\b|\bbut\b/i;
+const WISH_BEFORE = /\b(?:preferably|ideally|bonus|even better)\b/i;
+/**
+ * Whether a demand is one, from its heading and its own line. `named` is where its name ends in the
+ * passage. Null when anything there speaks of a wish, or the heading does not say: then it is the
+ * model's to tell. It only ever makes a demand of what was called less, and the second call is asked.
+ */
+export function demandedBy(text: string, passage: Range, named: number): boolean {
+  const over = headingOver(text, passage)?.replace(/^[^\p{L}]+/u, '');
+  // "This might not be a great fit if" lists what nobody asks for.
+  if (
+    !over ||
+    !SOUGHT.test(over) ||
+    NOT.test(over) ||
+    WISH_AFTER.test(over) ||
+    WISH_BEFORE.test(over)
+  )
+    return false;
+  const words = text.slice(passage.start, passage.end);
+  // "Ideally" and "preferably" concern what follows them.
+  return !WISH_AFTER.test(words) && !WISH_BEFORE.test(words.slice(0, named));
+}
+
+/**
+ * "Seven years of software engineering experience building ledgers": the years are in software
+ * engineering, and ledgers are what it has to have been. Gives the words the years belong to.
+ */
+export function yearsIn(passage: string): Range | null {
+  const m =
+    /\byears?['’]?\s+(?:of\s+)?(?:(?!and\b|or\b)[\w-]+\s+){0,3}?(software (?:engineering|development))\s+experience\b/i.exec(
+      passage,
+    );
+  if (!m) return null;
+  const end = m.index + m[0].replace(/\s+experience$/i, '').length;
+  return { start: end - m[1]!.length, end };
+}
+
+/** Words that name no skill when they stand alone. */
+const NO_NAME = new Set(
+  'a an the and or of in with experience experiences skill skills code knowledge ability abilities work working years proven strong professional background expertise understanding'.split(
+    ' ',
+  ),
+);
+const OR = /^[\s,)]*\b(?:and\/or|or)\s*$/i;
+/** More that would do as well, beside the names a choice was read from. */
+const OTHERS =
+  /^[\s,)]*\(?\s*\b(?:and\/or|or)\s+(?:an?\s+|any\s+|some\s+)?(?:other|another|similar|equivalent|comparable|related|alike)\b/i;
+const OTHERS_TOO =
+  /\b(?:other|similar|equivalent|comparable) [\w-]+ (?:(?:are|is) )?(?:also )?(?:considered|welcome|accepted|acceptable|fine|okay|ok)\b/i;
+
 export interface SemanticClaim {
   /** Position in `annotations`, `groups` or `asides`. Facts of a group are asked about as one. */
   of: 'fact' | 'group' | 'aside';
@@ -505,6 +583,11 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
     issues.push({ stage, code: why, path, constraint: null, count: 1 });
   };
   const ids = new Map<string, string>();
+  /** Where the name of each requirement stands in its passage. */
+  const nameAt = new Map<string, { n: number; at: Range }>();
+  const unsound = new Set<number>();
+  /** What was made of one fact beside it. */
+  const extra: Annotation[] = [];
   const said = new Set<number>();
   const QUOTE = 'passages[].facts[].from';
   const JSON_AT = 'passages[].facts[].fact';
@@ -551,16 +634,55 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
       const range = { start: passage.at.start + start, end: passage.at.start + end };
       const id = `m${out.annotations.length}`;
       const a = { ...fact.data, id, evidence: [range] } as unknown as Annotation;
+      if (
+        a.kind === 'requirement' &&
+        'competency' in a.needs &&
+        a.needs.competency !== null &&
+        words(a.needs.competency).every((w) => NO_NAME.has(w))
+      )
+        return no('name_says_nothing', JSON_AT);
+      if (
+        a.kind === 'requirement' &&
+        a.strength !== 'required' &&
+        demandedBy(text, passage.at, whole.at[0]?.end ?? end) &&
+        !takenBack(passage.words, { start, end }, { ...a, strength: 'required' })
+      )
+        a.strength = 'required';
       if (!bears(passage.words.slice(start, end), a)) return no('words_do_not_say_it');
       if (takenBack(passage.words, { start, end }, a)) return no('words_take_it_back');
       if (out.annotations.length >= TOO_MANY) return no('too_many');
+      // Tied to what was built, the years could be compared with nothing. Both are demanded, so both
+      // are asked about. One that belongs to a choice is left as it was said.
+      const belongs = yearsIn(passage.words);
+      if (
+        belongs &&
+        a.kind === 'requirement' &&
+        a.needs.test === 'experience' &&
+        a.needs.competency !== null &&
+        whole.at[0]!.start >= belongs.end &&
+        start <= belongs.start &&
+        !parts.alternatives.some((g) => g.members.some((m) => m.n === p.n && m.fact === i + 1)) &&
+        out.annotations.length + 1 < TOO_MANY
+      ) {
+        const { competency } = a.needs;
+        a.needs = { ...a.needs, competency: passage.words.slice(belongs.start, belongs.end) };
+        const built = { ...a, id: `${id}b`, evidence: [{ ...range }] } as typeof a;
+        built.needs = { test: 'skill', competency, level: 'proficient' };
+        nameAt.set(built.id, { n: p.n, at: whole.at[0]! });
+        whole.at[0] = belongs;
+        extra.push(built);
+      }
       ids.set(`${p.n}.${i + 1}`, id);
-      out.annotations.push(a);
+      if (a.kind === 'requirement') nameAt.set(id, { n: p.n, at: whole.at[0] ?? { start, end } });
+      out.annotations.push(a, ...extra.splice(0));
       cited.push(range);
     });
     // One bad claim about a passage, and the rest of it is not taken as understood either. Nor may
     // a good claim that cites the same words make it look read.
-    if (!sound) out.unread.push(passage.at);
+    if (!sound) {
+      out.unread.push(passage.at);
+      unsound.add(p.n);
+    }
     if (!sound || p.rest === 'unclear' || p.rest === 'all_cited') continue;
     for (const at of uncoveredPassages(passage.words, {
       annotations: cited.map((r) => ({
@@ -595,6 +717,36 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
     places: g.members,
     members: g.members.map((m) => ids.get(`${m.n}.${m.fact}`)),
   }));
+  const byId = new Map(out.annotations.map((a) => [a.id, a]));
+  const demand = (id: string) => byId.get(id) as Extract<Annotation, { kind: 'requirement' }>;
+  // What the heading makes a demand of is one as a choice, too.
+  for (const g of groups)
+    if (g.members.every((id) => id && requirement.has(id) && demand(id).strength === 'required'))
+      g.strength = 'required';
+  // Where the reply garbled a group, nobody can tell what else belongs to one.
+  const garbled = parts.any_apart || parts.apart.length > 0;
+  joinedByOr(
+    passages,
+    out.annotations,
+    nameAt,
+    unsound,
+    (n) => garbled || groups.some((g) => g.places.some((m) => m.n === n)),
+  ).forEach((members) => {
+    const place = (id: string) =>
+      [...ids]
+        .find(([, q]) => q === id)![0]
+        .split('.')
+        .map(Number);
+    groups.push({
+      strength: members.every((id) => demand(id).strength === 'preferred')
+        ? 'preferred'
+        : members.some((id) => demand(id).strength === 'required')
+          ? 'required'
+          : 'unclear',
+      places: members.map(place).map(([n, fact]) => ({ n: n!, fact: fact! })),
+      members,
+    });
+  });
   const lost = new Set<string>();
   const places = new Map(parts.passages.map((p) => [p.n, p.facts.length]));
   let anywhere = parts.any_apart;
@@ -616,6 +768,20 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
     refuse('option_alone', 'fact', JSON_AT);
   }
   const fell = new Set<number>();
+  // A choice that lacks one of its members asks for more than the posting does.
+  groups.forEach((g, i) => {
+    if (g.members.some((id) => !id || !nameAt.has(id))) return;
+    const more =
+      g.places.some((m) => unsound.has(m.n)) ||
+      opensFurther(
+        passages,
+        g.members.map((id) => nameAt.get(id!)!),
+      );
+    if (!more) return;
+    fell.add(i);
+    g.places.forEach((m) => lose(m.n, m.fact));
+    refuse('alternatives_incomplete', 'group', 'alternatives[]');
+  });
   const uses = (id: string) => groups.filter((g) => g.members.includes(id)).length;
   for (let before = -1; before !== fell.size;) {
     before = fell.size;
@@ -650,6 +816,76 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
     return false;
   });
   out.issues = tidyIssues(issues);
+  return out;
+}
+
+type Named = { n: number; at: Range };
+/** Whether the text goes on to accept something else that none of these names. */
+function opensFurther(passages: ReturnType<typeof passagesOf>, members: readonly Named[]): boolean {
+  return [...new Set(members.map((m) => m.n))].some((n) => {
+    const { words } = passages[n - 1]!;
+    const mine = members.filter((m) => m.n === n).map((m) => m.at);
+    const inside = (at: number) => mine.some((r) => r.start <= at && at < r.end);
+    const too = OTHERS_TOO.exec(words);
+    if (too && !inside(too.index)) return true;
+    return mine.some((r) => {
+      const m = OTHERS.exec(words.slice(r.end));
+      return !!m && !inside(r.end + m[0].length - 1);
+    });
+  });
+}
+
+/**
+ * Demands that one passage joins by "or" and the reply lists one by one. Only where nothing but the
+ * "or" stands between their names, or where one thing is to be known or to be learned. Read singly,
+ * each would be demanded, which the text does not say.
+ */
+function joinedByOr(
+  passages: ReturnType<typeof passagesOf>,
+  annotations: readonly Annotation[],
+  nameAt: ReadonlyMap<string, Named>,
+  unsound: ReadonlySet<number>,
+  taken: (n: number) => boolean,
+): string[][] {
+  const out: string[][] = [];
+  const all = annotations.flatMap((a) =>
+    a.kind === 'requirement' ? [{ id: a.id, needs: a.needs, ...nameAt.get(a.id)! }] : [],
+  );
+  for (const n of new Set(all.map((a) => a.n))) {
+    if (unsound.has(n) || taken(n)) continue;
+    const { words } = passages[n - 1]!;
+    const here = all.filter((a) => a.n === n).sort((a, b) => a.at.start - b.at.start);
+    const used = new Set<string>();
+    const add = (list: typeof here) => {
+      if (list.length < 2 || list.some((a) => used.has(a.id))) return;
+      list.forEach((a) => used.add(a.id));
+      out.push(list.map((a) => a.id));
+    };
+    for (const a of here) {
+      if (a.needs.test !== 'interest') continue;
+      const key = competencyKey(a.needs.competency);
+      const known = here.filter(
+        (b) => b.needs.test === 'skill' && competencyKey(b.needs.competency) === key,
+      );
+      if (known.length === 1 && /\bor\b/i.test(words)) add([known[0]!, a]);
+    }
+    for (let i = 0; i < here.length; i++) {
+      // A run of names with only commas between them, up to the "or" before its last one.
+      const run = [here[i]!];
+      for (let k = i + 1; k < here.length; k++) {
+        const [last, next] = [run.at(-1)!, here[k]!];
+        if (next.at.start < last.at.end || next.needs.test !== last.needs.test) break;
+        const between = words.slice(last.at.end, next.at.start);
+        const or = OR.test(between);
+        if (!or && !/^\s*,\s*$/.test(between)) break;
+        run.push(next);
+        if (!or) continue;
+        add(run);
+        i = k;
+        break;
+      }
+    }
+  }
   return out;
 }
 
@@ -795,8 +1031,17 @@ export function semanticHolds(text: string, x: Extraction): boolean {
  *
  * One guess of the rules gives way: that a job may be done remotely, where the model read in the
  * same words that it is done in an office. The other way round it stays, since that could clear one.
+ *
+ * `fuller`, from `evaluation/11` on: a field of the board in which the rules found the way of working
+ * and no office gives way where the model read the same way of working there, and named the office.
+ * Both say the same, and one of them says all of it.
  */
-export function together(text: string, rules: Extraction, model: Extraction): Extraction {
+export function together(
+  text: string,
+  rules: Extraction,
+  model: Extraction,
+  fuller = true,
+): Extraction {
   const say = (a: Annotation) => {
     const { id, evidence, ...fact } = a;
     void id;
@@ -830,9 +1075,22 @@ export function together(text: string, rules: Extraction, model: Extraction): Ex
           a.evidence.some((q) => overlap(p, q) && MODES.remote!.test(words(q))),
         ),
     );
+  const offices = model.annotations.flatMap((a) =>
+    a.kind === 'location' && !a.option && a.mode !== 'remote' && a.offices?.length ? [a] : [],
+  );
+  const vaguer = (r: Annotation) =>
+    fuller &&
+    r.kind === 'location' &&
+    r.board === true &&
+    !r.offices &&
+    !r.option &&
+    r.residence.rule === 'unspecified' &&
+    (r.mode === 'hybrid' || r.mode === 'onsite') &&
+    offices.some((a) => a.mode === r.mode && r.evidence.some((p) => overlap(p, a.evidence[0]!))) &&
+    r.evidence.every((p) => offices.some((a) => overlap(p, a.evidence[0]!)));
   const read = {
     annotations: [
-      ...rules.annotations.filter((r) => !settled(r)),
+      ...rules.annotations.filter((r) => !settled(r) && !vaguer(r)),
       ...model.annotations.filter((a) => !twice(a)),
     ].slice(0, TOO_MANY),
     ignored: [...rules.ignored, ...model.ignored].slice(0, TOO_MANY),

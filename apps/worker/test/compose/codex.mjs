@@ -41,7 +41,7 @@ if (args[0] === 'app-server') {
   const reply = mine.startsWith('<posting>')
     ? {
         // Each word has its number in front of it.
-        passages: [...mine.matchAll(/^\[(\d+)\] (.*)$/gm)]
+        passages: [...mine.matchAll(/^\[(\d+)\] \(\d+ words\) (.*)$/gm)]
           .map(([, n, words]) => [n, words.replace(/\{\d+\}/g, '')])
           .flatMap(([n, words]) =>
             words === DUTY

@@ -130,6 +130,50 @@ export function competencyKey(name: string): string {
 /** Work on software as such, which every engineering job is. */
 export const SOFTWARE = 'software development';
 
+/** Praise and fillers that make no other skill of it. */
+const EMPTY = /^(?:an?|the|core|modern|strong|solid|deep|basic|general)\s+(?=\S)/;
+/** Doing the thing itself, which every use of a skill in paid work is. */
+const DOING = ['building', 'developing', 'writing', 'using', 'implementing'];
+/** Work or a size that an entry with the bare name does not show. */
+const BEYOND = [
+  ...['designing', 'architecting', 'operating', 'running', 'maintaining', 'scaling', 'leading'],
+  ...['managing', 'supporting', 'optimizing', 'debugging', 'integrating', 'deploying'],
+];
+const SIZE =
+  /^(?:(?:very )?(?:large|high|massive|web|internet|planet)[- ]scale|complex|scalable)\s+(?=\S)/;
+const AT_SIZE = /\s+at (?:very )?(?:large |high |massive )?scale$/;
+const VERBS = new RegExp(
+  `^((?:${[...DOING, ...BEYOND].join('|')})(?:(?:, and |, | and |/)(?:${[...DOING, ...BEYOND].join('|')}))*)\\s+(?=\\S)`,
+);
+/** Examples in brackets, also when the closing one was not taken along. An "or" in them is no example. */
+const EXAMPLES = /\s*\((?:(?:e\.?g\.?|i\.e\.|such as|like|including)[\s,:][^)]*|[^)]*\betc\.?)\)?$/;
+
+/**
+ * The bare skill in a name as a posting writes it, and whether the posting asks for more than that:
+ * "core distributed systems" is distributed systems, and "operating large-scale distributed
+ * systems" is more than an entry with that name shows. Only whole words of the lists above are taken
+ * off, so no name is ever found inside another one.
+ */
+export function bareSkill(name: string): { skill: string; more: boolean } {
+  let s = plain(name.replace(EXAMPLES, ''));
+  let more = false;
+  for (let was = ''; was !== s;) {
+    was = s;
+    if (NAME.has(s)) break;
+    s = s.replace(EMPTY, '');
+    if (SIZE.test(s) || AT_SIZE.test(s)) {
+      more = true;
+      s = s.replace(SIZE, '').replace(AT_SIZE, '');
+    }
+    const verbs = VERBS.exec(s);
+    if (verbs) {
+      more ||= verbs[1]!.split(/, and |, | and |\//).some((v) => BEYOND.includes(v));
+      s = s.slice(verbs[0].length);
+    }
+  }
+  return { skill: s, more };
+}
+
 /** What one entry of a profile names: itself and, for "HTML/CSS", each part. */
 const keysOf = (entry: string): string[] => {
   const whole = competencyKey(entry);

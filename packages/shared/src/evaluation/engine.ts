@@ -6,7 +6,7 @@ import type {
   SectionItems,
   SectionName,
 } from '../owner-profile/contract';
-import { competencyKey } from '../owner-profile/competency';
+import { bareSkill, competencyKey } from '../owner-profile/competency';
 import {
   compensationRule,
   independentProficiency,
@@ -29,7 +29,8 @@ import {
 } from './extraction';
 import { blocksRole } from './decide';
 import { FORMS_READER, provenanceOf } from './forms';
-import { readByModel, semanticHolds, together } from './semantic';
+import { passagesOf, readByModel, semanticHolds, together } from './semantic';
+import { isCityAbroad, mayBeRemote, mayTakeUs } from './statements';
 import { missingApprovals, type SkippedCheck } from './input';
 import { readingGaps, toCapture } from './capture';
 import { legacyPayArea, type PayArea } from './legacy-places';
@@ -212,6 +213,7 @@ const GAPS: Record<string, 'years' | 'skills'> = {
   time_precision: 'years',
   skill_absent: 'skills',
   skill_not_recorded: 'skills',
+  skill_shown_in_part: 'skills',
   interest_not_recorded: 'skills',
 };
 
@@ -265,6 +267,7 @@ function readRequirements(r: Reader): RequirementResult {
     willing: r.pref('hand_coding')[0]?.willing,
     not_learning: r.pref('stack').flatMap((s) => (s.veto_required_learning ? [s.technology] : [])),
     exact_names: !since(r.ruleset, 10),
+    bare_names: since(r.ruleset, 11),
   });
   const agents = since(r.ruleset, 10) && agentsDoIt(r);
   const gaps = since(r.ruleset, 7) ? r.pref('gaps')[0] : undefined;
@@ -374,7 +377,11 @@ function readDailyWork(r: Reader): NonNullable<SourceEvaluation['workflow']> {
     r.all('workflow').filter((a) => facts.includes(a.fact));
 
   const byHandRule = since(r.ruleset, 7) ? r.pref('hand_coding')[0] : undefined;
-  const key10 = since(r.ruleset, 10) ? competencyKey : nameKey;
+  const key10 = since(r.ruleset, 11)
+    ? (s: string) => competencyKey(bareSkill(s).skill)
+    : since(r.ruleset, 10)
+      ? competencyKey
+      : nameKey;
   const names = new Map<string, Of<'technology'>[]>();
   for (const a of r.all('technology')) {
     names.set(key10(a.name), [...(names.get(key10(a.name)) ?? []), a]);
@@ -457,7 +464,11 @@ function readForbiddenAi(r: Reader, says: string | undefined) {
   if (!rule || !since(r.ruleset, 7) || !says || says === 'unknown' || says === 'no') return;
   const words = r.all('workflow').filter((a) => a.fact === 'ai_forbidden');
   const used = r.all('technology').filter((a) => a.strength !== 'preferred');
-  const key = since(r.ruleset, 10) ? competencyKey : nameKey;
+  const key = since(r.ruleset, 11)
+    ? (s: string) => competencyKey(bareSkill(s).skill)
+    : since(r.ruleset, 10)
+      ? competencyKey
+      : nameKey;
   const fine = (a: Of<'technology'>) => rule.except.some((e) => key(e) === key(a.name));
   const excepted = used.length > 0 && used.every(fine);
   // Some of the work may be in one of them. Which part that is has to be found out first.
@@ -530,6 +541,13 @@ function placeOption(
   return maybe ? out('unknown', 'office_not_named') : out('no', 'office_elsewhere');
 }
 
+/** Only an office, in cities that are known to lie abroad. It says nothing about where people live. */
+const officeAbroad = (a: Of<'location'>): boolean =>
+  a.mode === 'unspecified' &&
+  a.residence.rule === 'unspecified' &&
+  !!a.offices?.length &&
+  a.offices.every((o) => o.state === null && isCityAbroad(o.city));
+
 /**
  * Remote, hybrid or on site, and where, against the owner's order. A badge decides nothing. Ways
  * that the text offers to choose from are alternatives; without that, two ways are a contradiction.
@@ -546,6 +564,17 @@ function readPlace(r: Reader): NonNullable<EvaluationResult['priority']['place']
     profile_ids: [rule.id],
   });
   if (!ways.length) {
+    // Whoever may work from home does so from where the office is, unless the posting says more.
+    const abroad = since(r.ruleset, 11) ? all.filter(officeAbroad) : [];
+    if (
+      abroad.length &&
+      abroad.length === all.length &&
+      !r.all('location_badge').some((b) => b.mode === 'remote') &&
+      !passagesOf(r.capture.text).some((p) => mayBeRemote(p.words) || mayTakeUs(p.words))
+    ) {
+      r.add('eligibility', 'office_elsewhere', 'reject', abroad, more());
+      return null;
+    }
     const no =
       homes.length > 0 &&
       home !== null &&
@@ -1294,7 +1323,7 @@ function withSemantic(input: EvaluateInput, ruleset: EvaluationRuleset): Evaluat
       if (!old && !(model && semanticHolds(o.text, model))) return o;
       const x = old
         ? { ...rules, completeness: 'partial' as const }
-        : together(o.text, rules, model!);
+        : together(o.text, rules, model!, since(ruleset, 11));
       extractions[o.snapshot_id] = x;
       return toCapture(o, x, new Map(), ruleset);
     }),

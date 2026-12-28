@@ -125,6 +125,27 @@ describe('evaluations saved before skills were known by other names', () => {
   });
 });
 
+describe('evaluations saved before bare names of skills and fuller readings of a place', () => {
+  const rows = readFileSync(new URL('./saved/evaluation-10.jsonl', import.meta.url), 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l) as { name: string; input: EvaluateInput; result: EvaluationResult });
+  it.each(rows.map((s) => [s.name, s] as const))('compute again exactly: %s', (_n, s) => {
+    expect(JSON.parse(JSON.stringify(evaluateLead(s.input, 'evaluation/10')))).toEqual(s.result);
+  });
+  it('judged anew, an office elsewhere rejects and a veto holds behind praise', () => {
+    expect(
+      Object.fromEntries(
+        rows.map((s) => [s.name, [s.result.action, evaluateLead(s.input).action]]),
+      ),
+    ).toEqual({
+      'an office the board leaves open and the text names': ['review', 'reject'],
+      'an office abroad with no way of working': ['review', 'reject'],
+      'praise before a vetoed name': ['review', 'reject'],
+    });
+  });
+});
+
 describe('evaluations saved by the earlier rules', () => {
   it.each(saved.map((s) => [s.name, s] as const))('compute again exactly: %s', (_n, s) => {
     expect(JSON.parse(JSON.stringify(Extraction.parse(s.extraction)))).toEqual(s.extraction);
@@ -139,7 +160,7 @@ describe('evaluations saved by the earlier rules', () => {
       const r = again(s);
       expect([s.extraction.producer, r.ruleset, r.action]).toEqual([
         'plain-rules/1',
-        'evaluation/10',
+        'evaluation/11',
         'review',
       ]);
       expect(r.sources[0]!.findings.map((f) => f.code)).toContain('not_checked_by_owner');
