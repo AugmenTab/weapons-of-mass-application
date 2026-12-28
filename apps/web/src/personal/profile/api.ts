@@ -1,5 +1,6 @@
 import type {
   CompetencyEvidence,
+  FactItem,
   ImportComparison,
   ImportSuggestion,
   ProfileItem,
@@ -43,6 +44,7 @@ export interface Source {
 export interface Preview {
   draft_version: number;
   suggestions: (ImportSuggestion & ImportComparison)[];
+  untouched: FactItem[];
   unmapped: { line: number; text: string }[];
 }
 export interface TimeWorked {
@@ -78,7 +80,7 @@ export const profileApi = {
     text: string;
     label: string;
     expected_version: number;
-    choices: { id: string; action: 'add' | 'dispute' | 'replace' }[];
+    choices: { id: string; action: 'add' | 'amend' | 'dispute' | 'replace' }[];
   }) =>
     request<{ version: number; added: number; duplicates: number }>('POST', `${P}/import`, {
       json: body,

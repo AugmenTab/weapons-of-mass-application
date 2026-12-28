@@ -20,10 +20,21 @@ review. "Absent" is a gap you know about; it is not the same as unknown. A state
 source, and a disputed one must be settled, before you can approve it.
 
 - **Import résumé** reads pasted text with plain rules, on this machine and without a model.
-  Suggestions are private and unverified. Lines it cannot place are listed. It never guesses
-  education or credentials. An exact end date in a résumé is read as the last day worked, so the
-  stored period ends the day after. When the text disagrees with your draft, you choose which stands, or
-  keep both as disputed.
+  Suggestions are private and unverified, and lines it cannot place are listed.
+  - A job may have its dates on the same line or on the next. The side that names a role is the
+    title. If the text does not show which is which, the lines are listed and nothing is paired.
+  - "AI-assisted:" in a list holds for every skill after it, until a semicolon, the next label or
+    the end of the list. It may stand behind another label, as in "Languages: AI-assisted: …", or
+    on a line of its own right above the list. When a note about AI does not show what it covers,
+    as in "(all AI-assisted)", none of that list is suggested and its words are listed as they are.
+    Skills under a label such as "Learning" are listed for you to enter.
+  - Projects need no date and no employer. A fellowship is marked as one and is not paid work.
+  - It never guesses education, credentials, lengths of time or who did the work. An exact end date
+    is read as the last day worked, so the stored period ends the day after.
+  - The preview compares each field with your draft: new, already there, fills a blank, or
+    disagrees. What the text does not mention is kept. For a disagreement you choose which stands,
+    or keep both as disputed. Your own wording, notes and ids stay, and the same text again changes
+    nothing.
 - **Time worked** counts complete months, once per overlap, and never rounds up. A period ends on
   the first day after it. "2020-01" does not say which day, so you see a proven and a possible
   figure. Engineering time uses the dates you were actually working. With only paper employment

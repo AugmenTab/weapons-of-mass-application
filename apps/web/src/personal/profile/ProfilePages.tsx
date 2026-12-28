@@ -12,7 +12,7 @@ import {
   type Source,
   type TimeWorked,
 } from './api';
-import { KINDS, lines, SECTION_LABEL, titleOf, words } from './fields';
+import { fieldLabel, inWords, KINDS, lines, SECTION_LABEL, titleOf, words } from './fields';
 import { blankItem, ItemForm } from './ItemForm';
 
 const today = () => new Date().toLocaleDateString('en-CA');
@@ -473,7 +473,14 @@ function Revoke({ onRevoke }: { onRevoke: (reason: string) => Promise<unknown> }
   );
 }
 
-type Action = 'skip' | 'add' | 'dispute' | 'replace';
+type Action = 'skip' | 'add' | 'amend' | 'dispute' | 'replace';
+const FOUND = {
+  new: 'New',
+  duplicate: 'Already there',
+  amend: 'Fills a blank',
+  conflict: 'Disagrees with your draft',
+};
+const OUTCOME = { add: 'Fills a blank', conflict: 'Disagrees', retain: 'Kept: not in the text' };
 
 export function ProfileImportPage() {
   const [text, setText] = useState('');
@@ -500,6 +507,7 @@ export function ProfileImportPage() {
   async function add() {
     setError(null);
     try {
+      const amended = Object.values(choices).filter((a) => a === 'amend' || a === 'replace').length;
       const r = await profileApi.importText({
         text,
         label: `Résumé pasted ${today()}`,
@@ -509,7 +517,11 @@ export function ProfileImportPage() {
         ),
       });
       setPreview(null);
-      setDone(`Added ${r.added} to the draft. Nothing is approved yet.`);
+      setDone(
+        amended
+          ? `Took ${r.added} into the draft, ${amended} of them into facts you already had. Nothing is approved yet.`
+          : `Added ${r.added} to the draft. Nothing is approved yet.`,
+      );
     } catch (e) {
       setError(explain(e));
     }
@@ -544,41 +556,64 @@ export function ProfileImportPage() {
           <h3>Found</h3>
           {!preview.suggestions.length && <p>No facts were recognized.</p>}
           {preview.suggestions.map((s) => (
-            <div key={s.item.id} className="row">
-              <span>
-                Line {s.line}: <strong>{titleOf(s.item)}</strong>
-                {s.item.kind === 'employment' &&
-                  ` (${s.item.employed.start} to ${s.item.employed.end ?? 'now'})`}
-              </span>
-              <span className="badge">
-                {s.status === 'conflict'
-                  ? 'Disagrees with your draft'
-                  : s.status === 'duplicate'
-                    ? 'Already there'
-                    : 'New'}
-              </span>
-              {s.status !== 'duplicate' && (
-                <select
-                  aria-label={`What to do with line ${s.line}, ${titleOf(s.item)}`}
-                  value={choices[s.item.id]}
-                  onChange={(e) =>
-                    setChoices((c) => ({ ...c, [s.item.id]: e.target.value as Action }))
-                  }
-                >
-                  <option value="skip">Skip</option>
-                  {s.status === 'new' && <option value="add">Add to draft</option>}
-                  {s.status === 'conflict' && (
-                    <option value="dispute">Keep both as disputed</option>
-                  )}
-                  {s.status === 'conflict' && <option value="replace">Use the new value</option>}
-                </select>
+            <div key={s.item.id} className="stack">
+              <div className="row">
+                <span>
+                  Line {s.line}: <strong>{titleOf(s.item)}</strong>
+                  {s.item.kind === 'employment' &&
+                    ` (${s.item.employed.start} to ${s.item.employed.end ?? 'now'})`}
+                  {s.status === 'new' &&
+                    s.says
+                      .filter((f) => f !== 'employed' && f !== 'value')
+                      .map((f) => ` · ${inWords((s.item as Record<string, unknown>)[f])}`)}
+                </span>
+                <span className="badge">{FOUND[s.status]}</span>
+                {s.status !== 'duplicate' && (
+                  <select
+                    aria-label={`What to do with line ${s.line}, ${titleOf(s.item)}`}
+                    value={choices[s.item.id]}
+                    onChange={(e) =>
+                      setChoices((c) => ({ ...c, [s.item.id]: e.target.value as Action }))
+                    }
+                  >
+                    <option value="skip">Skip</option>
+                    {s.status === 'new' && <option value="add">Add to draft</option>}
+                    {s.status === 'amend' && <option value="amend">Fill the blank</option>}
+                    {s.status === 'conflict' && (
+                      <option value="dispute">Keep both as disputed</option>
+                    )}
+                    {s.status === 'conflict' && <option value="replace">Use the new value</option>}
+                  </select>
+                )}
+              </div>
+              {s.changes.length > 0 && (
+                <ul className="small">
+                  {s.changes.map((c) => (
+                    <li key={c.field}>
+                      {fieldLabel('facts', s.item.kind, c.field)}: {inWords(c.current)}
+                      {c.outcome !== 'retain' && ` → ${inWords(c.found)}`}{' '}
+                      <span className="badge">{OUTCOME[c.outcome]}</span>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
           ))}
+          {preview.untouched.length > 0 && (
+            <>
+              <h3>In your draft, not in this text</h3>
+              <p className="muted small">These stay as they are.</p>
+              <ul>
+                {preview.untouched.map((i) => (
+                  <li key={i.id}>{titleOf(i)}</li>
+                ))}
+              </ul>
+            </>
+          )}
           <h3>Not recognized</h3>
           <ul>
-            {preview.unmapped.map((u) => (
-              <li key={u.line}>
+            {preview.unmapped.map((u, i) => (
+              <li key={i}>
                 Line {u.line}: {u.text}
               </li>
             ))}

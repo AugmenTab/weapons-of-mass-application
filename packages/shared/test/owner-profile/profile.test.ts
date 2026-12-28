@@ -565,6 +565,14 @@ BSc Computing, Example College 2017`;
       status: 'conflict',
       existing_id: items[1]!.id,
       fields: ['employed'],
+      changes: [
+        {
+          field: 'employed',
+          outcome: 'conflict',
+          current: p('2020-01', '2022-03'),
+          found: p('2020-01', '2022-06'),
+        },
+      ],
     });
     expect(compareImport(changed, []).status).toBe('new');
   });

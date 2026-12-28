@@ -490,6 +490,158 @@ describe('résumé import', () => {
     );
   });
 
+  const LAID_OUT = `Skills
+Languages: Erlang; AI-assisted: Zig
+
+Experience
+Example Mill — Erlang Developer
+2020-01 - 2022-03
+
+Projects
+Willow — Task Runner
+ • Runs tasks.`;
+  /** What the owner typed before: other ids, more detail, and something no résumé mentions. */
+  const byHand = async (o: Awaited<ReturnType<TestEnv['makeTenant']>>, end = '2022-03') => {
+    const { id } = await op.addSource(o.handle, o.userId, { kind: 'statement', label: 'Me' });
+    const base = {
+      state: 'stated',
+      confidence: 'documented',
+      sources: [{ source_id: id, start: null, end: null }],
+      last_reviewed: null,
+      private_note: 'SENTINEL-NOTE',
+      approved_wording: null,
+      disclosure: 'private',
+    };
+    const skill = { ...base, kind: 'experience', basis: 'paid_production', periods: [] };
+    const items = [
+      { ...skill, id: 'erl', competency: 'Erlang', authorship: 'independent' },
+      { ...skill, id: 'zig', competency: 'Zig', authorship: 'unknown' },
+      { ...skill, id: 'only-mine', competency: 'Fortran', authorship: 'independent' },
+      {
+        ...base,
+        id: 'mill',
+        kind: 'employment',
+        organization: 'Example Mill',
+        title: 'Erlang Developer',
+        arrangement: 'salaried',
+        engineering: true,
+        employed: { start: '2020-01', end },
+        active: [{ start: '2020-02-01', end: '2021-02-01' }],
+        away: [],
+      },
+    ];
+    await op.saveDraft(o.handle, o.userId, 'facts', { expected_version: 0, items }, deps);
+    return (await op.getSection(o.handle, o.userId, 'facts')).draft.items;
+  };
+  const statuses = (p: Awaited<ReturnType<typeof op.importPreview>>) =>
+    p.suggestions.map((s) => [s.status, s.existing_id]);
+  const take = (
+    o: Awaited<ReturnType<TestEnv['makeTenant']>>,
+    p: Awaited<ReturnType<typeof op.importPreview>>,
+    pick: Record<string, 'add' | 'amend' | 'dispute' | 'replace'>,
+    text = LAID_OUT,
+  ) =>
+    op.importResume(
+      o.handle,
+      o.userId,
+      {
+        text,
+        label: 'CV',
+        expected_version: p.draft_version,
+        choices: p.suggestions.flatMap((s) =>
+          pick[s.status] ? [{ id: s.item.id, action: pick[s.status]! }] : [],
+        ),
+      },
+      deps,
+    );
+
+  it('merges into what the owner typed: ids, notes and everything not mentioned stay', async () => {
+    const o = await env.makeTenant();
+    const before = await byHand(o);
+    const p = await op.importPreview(o.handle, o.userId, LAID_OUT);
+    expect(statuses(p)).toEqual([
+      ['duplicate', 'erl'],
+      ['amend', 'zig'],
+      ['duplicate', 'mill'],
+      ['new', null],
+    ]);
+    expect(p.untouched.map((i) => i.id)).toEqual(['only-mine']);
+    expect(await take(o, p, { new: 'add', amend: 'amend' })).toMatchObject({ added: 2 });
+    const after = (await op.getSection(o.handle, o.userId, 'facts')).draft.items;
+    expect(after).toHaveLength(5);
+    for (const id of ['erl', 'only-mine', 'mill'])
+      expect(after.find((i) => i.id === id)).toEqual(before.find((i) => i.id === id));
+    expect(after.find((i) => i.id === 'zig')).toMatchObject({
+      authorship: 'agent_assisted',
+      basis: 'paid_production',
+      private_note: 'SENTINEL-NOTE',
+      sources: [{}, {}],
+    });
+    // Once more: nothing to add, nothing changed.
+    const again = await op.importPreview(o.handle, o.userId, LAID_OUT);
+    expect(again.suggestions.every((s) => s.status === 'duplicate')).toBe(true);
+    const all = again.suggestions.map((s) => ({ id: s.item.id, action: 'add' as const }));
+    const r = await op.importResume(
+      o.handle,
+      o.userId,
+      { text: LAID_OUT, label: 'CV', expected_version: again.draft_version, choices: all },
+      deps,
+    );
+    expect(r).toMatchObject({ added: 0, version: again.draft_version });
+    expect((await op.getSection(o.handle, o.userId, 'facts')).draft.items).toEqual(after);
+    expect((await op.getSection(o.handle, o.userId, 'facts')).approved).toBeNull();
+  });
+
+  it('changes nothing when a disagreement is not decided, or the preview is old', async () => {
+    const o = await env.makeTenant();
+    const before = await byHand(o, '2021-06');
+    const p = await op.importPreview(o.handle, o.userId, LAID_OUT);
+    expect(p.suggestions[2]).toMatchObject({ status: 'conflict', fields: ['employed'] });
+    const items = async () => (await op.getSection(o.handle, o.userId, 'facts')).draft.items;
+    // The good choices in the same request are not taken either.
+    for (const conflict of ['add', 'amend'] as const) {
+      await expect(take(o, p, { new: 'add', amend: 'amend', conflict })).rejects.toMatchObject({
+        issues: [{ code: 'conflict' }],
+      });
+    }
+    await expect(take(o, p, { amend: 'replace' })).rejects.toMatchObject({
+      code: 'stale_revision',
+    });
+    expect(await items()).toEqual(before);
+    await expect(take(o, { ...p, draft_version: 0 }, { new: 'add' })).rejects.toMatchObject({
+      code: 'stale_revision',
+    });
+    expect(await items()).toEqual(before);
+    await take(o, p, { conflict: 'replace' });
+    expect((await items()).find((i) => i.id === 'mill')).toMatchObject({
+      employed: { start: '2020-01', end: '2022-03' },
+      arrangement: 'salaried',
+      engineering: true,
+      private_note: 'SENTINEL-NOTE',
+    });
+  });
+
+  it('keeps an imported fact the owner renamed, and does not add it again', async () => {
+    const o = await env.makeTenant();
+    await take(o, await op.importPreview(o.handle, o.userId, LAID_OUT), { new: 'add' });
+    const s = await op.getSection(o.handle, o.userId, 'facts');
+    const items = s.draft.items.map((i) =>
+      i.kind === 'project' ? { ...i, name: 'Willow Runner' } : i,
+    );
+    await op.saveDraft(
+      o.handle,
+      o.userId,
+      'facts',
+      { expected_version: s.draft.version, items },
+      deps,
+    );
+    const again = await op.importPreview(o.handle, o.userId, LAID_OUT);
+    expect(again.suggestions.map((x) => x.status)).toEqual(
+      again.suggestions.map(() => 'duplicate'),
+    );
+    expect(again.untouched).toEqual([]);
+  });
+
   it('refuses an import made from an old preview', async () => {
     const o = await env.makeTenant();
     await run(o, CV);

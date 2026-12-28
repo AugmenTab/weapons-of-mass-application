@@ -117,12 +117,12 @@ it('errors and logs name fields, never what was typed', async () => {
 
 it('previews and imports a résumé as an unapproved draft', async () => {
   const p = await me.call('POST', `${P}/import/preview`, { text: CV });
-  // The sample draft already has Haskell with a different basis, so nothing collides.
+  // The sample draft already has Haskell. A list of skills names no basis, so it is the same one.
   expect(p.body.suggestions.map((s: any) => s.status)).toEqual([
     'new',
     'conflict',
     'new',
-    'new',
+    'duplicate',
     'new',
   ]);
   expect(p.body.unmapped).toEqual([{ line: 1, text: 'Robin Placeholder' }]);
@@ -135,6 +135,6 @@ it('previews and imports a résumé as an unapproved draft', async () => {
       action: s.status === 'conflict' ? 'dispute' : 'add',
     })),
   });
-  expect(done.body).toMatchObject({ added: 5, version: 2 });
+  expect(done.body).toMatchObject({ added: 4, duplicates: 1, version: 2 });
   expect((await me.call('GET', `${P}/sections/facts`)).body.approved).toBeNull();
 });
