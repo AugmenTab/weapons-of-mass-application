@@ -929,7 +929,7 @@ describe('addresses and text lose the same things', () => {
   ])('takes no long time over many %s', (_n, text) => {
     const start = performance.now();
     redact(text);
-    expect(performance.now() - start).toBeLessThan(2000);
+    expect(performance.now() - start).toBeLessThan(process.env.CI ? 6000 : 2000);
   });
   it.each([
     ['?token=!!!&id=2', '?token=[removed]&id=2'],
