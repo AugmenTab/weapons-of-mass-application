@@ -281,6 +281,13 @@
       "when": 1798438055858,
       "tag": "0039_inference_permissions",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1798441561165,
+      "tag": "0040_employer_research",
+      "breakpoints": true
     }
   ]
 }

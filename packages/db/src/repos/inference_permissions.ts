@@ -137,7 +137,14 @@ export async function endPermission(
 export async function takeCall(
   h: TenantHandle,
   userId: string,
-  call: { key: string; prompt: string; observation_id: string; build: string; cli: string },
+  call: {
+    key: string;
+    prompt: string;
+    /** What is read: the text of a posting, or the pages about an employer. */
+    about: { observation_id: string } | { dossier_id: string };
+    build: string;
+    cli: string;
+  },
   now: Date,
 ): Promise<{ id: string } | { reason: InferenceReason }> {
   return withUserLock(h, userId, async (lh) => {
@@ -154,7 +161,8 @@ export async function takeCall(
           permissionId: p.id,
           key: call.key,
           prompt: call.prompt,
-          observationId: call.observation_id,
+          observationId: 'observation_id' in call.about ? call.about.observation_id : null,
+          dossierId: 'dossier_id' in call.about ? call.about.dossier_id : null,
           model: p.model,
           build: call.build,
           cli: call.cli,
@@ -268,7 +276,7 @@ export async function liveProof(
         ),
       )
       .orderBy(desc(calls.startedAt));
-    for (const observationId of new Set(done.map((c) => c.observationId))) {
+    for (const observationId of new Set(done.flatMap((c) => c.observationId ?? []))) {
       const mineToo = done.filter((c) => c.observationId === observationId);
       const [x] = await tx
         .select()

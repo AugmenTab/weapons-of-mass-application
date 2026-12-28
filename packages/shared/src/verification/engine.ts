@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Effective, EvaluationResult } from '../evaluation';
 import type { PrincipleItem, SectionItems } from '../owner-profile/contract';
 import { nameKey } from '../owner-profile/rules';
+import { assess, identified, type Assessment, type Dossier, type Standard } from '../research';
 import type { SourceRole } from '../screening/vocabulary';
 import {
   boardAddress,
@@ -87,6 +88,14 @@ export interface VerifyInput {
   evidence: EvidenceDoc[];
   /** Null when the owner has not approved any version of that section. */
   principles: SectionItems['principles'] | null;
+  /**
+   * Employer research, and the standard the owner switched on for it. Absent while none is: then
+   * nothing here looks at research, and decisions are what they were without it.
+   */
+  research?: {
+    standard: Standard;
+    dossiers: { organization_id: string; sha256: string; dossier: Dossier }[];
+  };
   answers: {
     question_key: string;
     answer: 'accept' | 'exclude';
@@ -356,6 +365,72 @@ const orderMatters = (v: Verifier, a: Conduct, b: Conduct): boolean => {
     ? means(a) !== means(b)
     : [a, b].some((r) => ['none_found', 'unclear'].includes(r.check.relation));
 };
+/** What a finding quotes, so that an answer to it holds for these words and no others. */
+const quoted = (d: Dossier, a: Assessment) =>
+  a.reasons.map((r) => ({
+    code: r.code,
+    words: r.statements.map((i) => {
+      const s = d.statements[i]!;
+      return [d.sources.find((x) => x.id === s.source)!.url, s.quote, s.field, s.connection];
+    }),
+  }));
+
+/** What research adds for one principle. The owner's own records are never set aside by it. */
+function researched(
+  v: Verifier,
+  out: VerificationFinding[],
+  opening: VerifyInput['openings'][number],
+  p: PrincipleItem,
+  /** What the records on file came to, and whether there are any. */
+  recorded: CheckState | null,
+): CheckState | null {
+  const { research, as_of } = v.input;
+  const mine = research?.dossiers.find((d) => d.organization_id === opening.organization_id);
+  if (!research || !mine) return null;
+  const a = assess(mine.dossier, research.standard, p, opening.division, as_of);
+  const f = { topic: 'conduct' as const, subject: p.category, check_ids: [], profile_ids: [p.id] };
+  const add = (code: string, effect: VerificationFinding['effect']) =>
+    out.push({ ...f, code, effect, question_key: null });
+  if (recorded !== null) {
+    // Records decide. Research that found something else reopens the matter, and clears nothing.
+    if (recorded === 'verified' && a.result !== 'adequate' && a.result !== 'insufficient') {
+      add('research_disagrees', 'investigate');
+      return 'conflicting';
+    }
+    return null;
+  }
+  if (a.result !== 'insufficient') v.expiries.push(a.until);
+  switch (a.result) {
+    case 'violation':
+      add('research_violation', 'reject');
+      return 'negative';
+    case 'contradictory':
+      add('research_contradictory', 'investigate');
+      return 'conflicting';
+    case 'insufficient':
+      add('research_insufficient', 'investigate');
+      return 'unverified';
+    case 'adequate':
+      add('research_adequate', 'note');
+      return 'verified';
+    case 'ambiguous': {
+      // Asked once there is nothing left to read that could answer it.
+      if (a.missing.length) {
+        add('research_unfinished', 'investigate');
+        return 'unverified';
+      }
+      const scope = {
+        principle: { category: p.category, rules: p.rules, label: p.label },
+        organization: opening.organization_id,
+        division: opening.division,
+        opening: opening.id,
+        research: quoted(mine.dossier, a),
+      };
+      ask(v, out, { ...f, code: 'research_ambiguous' }, scope, []);
+      return 'negative';
+    }
+  }
+}
 const sameUnit = (a: string | null, b: string | null) =>
   a !== null && b !== null && nameKey(a) === nameKey(b);
 
@@ -478,6 +553,11 @@ function conduct(
       if (!live.length) continue;
     }
     if (!live.length) {
+      const instead = mine.length ? null : researched(v, out, opening, p, null);
+      if (instead) {
+        states.push(instead);
+        continue;
+      }
       states.push(mine.length ? 'stale' : 'unverified');
       settled(mine.length ? 'conduct_stale' : 'conduct_not_checked', 'investigate', mine);
       continue;
@@ -504,6 +584,8 @@ function conduct(
     if (!found.length) {
       states.push('verified');
       settled('nothing_found', 'note', clears);
+      const other = researched(v, out, opening, p, 'verified');
+      if (other) states.push(other);
       continue;
     }
     for (const r of found) {
@@ -699,7 +781,20 @@ function verifySource(
     (r) => r.check.says,
     (r) => v.docsOf(r).some(apart),
   );
-  if (!simple('identity', identity, 'confirmed') && identity.value) {
+  const studied = input.research?.dossiers.find((d) => d.organization_id === org.id);
+  if (
+    !identity.ids.length &&
+    studied &&
+    studied.dossier.employer.domain === org.domain &&
+    input.research!.standard.readers.includes(studied.dossier.reader) &&
+    input.as_of < addDays(studied.dossier.as_of, input.research!.standard.max_age_days) &&
+    identified(studied.dossier)
+  ) {
+    // Nobody recorded anything about who this is. Somebody else's page names it and its domain.
+    v.expiries.push(addDays(studied.dossier.as_of, input.research!.standard.max_age_days));
+    states.identity = 'verified';
+    add('identity', 'research_identity', 'note');
+  } else if (!simple('identity', identity, 'confirmed') && identity.value) {
     add('identity', 'identity_doubtful', 'investigate', { check_ids: identity.ids });
   }
 

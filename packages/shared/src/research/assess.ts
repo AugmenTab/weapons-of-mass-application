@@ -1,0 +1,211 @@
+import type { PrincipleItem } from '../owner-profile/contract';
+import { nameKey } from '../owner-profile/rules';
+import { INDEPENDENT, type Dossier, type Statement, type Subject } from './contract';
+import type { Need, Standard } from './standard';
+
+/**
+ * Compares what public pages say about an employer with one principle. Pure, and the only place
+ * where the two meet. Finding nothing is a result only after the pages that would say so were read.
+ */
+
+export type ResearchResult =
+  /** The employer's own words or a record of it show what the principle excludes. */
+  | 'violation'
+  /** Something credible that may be, and only the owner can say. */
+  | 'ambiguous'
+  /** Sources that can both know disagree. */
+  | 'contradictory'
+  /** Enough was read to know what it does, and nothing of the kind was in it. */
+  | 'adequate'
+  /** Too little was read, or could be. */
+  | 'insufficient';
+
+export interface Reason {
+  code: string;
+  subject: Subject | null;
+  /** Positions in the dossier's `statements`. */
+  statements: number[];
+}
+export interface Assessment {
+  category: string;
+  result: ResearchResult;
+  /** Why it is that. */
+  reasons: Reason[];
+  /** What is still to be read before the owner is worth asking, or anything can be cleared. */
+  missing: Reason[];
+  /** What speaks the other way, or was looked at and does not count. */
+  noted: Reason[];
+  /** First day it no longer holds. */
+  until: string;
+}
+
+const addDays = (day: string, n: number) =>
+  new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+const host = (url: string) => new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+
+/** Whether somebody else's page shows who this is: it names the employer and its own domain. */
+export function identified(d: Dossier): boolean {
+  const plain = (t: string) =>
+    ` ${nameKey(t)
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim()} `;
+  const name = plain(d.employer.name);
+  return d.identity.some((q) => {
+    const s = d.sources.find((x) => x.id === q.source);
+    return (
+      s?.ok === true &&
+      INDEPENDENT.includes(s.publisher) &&
+      s.names_domain &&
+      plain(q.quote).includes(name)
+    );
+  });
+}
+
+export function assess(
+  d: Dossier,
+  standard: Standard,
+  principle: Pick<PrincipleItem, 'category' | 'rules'>,
+  /** The unit the opening is in, where that is known. */
+  division: string | null,
+  as_of: string,
+): Assessment {
+  const reasons: Reason[] = [];
+  const missing: Reason[] = [];
+  const noted: Reason[] = [];
+  const say = (to: Reason[], code: string, subject: Subject | null, statements: number[] = []) => {
+    const had = to.find((r) => r.code === code && r.subject === subject);
+    if (had) had.statements = [...new Set([...had.statements, ...statements])];
+    else to.push({ code, subject, statements });
+  };
+  const read = d.sources.flatMap((s) => (s.ok && s.read_in_full ? [s] : []));
+  const seen = [d.as_of, ...d.sources.map((s) => s.retrieved_at.slice(0, 10))].sort()[0]!;
+  const until = addDays(seen, standard.max_age_days);
+  const done = (result: ResearchResult): Assessment => ({
+    category: principle.category,
+    result,
+    reasons,
+    missing,
+    noted,
+    until,
+  });
+  const rule = standard.requirements.find((r) => r.category === principle.category);
+  if (!rule) {
+    say(missing, 'no_requirement', null);
+    return done('insufficient');
+  }
+  if (!standard.readers.includes(d.reader)) say(missing, 'reader_not_accepted', null);
+  if (as_of >= until || as_of < d.as_of) say(missing, 'out_of_date', null);
+  const usable = missing.length === 0;
+
+  // What was found, for and against.
+  const strong: number[] = [];
+  const denied: number[] = [];
+  d.statements.forEach((s: Statement, i) => {
+    const asks = rule.asks.includes(s.field);
+    if (!asks && !rule.counts.includes(s.field)) return;
+    const from = d.sources.find((x) => x.id === s.source);
+    if (!from?.ok) return;
+    if (s.says === 'does_not') {
+      denied.push(i);
+      say(noted, 'denied', s.subject, [i]);
+      return;
+    }
+    if (
+      s.division !== null &&
+      division !== null &&
+      nameKey(s.division) !== nameKey(division) &&
+      s.entity === 'employer'
+    )
+      return say(noted, 'other_division', s.subject, [i]);
+    const stance = principle.rules.find((r) => r.relation === s.connection)?.stance;
+    if (
+      s.connection === 'geography' ||
+      (s.connection === 'incidental_customer' && stance !== 'exclude') ||
+      stance === 'accept'
+    )
+      return say(noted, 'incidental', s.subject, [i]);
+    const doubt =
+      s.entity !== 'employer'
+        ? 'about_another_entity'
+        : s.says === 'unclear'
+          ? 'unclear_words'
+          : s.standing === 'alleged'
+            ? 'not_settled'
+            : s.period !== 'current'
+              ? 'not_current'
+              : s.weight === 'minor' || s.weight === 'unclear'
+                ? 'extent_unclear'
+                : // Its own word, or a record somebody else keeps. An investor's praise is neither.
+                  from.publisher !== 'employer' && !INDEPENDENT.includes(from.publisher)
+                  ? 'needs_independent_evidence'
+                  : asks
+                    ? 'field_asks'
+                    : stance !== 'exclude'
+                      ? stance
+                        ? 'your_rule_asks'
+                        : 'no_rule_for_relation'
+                      : s.division !== null && division === null
+                        ? 'division_unknown'
+                        : s.connection !== 'own_activity'
+                          ? // The same question the recorded checks ask: does this job take part?
+                            'role_contribution'
+                          : null;
+    if (doubt) say(reasons, doubt, s.subject, [i]);
+    else strong.push(i);
+  });
+
+  // What was read.
+  const ownPages = read.filter((s) => s.publisher === 'employer');
+  const others = new Set(
+    read.filter((s) => INDEPENDENT.includes(s.publisher)).map((s) => host(s.final_url)),
+  );
+  if (ownPages.length < standard.employer_pages) say(missing, 'few_employer_pages', null);
+  if (others.size < standard.independent_publishers) say(missing, 'few_independent_pages', null);
+  if (!identified(d)) say(missing, 'identity_not_shown', null);
+  if (
+    d.employer.parent &&
+    !d.statements.some(
+      (s) => s.entity === 'parent' && (s.subject === 'business' || s.subject === 'purpose'),
+    )
+  )
+    say(missing, 'parent_not_read', 'ownership');
+  const met = (n: Need): boolean => {
+    const stated = d.statements.some((s) => {
+      const from = read.find((x) => x.id === s.source);
+      return (
+        from !== undefined &&
+        s.subject === n.subject &&
+        s.entity === 'employer' &&
+        s.says !== 'unclear' &&
+        (n.from === 'anyone' || (n.from === 'employer') === (from.publisher === 'employer')) &&
+        (n.from !== 'independent' || INDEPENDENT.includes(from.publisher))
+      );
+    });
+    if (stated && n.by === 'statement') return true;
+    const pages = n.pages.every((p) =>
+      read.some((s) => p.publishers.includes(s.publisher) && p.kinds.includes(s.kind)),
+    );
+    if (n.by === 'statement') return false;
+    // Somebody has to have asked the question of those pages, whatever they answered.
+    const look = d.looks.find((l) => l.subject === n.subject);
+    return pages && look !== undefined && look.result !== 'not_reached';
+  };
+  for (const n of rule.needs) if (!met(n)) say(missing, 'not_covered', n.subject);
+
+  if (!usable) return done('insufficient');
+  if (strong.length) {
+    const at = (i: number) => d.statements[i]!;
+    const against = denied.filter((i) =>
+      strong.some((j) => at(i).field === at(j).field && at(i).entity === at(j).entity),
+    );
+    if (against.length) {
+      say(reasons, 'sources_disagree', null, [...strong, ...against]);
+      return done('contradictory');
+    }
+    reasons.length = 0;
+    say(reasons, 'shown', null, strong);
+    return done('violation');
+  }
+  if (reasons.length) return done('ambiguous');
+  return done(missing.length ? 'insufficient' : 'adequate');
+}

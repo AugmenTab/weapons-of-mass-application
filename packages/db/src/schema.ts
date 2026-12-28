@@ -2600,6 +2600,55 @@ export const applicationEvents = pgTable(
 );
 
 /**
+ * What public pages say about an employer, with their words. Every reading is a new row, and the
+ * newest counts. It names no principle: what follows from it is worked out when a lead is verified.
+ */
+export const employerDossiers = pgTable(
+  'employer_dossiers',
+  {
+    ...ownedBy(),
+    organizationId: uuid('organization_id').notNull(),
+    /** Who read the pages. `collected/1`: nobody yet. */
+    reader: text('reader').notNull(),
+    body: jsonb('body').notNull(),
+    /** The stored words of each page, by its place in the dossier. */
+    texts: jsonb('texts').notNull(),
+    sha256: text('sha256').notNull(),
+    seq: recordedSeq(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('employer_dossiers_tenant_id_key').on(t.tenantId, t.id),
+    index('employer_dossiers_newest').on(t.tenantId, t.userId, t.organizationId, t.seq),
+    foreignKey({
+      columns: [t.tenantId, t.organizationId],
+      foreignColumns: [organizations.tenantId, organizations.id],
+    }),
+  ],
+);
+
+/**
+ * The owner's standard for how much research is enough. The newest row counts. No row, or one
+ * without a body: research is shown and decides nothing.
+ */
+export const researchStandards = pgTable(
+  'research_standards',
+  {
+    ...ownedBy(),
+    body: jsonb('body'),
+    sha256: text('sha256'),
+    seq: recordedSeq(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('research_standards_tenant_id_key').on(t.tenantId, t.id),
+    check('research_standards_whole_check', sql`(${t.body} is null) = (${t.sha256} is null)`),
+  ],
+);
+
+/**
  * The owner's permission to have a model read public postings: how much, how long, and what they
  * said about their account. Only ever ended, never changed.
  */
@@ -2635,7 +2684,9 @@ export const inferenceCalls = pgTable(
     /** Which operation, see `inference_operations`. */
     key: text('key').notNull(),
     prompt: text('prompt').notNull(),
-    observationId: uuid('observation_id').notNull(),
+    /** What was read: the text of a posting, or the pages about an employer. */
+    observationId: uuid('observation_id'),
+    dossierId: uuid('dossier_id'),
     model: text('model').notNull(),
     /** Digests of the image that asked and of the CLI that answered. See `liveProof`. */
     build: text('build').notNull(),
@@ -2656,5 +2707,13 @@ export const inferenceCalls = pgTable(
       columns: [t.tenantId, t.observationId],
       foreignColumns: [leadObservations.tenantId, leadObservations.id],
     }),
+    foreignKey({
+      columns: [t.tenantId, t.dossierId],
+      foreignColumns: [employerDossiers.tenantId, employerDossiers.id],
+    }),
+    check(
+      'inference_calls_about_check',
+      sql`(${t.observationId} is null) <> (${t.dossierId} is null)`,
+    ),
   ],
 );
