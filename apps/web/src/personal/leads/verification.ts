@@ -92,6 +92,16 @@ export const TOPICS: Record<Topic, TopicForm> = {
       says('endorsed', 'denied'),
     ],
   },
+  job: {
+    label: 'Its own site lists this job',
+    scope: 'opening_id',
+    help: 'Quote the link to exactly this posting from the organization’s own site. It counts for this posting only, and for fourteen days.',
+    blank: { posting: '', says: 'listed' },
+    fields: [
+      { key: 'posting', label: 'Posting', type: 'text', help: 'Such as greenhouse:acme/42.' },
+      says('listed', 'denied'),
+    ],
+  },
   vacancy: {
     label: 'The vacancy is open',
     scope: 'opening_id',

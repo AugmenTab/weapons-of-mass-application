@@ -169,3 +169,52 @@ test('06-B: an opening is read, linked, checked and verified by fixed rules alon
   await page.screenshot({ path: evidence('06b-3-recheck.png'), fullPage: true });
   done();
 });
+
+test('09-B4: a link on the employer’s own site to one job vouches for that job alone', async ({
+  page,
+}) => {
+  const done = guardEgress(page);
+  await signIn(page);
+  const r = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      'test/personal/cycle.ts',
+      dirname(HOME),
+      'opening',
+      'glass_trade',
+      'job-link',
+    ],
+    {
+      cwd: WORKER,
+      encoding: 'utf8',
+      env: { ...process.env, WMA_MODE: 'discover', WMA_HOME: HOME },
+    },
+  );
+  expect(r.status, r.stderr).toBe(0);
+  await page.goto('/leads');
+  const found = page.getByRole('region', { name: 'Found automatically' });
+  await expect(found.getByRole('group', { name: 'Judged by fixed rules' }), r.stdout).toContainText(
+    '1 verified, 1 suitable, not verified',
+  );
+  await found.getByText('What the rules could not settle').click();
+  await expect(found).toContainText('It uses this job board: unverified: 1');
+  await page.screenshot({ path: evidence('09b4-judged-desktop.png'), fullPage: true });
+
+  await found.getByRole('link', { name: 'Tools Engineer (rowan)' }).first().click();
+  const panel = page.getByRole('region', { name: 'Verification' });
+  await expect(panel.getByRole('heading', { level: 3 }).first()).toHaveText('Verified for now');
+  await panel.getByText(/recorded checks$/).click();
+  const check = panel.getByRole('row', { name: /Rule job-link\/1/ });
+  await expect(check).toContainText('Its own site lists this job');
+  await panel
+    .getByLabel('Check', { exact: true })
+    .selectOption({ label: 'Its own site lists this job' });
+  await expect(panel.getByLabel('Posting')).toHaveValue(/^lever:rowan\//);
+  await page.screenshot({ path: evidence('09b4-verified-desktop.png'), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: evidence('09b4-verified-mobile.png'), fullPage: true });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  done();
+});

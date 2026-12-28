@@ -2,14 +2,25 @@ import { createDb } from '@wma/db';
 import { appUrl, personalPaths, readPersonalConfig } from '@wma/db/ops';
 import { Settings } from '../../src/personal/settings';
 import { publicHttp, runDiscovery } from '../../src/personal/discover';
-import { BOARD, FORM, form, GOOD, post, settingsFor, WORLD } from './opening';
+import {
+  BOARD,
+  FORM,
+  form,
+  GOOD,
+  JOB_WORLD,
+  jobSettings,
+  post,
+  settingsFor,
+  WORLD,
+} from './opening';
 import { DAYS, deliver, IN_PART, settings, SLOTS, summary, world } from './world';
 
 /**
  * One cycle over the made-up sources, against a throwaway instance:
  * WMA_MODE=discover WMA_HOME=<instance> tsx test/personal/cycle.ts <folder> <1|2|3> [now]
  * With `opening <category>` instead of a day: one opening that rules can verify, today. With
- * `updated` after it, the board gives that opening with one more line, and a second one.
+ * `updated` after it, the board gives that opening with one more line, and a second one. With
+ * `job-link`, an employer whose site links to one posting and not to its board.
  */
 const [folder, n, extra, updated] = process.argv.slice(2);
 const alone = n === 'opening';
@@ -26,7 +37,8 @@ const newer = {
   ],
   [FORM.replace('1/apply', '2/apply')]: form(),
 };
-const opening = { ...WORLD, ...(updated ? newer : {}) };
+const single = updated === 'job-link';
+const opening = single ? JOB_WORLD : { ...WORLD, ...(updated ? newer : {}) };
 const { fetch } = world(day, alone ? opening : n === '3' ? IN_PART : {});
 const db = createDb(appUrl(cfg));
 const o = (await db.localOwner())!;
@@ -37,7 +49,9 @@ const r = await runDiscovery(
     http: publicHttp({ fetch, sleep: async () => {} }),
     pages: fetch,
     sleep: async () => {},
-    settings: alone ? Settings.parse(settingsFor(extra!)) : settings(folder!),
+    settings: alone
+      ? Settings.parse((single ? jobSettings : settingsFor)(extra!))
+      : settings(folder!),
     // The app asks whether a decision still holds today, so the opening is judged today.
     now: () => (alone ? new Date() : new Date(at)),
     stopped: () => false,

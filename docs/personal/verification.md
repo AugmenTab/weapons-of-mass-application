@@ -30,13 +30,14 @@ A reason against the job on one listing, an open question about the job, or your
 - A "no" from the employer counts even when the same record quotes other pages, and an expired or weak one stays open until something newer clears it.
 - What the employer says about remote work counts for the opening, whoever lists it. A direct listing needs no second confirmation, but a contradiction reopens it.
 - A job board counts once the employer's own site links to exactly that board. A similar name on the same service is a different board, and an address that names two boards counts for neither. So does one whose path is not a known page of that board.
+- Without a link to the board, a link on the employer's own site to one posting counts for that posting alone: same provider, region, board and number. It says nothing about any other job on that board, who the employer is, its conduct, or whether the vacancy is still open. Each of those needs its own check as before. If the site disowns the board or that job, the link is worth nothing.
 - An agency or another site may take applications only if the employer's own site says so. Until then the original stays usable and the agency does not.
 - An application address must belong to the employer or a board it uses. It must also agree with the posting number of every listing of the opening on those pages. An address with two numbers counts for none, and listings of one opening whose numbers contradict each other leave it in review, whatever the route.
 - For paid work, who pays needs evidence apart from the listing and any broker, and each material term needs the client's own words or an explicit *does not apply*. A broker's account of them settles nothing.
 
 ## How long evidence counts
 
-Counted from when the text was seen, or until the date you entered if that is sooner: where to apply 3 days; vacancy 7; remote work and what applying takes 14; authority, payer and terms 30; organization, board and conduct 180. A decision ends with the first of its checks, with the next change that is already on record, and after a week at the latest. It also ends as soon as evidence, a link, a check, your profile or an answer it rests on changes.
+Counted from when the text was seen, or until the date you entered if that is sooner: where to apply 3 days; vacancy 7; remote work, what applying takes and a link to one job 14; authority, payer and terms 30; organization, board and conduct 180. A decision ends with the first of its checks, with the next change that is already on record, and after a week at the latest. It also ends as soon as evidence, a link, a check, your profile or an answer it rests on changes.
 
 A newer record corrects an older one from the same source. Different sources that disagree are shown together.
 
@@ -63,6 +64,7 @@ Each names its rule in the list of recorded checks. Only the discovery command c
 | `configured-employer/1` | The organization | Your settings, when the posting names the same employer |
 | `posting-number/2` | The opening and the link to it | Provider, region, board and number together, never the title. Two boards with one number are two openings |
 | `board-link/6` | That the employer uses the board | A careers link to exactly that board on the employer's own site, such as *Open jobs*. Words on the page are never taken for a link. It has to be a link that the page shows, not one that is hidden, crossed out or inside a text field. On a page that warns or disowns anything of the kind, none counts |
+| `job-link/1` | That the employer's own site lists this one posting | A link the page shows to exactly that posting, when no page links to the board. The link has to say the title of the posting, or that it is for applying. One that stands with words such as *filled* or *past* is left out, and so is every link on a page that warns of anything of the kind |
 | `reference-page/6` | Identity, or that nothing was found under a principle | Your exact sentence, as a whole paragraph or complete within one, shown on a page you named. A line break does not separate it from what stands before. An unfinished line before it, or words near it such as *false*, *not* or *revoked*, leave it open |
 | `listed-today/1` | Vacancy and where to apply | The board's own interface, in the same run |
 | `employer-board-says/1` | Remote work | The posting on that board |

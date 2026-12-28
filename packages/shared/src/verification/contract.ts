@@ -22,6 +22,7 @@ export const Quote = z.strictObject({
  */
 export const CHECK_RULES = [
   'board-link/6',
+  'job-link/1',
   'reference-page/6',
   'listed-today/1',
   'employer-board-says/1',
@@ -84,6 +85,21 @@ export const Check = z.discriminatedUnion('topic', [
     organization_id: Id,
     tenant: short,
     says: z.enum(['endorsed', 'denied']),
+  }),
+  /**
+   * The organization's own site lists this one posting. It counts for that posting on that board and
+   * for nothing else there. Only the organization's own site can say so.
+   */
+  z.strictObject({
+    ...common,
+    topic: z.literal('job'),
+    opening_id: Id,
+    /** Provider, region, board and number, as in `greenhouse:acme/42`. */
+    posting: z
+      .string()
+      .regex(/^(?:greenhouse|lever|ashby)(?:-eu)?:[^/\s][^/]*\/[\w-]+$/)
+      .max(200),
+    says: z.enum(['listed', 'denied']),
   }),
   z.strictObject({
     ...common,
@@ -158,6 +174,7 @@ export const MAX_AGE: Record<Topic, number> = {
   route: 3,
   vacancy: 7,
   remote: 14,
+  job: 14,
   burden: 14,
   authority: 30,
   payer: 30,

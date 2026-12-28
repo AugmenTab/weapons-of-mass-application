@@ -136,6 +136,118 @@ describe('who may speak for the employer', () => {
     ).toBe('review');
   });
 
+  describe('a link on its own site to one job', () => {
+    const JOB = 'greenhouse:juniper/42';
+    const URL42 = 'https://boards.greenhouse.io/juniper/jobs/42';
+    const job = (
+      body: Partial<{ opening_id: string; posting: string; says: 'listed' | 'denied' }> = {},
+      quote = `Job link: <${URL42}> “Engineer”`,
+      from = 'site',
+      over = {},
+    ) =>
+      rec(
+        'job',
+        from,
+        { opening_id: OPEN, posting: JOB, says: 'listed', ...body },
+        { quote, ...over },
+      );
+    const boardSays = (says: 'endorsed' | 'denied') =>
+      rec(
+        'board',
+        'site',
+        { organization_id: ORG, tenant: 'greenhouse:juniper', says },
+        { quote: 'Apply at https://boards.greenhouse.io/juniper.' },
+      );
+    const alone = (...c: ReturnType<typeof rec>[]) => run([...without('board'), ...c]);
+
+    it('vouches for that job, and everything else is still needed', () => {
+      const d = alone(job());
+      expect([d.outcome, d.destination]).toEqual(['verified', BOARD]);
+      expect(d.sources[0]!.states).toMatchObject({ job: 'verified', board: 'not_needed' });
+      for (const t of ['identity', 'vacancy', 'route', 'burden'])
+        expect(
+          run([...without('board').filter((r) => r.check.topic !== t), job()]).outcome,
+          t,
+        ).toBe('review');
+      const shut = without('board').filter((r) => r.check.topic !== 'vacancy');
+      expect(run([...shut, job(), vacancy('closed')]).outcome).toBe('closed');
+    });
+    it.each<[string, ReturnType<typeof job>]>([
+      [
+        'another number',
+        job({ posting: 'greenhouse:juniper/43' }, 'https://boards.greenhouse.io/juniper/jobs/43'),
+      ],
+      [
+        'words that link to another number',
+        job({}, 'https://boards.greenhouse.io/juniper/jobs/43'),
+      ],
+      [
+        'words that link to two',
+        job({}, `${URL42} and https://boards.greenhouse.io/juniper/jobs/43`),
+      ],
+      ['another board', job({}, 'https://boards.greenhouse.io/juniper-jobs/jobs/42')],
+      ['another provider', job({}, 'https://jobs.lever.co/juniper/42')],
+      ['another region', job({}, 'https://boards.eu.greenhouse.io/juniper/jobs/42')],
+      ['the front page of the board', job({}, 'https://boards.greenhouse.io/juniper')],
+      ['a number alone', job({}, 'https://juniper.example/jobs?gh_jid=42')],
+      ['another opening', job({ opening_id: OTHER })],
+      ['a page somebody else put up', job({}, undefined, 'press')],
+      ['the posting itself', job({}, undefined, 'listing')],
+      ['little confidence', job({}, undefined, 'site', { confidence: 'low' })],
+      ['a record that is over', job({}, undefined, 'site', { expires_on: '2026-12-21' })],
+    ])('is not one with %s', (_n, c) => {
+      const d = alone(c);
+      expect([d.outcome, d.destination]).toEqual(['review', null]);
+      expect(codes(d)).toContain('board_unverified');
+    });
+    it('says nothing about another job on that board', () => {
+      const other = 'https://boards.greenhouse.io/juniper/jobs/43';
+      const d = run([...without('board'), job()], { sources: [listing({ url: other })] });
+      expect(d.outcome).toBe('review');
+      const away = run([
+        ...without('board').filter((r) => r.check.topic !== 'route'),
+        job(),
+        route('available', other),
+      ]);
+      expect([away.outcome, away.destination]).toEqual(['review', null]);
+    });
+    it('is worth nothing once its own site speaks against the board or the job', () => {
+      expect(alone(job(), boardSays('denied')).outcome).toBe('review');
+      const d = alone(boardSays('endorsed'), job({ says: 'denied' }));
+      expect([d.outcome, codes(d).includes('job_denied')]).toEqual(['review', true]);
+    });
+    it('is worth nothing for conduct or for who the employer is', () => {
+      const self = rec('identity', 'site', { organization_id: ORG, says: 'confirmed' });
+      expect(
+        run([...without('board').filter((r) => r.check.topic !== 'identity'), self, job()]).outcome,
+      ).toBe('review');
+    });
+    it('the board speaks for the job only where the words link to it', () => {
+      const front = { ...world([]).evidence.find((d) => d.url === BOARD)! };
+      const doc = {
+        ...front,
+        observation_id: '00000000-0000-4000-8000-000000000900',
+        source_id: '00000000-0000-4000-8000-000000000901',
+        url: 'https://boards.greenhouse.io/juniper',
+        purpose: 'evidence' as const,
+      };
+      const open = (quote: string) => {
+        const v = vacancy();
+        return {
+          ...v,
+          check: { ...v.check, evidence: [{ observation_id: doc.observation_id, quote }] },
+        } as typeof v;
+      };
+      const at = (quote: string) =>
+        run([...without('board').filter((r) => r.check.topic !== 'vacancy'), job(), open(quote)], {
+          evidence: [...world([]).evidence, doc],
+        }).outcome;
+      expect(at(`Posting 42: Engineer <${URL42}>`)).toBe('verified');
+      expect(at('Posting 42: Engineer')).toBe('review');
+      expect(at('Posting 43 <https://boards.greenhouse.io/juniper/jobs/43>')).toBe('review');
+    });
+  });
+
   it('two endorsed boards are both fine', () => {
     const lever = 'https://jobs.lever.co/juniper/00000000-0000-4000-8000-000000000001';
     const second = rec(

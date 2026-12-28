@@ -1,7 +1,7 @@
 import { boardApiUrl, boardPublicUrl } from '@wma/discovery';
 import type { verification } from '@wma/db';
 import { assertExternalCapability, type AtsJobRef } from '@wma/shared';
-import { boardAddress } from '@wma/shared/verification';
+import { boardAddress, postingOf } from '@wma/shared/verification';
 import { z } from 'zod';
 import { counted } from '../discovery/text';
 import {
@@ -47,6 +47,27 @@ function boardOf(href: string | null): string {
   const m = at && at.posting === null && /^(\w+?)(-eu)?:(.+)$/.exec(at.tenant);
   return m ? boardPublicUrl(m[1] as 'lever', m[3]!, m[2] ? 'eu' : '') : '';
 }
+/** The one posting on a board an address leads to, as its public address. Empty for anything else. */
+function jobOf(href: string | null): string {
+  const at = boardAddress(href ?? '');
+  const m = at?.posting && /^(\w+?)(-eu)?:(.+)$/.exec(at.tenant);
+  if (!m) return '';
+  const board = boardPublicUrl(m[1] as 'lever', m[3]!, m[2] ? 'eu' : '');
+  return `${board}/${m[1] === 'greenhouse' ? 'jobs/' : ''}${at.posting}`;
+}
+export const jobLine = (url: string, label: string) => `Job link: <${url}> “${label}”`;
+/** A link that says it is for applying, or for reading the posting. */
+const APPLY =
+  /^(?:apply(?: now| here| online| today| for this (?:job|role|position))?|(?:view|see|read|learn|show)(?: more| details| job| role| position| posting| the)*(?: about this (?:job|role))?|details|more info(?:rmation)?|open)$/i;
+/** What stands on or around a link to a posting that is kept for the record only. */
+const OVER =
+  /\b(?:closed|filled|expired|archived?|past|inactive|on hold|sample|example|test posting)\b/i;
+const titleKey = (s: string) =>
+  s
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}+#]+/gu, ' ')
+    .trim();
 const flatBlock = (b: Block | undefined) => (b?.text ?? '').replace(/\n/g, ' ');
 
 /**
@@ -59,6 +80,7 @@ export function pageText(html: string): string | null {
   const doc = parseHtml(html.replace(/[\uE000\uE001]/g, ''));
   if (!doc) return null;
   const boards = new Set<string>();
+  const jobs = new Set<string>();
   // A warning counts wherever it stands, whether it is shown or not, and whatever hides in it.
   const said = elements(doc).flatMap((el) => SPOKEN.map((a) => spoken(el, a)));
   const read = (['', ' '] as const).flatMap((between) => [
@@ -67,13 +89,25 @@ export function pageText(html: string): string | null {
     ...readings(doc, between, 'all'),
   ]);
   if (![...new Set(read), flat(said.join(' '))].some((t) => WARNS.test(t))) {
-    const links: { url: string; label: string }[] = [];
+    const links: { url: string; job: string; label: string }[] = [];
     const blocks = shownBlocks(doc, (a) => {
       const label = shownBlocks(a).map(flatBlock).join(' ');
-      links.push({ url: boardOf(attr(a, 'href')), label });
+      links.push({ url: boardOf(attr(a, 'href')), job: jobOf(attr(a, 'href')), label });
       return `\uE000${links.length - 1}\uE001`;
     });
+    let section = '';
     blocks.forEach((b, n) => {
+      const words = flatBlock(b)
+        .split(MARK)
+        .filter((_, i) => i % 2 === 0)
+        .join(' ');
+      if (b.heading) section = words;
+      for (const m of flatBlock(b).matchAll(new RegExp(MARK, 'g'))) {
+        const { job, label } = links[Number(m[1])]!;
+        const said = flat(label.replace(/[“”<>]/g, ' ')).slice(0, 200);
+        if (job && said && ![said, words, section].some((t) => OVER.test(t)))
+          jobs.add(jobLine(job, said));
+      }
       const leadIn = flatBlock(blocks[n - 1]);
       if (/[:,]$/.test(leadIn) && !BEFORE.test(bareWords(leadIn))) return;
       const parts = flatBlock(b).split(MARK);
@@ -85,8 +119,9 @@ export function pageText(html: string): string | null {
       }
     });
   }
-  return withLinks([...boards], blocksText(shownBlocks(doc)));
+  return withLinks([...boards, ...[...jobs].slice(0, MOST_JOBS)], blocksText(shownBlocks(doc)));
 }
+const MOST_JOBS = 2000;
 const withLinks = (boards: string[], words: string) =>
   [`${LINKS}: ${boards.length}`, ...boards, '', words].join('\n').trimEnd();
 /** The words of a page as `pageText` wrote it. Null for any other text. */
@@ -104,6 +139,24 @@ export function linksTo(text: string, line: string): boolean {
     rest.slice(0, Number(n[1])).includes(line) &&
     text.indexOf(line) === text.lastIndexOf(line)
   );
+}
+
+/**
+ * The line in which a page as `pageText` wrote it links to exactly this posting: same provider,
+ * region, board and number. What the link says has to be the title of the posting, or that it is
+ * for applying. Null where there is none.
+ */
+export function jobLinkOn(text: string, posting: string, title: string): string | null {
+  const [head, ...rest] = text.split('\n');
+  const n = new RegExp(`^${LINKS}: (\\d+)$`).exec(head ?? '');
+  const want = titleKey(title);
+  if (!n || !want) return null;
+  const line = rest.slice(0, Number(n[1])).find((l) => {
+    const m = /^Job link: <([^>]+)> “(.*)”$/.exec(l);
+    if (!m || postingOf(m[1]!) !== posting) return false;
+    return ` ${titleKey(m[2]!)} `.includes(` ${want} `) || APPLY.test(bareWords(m[2]!));
+  });
+  return line && text.indexOf(line) === text.lastIndexOf(line) ? line : null;
 }
 
 interface Field {
