@@ -1,0 +1,86 @@
+import { z } from 'zod';
+import type { CodexAccess } from './client';
+
+/**
+ * Works out from what Codex reports about the signed-in account whether a run could cost money.
+ * Nothing calls this yet. Asking Codex means using the owner's sign-in, which no mode permits, so
+ * `unverifiedAccess` stays the production answer. See docs/personal/inference.md.
+ *
+ * Codex has no switch that refuses credits. It does say, before a run, whether the account holds
+ * any. With none, and with automatic reload off, there is nothing it could spend. Field names are
+ * those of `account/read` and `account/rateLimits/read` in codex-cli 0.157.0.
+ */
+export interface AccessSnapshot {
+  /** The reply to `account/read`. */
+  account: unknown;
+  /** The reply to `account/rateLimits/read`. */
+  limits: unknown;
+  taken_at: Date;
+}
+/** Codex does not report automatic reload. Only the owner can say that it is off. */
+export interface ReloadStatement {
+  automatic_reload: 'off' | 'on';
+  said_at: Date;
+}
+
+const Account = z.object({
+  account: z.object({ type: z.string(), planType: z.string().optional() }).nullable(),
+  requiresOpenaiAuth: z.boolean(),
+});
+const Bucket = z.object({
+  credits: z
+    .object({
+      hasCredits: z.boolean(),
+      unlimited: z.boolean(),
+      balance: z.string().nullish(),
+    })
+    .nullish(),
+});
+const Limits = z.object({
+  rateLimits: Bucket,
+  rateLimitsByLimitId: z.record(z.string(), Bucket).nullish(),
+});
+
+/** Plans of one person. A workspace may pay from a pool that this account does not show. */
+const PERSONAL = new Set(['free', 'go', 'plus', 'pro']);
+/** A balance can change at any time, so it only counts for the run right after it. */
+export const SNAPSHOT_MS = 60_000;
+export const STATEMENT_MS = 30 * 86_400_000;
+const recent = (at: Date, now: Date, within: number) => {
+  const age = now.getTime() - at.getTime();
+  return age >= 0 && age <= within;
+};
+const none = (balance: string | null | undefined) =>
+  balance == null || /^0+(?:\.0+)?$/.test(balance.trim());
+
+export function accessFrom(
+  seen: AccessSnapshot | null,
+  reload: ReloadStatement | null,
+  now: Date,
+): CodexAccess {
+  const known = seen && recent(seen.taken_at, now, SNAPSHOT_MS) ? seen : null;
+  const who = Account.safeParse(known?.account).data;
+  const type = who?.account?.type;
+  const login = type === undefined ? 'unknown' : type === 'chatgpt' ? 'chatgpt' : 'api_key';
+  // False when requests go to another provider than the one the sign-in is for.
+  const config = who === undefined ? 'unknown' : who.requiresOpenaiAuth ? 'trusted' : 'overridden';
+
+  const limits = Limits.safeParse(known?.limits).data;
+  const credits = limits
+    ? [limits.rateLimits, ...Object.values(limits.rateLimitsByLimitId ?? {})].map((b) => b.credits)
+    : [];
+  const spendable = credits.some((c) => c && (c.hasCredits || c.unlimited || !none(c.balance)));
+  const stated = reload && recent(reload.said_at, now, STATEMENT_MS) ? reload : null;
+  const proven =
+    credits.length > 0 &&
+    credits.every(Boolean) &&
+    stated !== null &&
+    PERSONAL.has(who?.account?.planType ?? '');
+  const billing =
+    spendable || stated?.automatic_reload === 'on'
+      ? 'overflow_possible'
+      : proven
+        ? 'included_only'
+        : 'unknown';
+  return { login, billing, config };
+}

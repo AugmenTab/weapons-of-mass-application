@@ -25,16 +25,56 @@ not read that day. The gate stays.
 judging and verification run without a model. Postings with passages no rule reads wait for you, and each
 run says how many under *What the rules could not settle*.
 
-To activate live calls later, all of these are needed:
+### What Codex can tell before a run
 
-1. A documented Codex control that refuses paid usage, or reports it before content is sent.
-2. An access check built on it, replacing `unverifiedAccess` in `packages/llm/src/client.ts`. It
-   returns `chatgpt`, `included_only` and `trusted` only on positive evidence. Callers cannot pass
-   one in, and the package does not export the CLI runner. Do not pass `forced_login_method`: if the sign-in does not
-   match, Codex signs you out.
-3. A runtime mode that permits `model_call` and `cli_exec`, authorized separately.
-4. One supervised run that confirms the isolation switches in `packages/llm/src/codex.ts` against
-   the installed version.
+On December 27, 2026 the CLI's own source was read for versions 0.157.0 (installed) and 0.180.0. There
+is still no switch that refuses credits. There is a report: `account/rateLimits/read` in its
+[app server](https://learn.chatgpt.com/docs/app-server) says for each limit whether the account holds
+credits, whether they are unlimited, and the balance. The credits article says new ones are only
+bought when you confirm a purchase or by automatic reload. So an account with no credits and automatic
+reload off has nothing that a run could spend.
+
+`accessFrom` in `packages/llm/src/access.ts` makes that judgment from such a report. It answers
+`included_only` only when all of this holds, and is tested against made-up reports:
+
+- The report is less than a minute old, and every limit in it states no credits and a zero balance.
+- The sign-in is a ChatGPT plan for one person. A workspace may pay from a pool the report leaves out.
+- You said within the last 30 days that automatic reload is off. Codex does not report that.
+
+**Nothing calls it.** Asking Codex uses your sign-in, which no mode permits. The limits of this check:
+credits that you buy, or that OpenAI grants, between the report and the end of a run could be spent.
+The meaning of the fields comes from the source and not from a documented promise.
+
+### What it would take to turn it on
+
+This is one decision for you, and it is separate from everything else in WoMA:
+
+1. Confirm that the account holds no credits and that automatic reload is off.
+2. Permit a mode of its own to call `codex`, with `accessFrom` in place of `unverifiedAccess` in
+   `packages/llm/src/client.ts`. Do not pass `forced_login_method`: if the sign-in does not match,
+   Codex signs you out.
+3. Watch one run that reads one public posting. It confirms the isolation switches in
+   `packages/llm/src/codex.ts` on the installed version, and that the balance is still zero after it.
+
+## What a model would do
+
+`proposeFacts` in `apps/worker/src/personal/semantic.ts` has a model read the postings that rules
+could only read in part. No command calls it. It is tested through the real gate with a made-up
+account and process.
+
+- It sends the text of one public posting at a time and nothing about you. Pasted texts, and those over
+  40,000 characters, are not sent.
+- Each fact has to quote words that appear once in the text. One invented quotation drops the whole
+  reply. An order inside a posting is text, and a reply that follows one does not have an allowed shape.
+- What is left is kept as an **unchecked draft** beside what the rules read. It never clears, rejects
+  or verifies anything. It counts once you have checked it in the lead.
+- A reply for a posting that changed in the meantime is dropped, and so is one for a posting you have
+  read yourself.
+- Spent usage, a timeout, STOP or a refusal ends the run, with no second try.
+
+Turning a model on would therefore save you writing facts down, and not checking them. Letting a draft
+count without your check would be a second decision, to make after comparing drafts with facts that
+you checked.
 
 ## Where a call is refused
 

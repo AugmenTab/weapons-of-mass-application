@@ -150,7 +150,13 @@ export function gatedClient(options: LlmClientOptions, host: GateHost): Structur
 
     if (prior.status === 'done') {
       if (req.schema.safeParse(prior.output).success) {
-        return { output: prior.output, usage: prior.usage, model: 'codex' };
+        return {
+          output: prior.output,
+          usage: prior.usage,
+          model: 'codex',
+          calls: 0,
+          elapsed_ms: 0,
+        };
       }
       // Checks written in code are not part of the key, so an old reply can stop fitting.
       return pause('invalid_result', { output: null });
@@ -185,7 +191,9 @@ export function gatedClient(options: LlmClientOptions, host: GateHost): Structur
       output,
       usage,
     });
-    return { output, usage, stopReason: 'end_turn', model: model ?? 'codex' };
+    const took = elapsed_ms - prior.elapsed_ms;
+    const by = model ?? 'codex';
+    return { output, usage, stopReason: 'end_turn', model: by, calls: 1, elapsed_ms: took };
   }
 
   return {

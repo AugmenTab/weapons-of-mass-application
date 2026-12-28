@@ -70,6 +70,9 @@ export interface StructuredResponse {
   stopReason?: string | null;
   /** The model id that was used; absent from test doubles. */
   model?: string;
+  /** Processes started for this reply. Zero for one that was kept; absent from test doubles. */
+  calls?: number;
+  elapsed_ms?: number;
 }
 
 /** The port the rest of the system codes against. Tests use FakeLlm. */

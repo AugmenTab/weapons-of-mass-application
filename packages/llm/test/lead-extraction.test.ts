@@ -4,11 +4,14 @@ import { InferenceDeniedError } from '@wma/shared';
 import { resolveDraft, type Extraction } from '@wma/shared/evaluation';
 import cases from '../../shared/test/evaluation/corpus/cases.json';
 import {
+  asReply,
   createLlmClient,
   EXAMPLES,
   FACT_SHAPES,
   FakeLlm,
   LEAD_EXTRACTION_PROMPT,
+  ModelReply,
+  outputJsonSchema,
   readLead,
   scoreReading,
 } from '../src';
@@ -34,7 +37,9 @@ const good = {
   ],
   alternatives: [{ strength: 'required', facts: [0, 1] }],
 };
-const read = (reply: unknown) => readLead(new FakeLlm([reply]), TEXT);
+const reply = (r: unknown) =>
+  r && typeof r === 'object' && 'facts' in r ? asReply(r as Parameters<typeof asReply>[0]) : r;
+const read = (r: unknown) => readLead(new FakeLlm([reply(r)]), TEXT);
 
 describe('model reading (fake only)', () => {
   it('becomes an unreviewed partial draft citing the exact words', async () => {
@@ -42,7 +47,7 @@ describe('model reading (fake only)', () => {
     if (!r.ok) throw new Error(r.reason);
     expect(r.extraction).toMatchObject({
       method: 'model',
-      producer: 'lead-extraction/v3',
+      producer: 'lead-extraction/v4',
       reviewed: false,
       completeness: 'partial',
     });
@@ -84,8 +89,33 @@ describe('model reading (fake only)', () => {
     expect(await read(reply)).toEqual({ ok: false, reason });
   });
 
+  it.each([
+    ['cut short', '{"kind":"title"'],
+    ['prose', 'a title'],
+    ['no object', '[1]'],
+    ['one field given twice', '{"kind":"location_badge","mode":"onsite","mode":"remote"}'],
+  ])('a fact that is %s spoils the reply', async (_n, fact) => {
+    const sent = { facts: [{ quote: 'Tools Engineer', fact }], alternatives: [] };
+    const r = await readLead(new FakeLlm([sent]), TEXT);
+    expect(r).toEqual({ ok: false, reason: 'invalid_result' });
+  });
+
+  it('asks for a shape that the strict output format can fill', () => {
+    // An object with no named fields may only be empty there, so no fact could ever come back.
+    const walk = (n: unknown): void => {
+      if (!n || typeof n !== 'object') return;
+      const o = n as Record<string, unknown>;
+      if (o.type === 'object') {
+        expect(Object.keys((o.properties as object) ?? {})).not.toEqual([]);
+        expect([...(o.required as string[])].sort()).toEqual(Object.keys(o.properties!).sort());
+      }
+      Object.values(o).forEach(walk);
+    };
+    walk(outputJsonSchema(ModelReply));
+  });
+
   it('sends the posting as data, cannot be closed early, and carries no profile', async () => {
-    const llm = new FakeLlm([good]);
+    const llm = new FakeLlm([reply(good)]);
     await readLead(llm, TEXT);
     const { user, system } = llm.calls[0]!;
     expect(user.match(/<\/posting>/g)).toHaveLength(1);
@@ -101,7 +131,7 @@ describe('model reading (fake only)', () => {
 
   it('a model reply and a pasted draft pass the same checks and say the same', async () => {
     for (const c of cases) {
-      const model = await readLead(new FakeLlm([c.output]), c.text);
+      const model = await readLead(new FakeLlm([reply(c.output)]), c.text);
       const pasted = resolveDraft(c.text, c.output, {
         method: 'manual',
         producer: 'owner-draft/1',
@@ -133,7 +163,7 @@ describe('model reading (fake only)', () => {
     expect(system).toContain('basis: "base" | "total" | "variable" | "equity" | "contract"');
     for (const e of EXAMPLES) {
       expect(system).toContain(e.text);
-      expect(await readLead(new FakeLlm([e.output]), e.text)).toMatchObject({ ok: true });
+      expect(await readLead(new FakeLlm([reply(e.output)]), e.text)).toMatchObject({ ok: true });
     }
     // The answers to the example postings are test data and are never shown to a model.
     for (const c of cases) expect(system).not.toContain(c.text.split('\n')[1]!);

@@ -20,6 +20,7 @@ import {
   parseDraft,
   pointOf,
   resolveDraft,
+  uncoveredPassages,
   type DatedDecision,
   type EvaluationResult,
   type EvaluationRuleset,
@@ -34,7 +35,7 @@ import { LedgerConflictError, LedgerNotFoundError, LedgerValidationError } from 
 import { canonicalJson, sha256Hex } from '../ledger/util';
 import { freezeManifest, loadManifest } from '../owner-profile';
 import { withUserLock } from '../repos/locks';
-import { mustBeNewest, type Basis } from '../verification/by-rule';
+import { mustBeNewest, newestText, type Basis } from '../verification/by-rule';
 import {
   leadDecisions,
   leadEvaluations,
@@ -333,11 +334,29 @@ export async function observe(
   );
 }
 
-async function newestReading(tx: Tx, h: TenantHandle, userId: string, observationId: string) {
+/** What a model proposed and nobody has checked. */
+const isProposal = (body: unknown): boolean =>
+  (body as Extraction | undefined)?.method === 'model' && !(body as Extraction).reviewed;
+
+async function newestReading(
+  tx: Tx,
+  h: TenantHandle,
+  userId: string,
+  observationId: string,
+  proposals = true,
+) {
   const [last] = await tx
     .select()
     .from(leadExtractions)
-    .where(and(mine(leadExtractions, h, userId), eq(leadExtractions.observationId, observationId)))
+    .where(
+      and(
+        mine(leadExtractions, h, userId),
+        eq(leadExtractions.observationId, observationId),
+        proposals
+          ? undefined
+          : sql`not (${leadExtractions.body}->>'method' = 'model' and not (${leadExtractions.body}->>'reviewed')::boolean)`,
+      ),
+    )
     .orderBy(desc(leadExtractions.revision))
     .limit(1);
   return last;
@@ -475,7 +494,11 @@ export async function readByRules(
     lh.run(async (tx) => {
       const o = await own(tx, h, userId, leadObservations, observationId);
       if (o.body === null || o.method !== 'api' || sha256Hex(o.body) !== o.sha256) return null;
-      const last = await newestReading(tx, h, userId, observationId);
+      // What a model proposed stands beside this, and neither replaces the other.
+      const newest = await newestReading(tx, h, userId, observationId);
+      const last = isProposal(newest?.body)
+        ? await newestReading(tx, h, userId, observationId, false)
+        : newest;
       if (last && !readByForms((last.body as Extraction).producer)) return null;
       if (last && (last.body as Extraction).reviewed) return null;
       const x = readForms(o.body);
@@ -485,12 +508,98 @@ export async function readByRules(
           tenantId: h.tenantId,
           userId,
           observationId,
-          revision: (last?.revision ?? 0) + 1,
+          revision: (newest?.revision ?? 0) + 1,
           body: x,
           sha256,
         });
       }
       return x;
+    }),
+  );
+}
+
+export interface UnreadText {
+  lead_id: string;
+  basis: Basis;
+  text: string;
+}
+/**
+ * The newest texts of a lead that rules read in part only and the owner has not touched. Only what
+ * an interface returned: a pasted text or a page may hold more than a public posting.
+ */
+export async function unreadTexts(
+  h: TenantHandle,
+  userId: string,
+  leadId: string,
+): Promise<UnreadText[]> {
+  return h.run(async (tx) => {
+    const sources = await tx
+      .select({ id: leadSources.id })
+      .from(leadSources)
+      .where(
+        and(
+          mine(leadSources, h, userId),
+          eq(leadSources.leadId, leadId),
+          eq(leadSources.purpose, 'listing'),
+        ),
+      )
+      .orderBy(asc(leadSources.createdAt), asc(leadSources.id));
+    const out: UnreadText[] = [];
+    for (const s of sources) {
+      const at = await newestText(tx, h, userId, s.id);
+      if (!at) continue;
+      const o = await own(tx, h, userId, leadObservations, at.id);
+      if (o.method !== 'api' || o.body === null || sha256Hex(o.body) !== o.sha256) continue;
+      const newest = (await newestReading(tx, h, userId, o.id))?.body as Extraction | undefined;
+      const last = isProposal(newest)
+        ? ((await newestReading(tx, h, userId, o.id, false))?.body as Extraction | undefined)
+        : newest;
+      if (!last || last.reviewed || !readByForms(last.producer)) continue;
+      if (!uncoveredPassages(o.body, last).length) continue;
+      const basis = { source_id: s.id, observation_id: o.id, sha256: o.sha256! };
+      out.push({ lead_id: leadId, basis, text: o.body });
+    }
+    return out;
+  });
+}
+
+/**
+ * Keeps what a model proposed for a text, as an unchecked draft. It decides nothing until the owner
+ * checks it. Nothing is kept for a text that is no longer the newest, or that the owner has read.
+ */
+export async function saveProposal(
+  h: TenantHandle,
+  userId: string,
+  basis: Basis,
+  proposed: Extraction,
+): Promise<'saved' | 'unchanged' | 'owner_has_read_it'> {
+  const x = Extraction.parse(proposed);
+  if (!isProposal(x) || x.completeness !== 'partial' || x.ignored.length) {
+    throw invalid('extraction', 'not_a_proposal', 'A model may only propose facts.');
+  }
+  return withUserLock(h, userId, (lh) =>
+    lh.run(async (tx) => {
+      await mustBeNewest(tx, h, userId, basis);
+      const o = await own(tx, h, userId, leadObservations, basis.observation_id);
+      if (o.body === null || sha256Hex(o.body) !== o.sha256 || checkExtraction(o.body, x).length) {
+        throw invalid('extraction', 'does_not_fit', 'This does not fit the text.');
+      }
+      const last = await newestReading(tx, h, userId, o.id);
+      const body = last?.body as Extraction | undefined;
+      if (body && !isProposal(body) && !(readByForms(body.producer) && !body.reviewed)) {
+        return 'owner_has_read_it';
+      }
+      const sha256 = sha256Hex(canonicalJson(x));
+      if (last?.sha256 === sha256) return 'unchanged';
+      await tx.insert(leadExtractions).values({
+        tenantId: h.tenantId,
+        userId,
+        observationId: o.id,
+        revision: (last?.revision ?? 0) + 1,
+        body: x,
+        sha256,
+      });
+      return 'saved';
     }),
   );
 }

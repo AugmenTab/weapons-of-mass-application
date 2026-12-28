@@ -1,6 +1,6 @@
 export * from './extraction';
 export * from './input';
-export { compactKey } from './json';
+export { compactKey, repeatedKey } from './json';
 export * from './draft';
 export {
   FORMS_READER,
