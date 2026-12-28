@@ -60,6 +60,7 @@ export const REASON: Record<string, string> = {
   status_not_recorded: 'Your profile does not say',
   status_conflicts: 'Your profile rules this out',
   place_accepted: 'A way of working you accept',
+  place_only_on_board: 'You accept this, but only a field on the board says it',
   place_not_stated: 'The text does not say where and how the work is done',
   place_contradictory: 'The text contradicts itself on where and how the work is done',
   workplace_not_accepted: 'You do not accept this way of working',

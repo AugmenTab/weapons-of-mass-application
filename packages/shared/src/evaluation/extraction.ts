@@ -208,6 +208,8 @@ export const Annotation = z.discriminatedUnion('kind', [
       .optional(),
     /** The text offers this as one of several ways to choose from. */
     option: z.literal(true).optional(),
+    /** Only a field of the board says it. That can speak against a job, and never clears one. */
+    board: z.literal(true).optional(),
   }),
   z.strictObject({ ...base, kind: z.literal('relocation_help') }),
   z.strictObject({

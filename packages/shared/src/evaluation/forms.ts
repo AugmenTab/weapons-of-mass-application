@@ -2,6 +2,18 @@ import type { z } from 'zod';
 import { UsState } from '../ledger';
 import { compactKey } from './json';
 import {
+  boardPay,
+  fromFields,
+  headingTurns,
+  mayBeRemote,
+  mayTakeUs,
+  onlyPay,
+  readStatement,
+  sentences,
+  type Field,
+  type Statement,
+} from './statements';
+import {
   EXTRACTION_SCHEMA,
   looksCut,
   uncoveredPassages,
@@ -16,10 +28,11 @@ import {
  * unread passage keeps a lead from being cleared. A heading nobody knows closes what is under it.
  *
  * Saved readings are trusted only while this gives them again, so a change needs a new version. The
- * first one took any title for understood. It is kept to compute what rested on it, and only that.
+ * first one took any title for understood. The third also reads whole sentences and the fields of a
+ * board (`statements.ts`). Earlier ones are kept to compute what rested on them, and only that.
  */
-export type FormsReader = 'posting-forms/1' | 'posting-forms/2';
-export const FORMS_READER = 'posting-forms/2' satisfies FormsReader;
+export type FormsReader = 'posting-forms/1' | 'posting-forms/2' | 'posting-forms/3';
+export const FORMS_READER = 'posting-forms/3' satisfies FormsReader;
 /** Whether some version of these rules made a reading. */
 export const readByForms = (producer: string | null): boolean =>
   /^posting-forms\/\d+$/.test(producer ?? '');
@@ -235,7 +248,7 @@ const FORMS: [RegExp, (m: string[], section: Section) => Fact[] | null][] = [
     ],
   ],
   // As a board gives it in fields, and as people write it. Only a yearly base salary is certain.
-  [/^pay: (\d+) to (\d+) (USD) per-year-salary$/, (m) => [pay(m[1]!, m[2]!, m[3]!, 'target')]],
+  [/^[Pp]ay: (\d+) to (\d+) (USD) per-year-salary$/, (m) => [pay(m[1]!, m[2]!, m[3]!, 'target')]],
   [
     new RegExp(
       `^(?:base salary|base salary range|annual base salary): ${USD} ?(?:-|–|to) ?${USD}(?: usd)?(?: per year| a year| annually)$`,
@@ -376,6 +389,57 @@ function readTitle(words: string, start: number) {
   return { role, facts, places };
 }
 
+/** A state by its name or its capital code. */
+const stateOf = (s: string): z.infer<typeof UsState> | null => {
+  const code = /^[A-Z]{2}$/.test(s) ? UsState.safeParse(s) : null;
+  return code?.success ? code.data : ((STATES.get(s.toLowerCase()) as 'OH' | undefined) ?? null);
+};
+const FIELD = /^(Location|Other locations|Available locations?|Workplace type|Pay): (.+)$/i;
+/** The new part of the third version: what the forms above left unread, sentence by sentence. */
+function readMore(
+  text: string,
+  lines: { words: string; bullet: boolean; at: Range }[],
+  taken: readonly Range[],
+) {
+  const facts: { fact: Fact; at: Range[] }[] = [];
+  const fields: Field[] = [];
+  const all: Statement[] = [];
+  let under: Statement['under'] = 'plain';
+  const free = (r: Range) => !taken.some((t) => t.start < r.end && t.end > r.start);
+  lines.forEach(({ words, bullet, at }, i) => {
+    if (i === 0) return;
+    const field = FIELD.exec(words);
+    if (field?.[1] === 'Pay') {
+      const found = i < 8 && free(at) ? boardPay(field[2]!) : null;
+      if (found) facts.push({ fact: found, at: [at] });
+      return;
+    }
+    if (field) {
+      fields.push({ name: field[1]!, value: field[2]!.trim(), at });
+      return;
+    }
+    const short = words.length <= 90 && !/[.!]$/.test(words);
+    if (
+      !bullet &&
+      short &&
+      (words.endsWith(':') || lines[i + 1]?.bullet || !/\s\S+\s\S+\s\S+\s\S+\s/.test(words))
+    )
+      under = headingTurns(words);
+    for (const s of sentences(words, at.start)) all.push({ ...s, under });
+  });
+  for (const s of all) {
+    if (!free(s.at)) continue;
+    for (const fact of readStatement(s, stateOf)) facts.push({ fact, at: [s.at] });
+  }
+  const placed = facts.some((f) => f.fact.kind === 'location' && f.fact.mode === 'remote');
+  const those = (test: (s: string) => boolean) => all.filter((s) => test(s.words)).map((s) => s.at);
+  const may = { remote: placed ? [] : those(mayBeRemote), us: those(mayTakeUs) };
+  facts.push(...fromFields(fields, may, stateOf));
+  const paid = taken.length && onlyPay(text, all);
+  if (paid && free(paid.at[0]!)) facts.push(paid);
+  return facts;
+}
+
 /** `text` starts with the title: the API adapters write it so. Never use it on pasted text. */
 export function readForms(text: string, reader: FormsReader = FORMS_READER): Extraction {
   const facts: { fact: Fact; at: Range[] }[] = [];
@@ -437,6 +501,15 @@ export function readForms(text: string, reader: FormsReader = FORMS_READER): Ext
       return;
     }
   });
+  if (reader === 'posting-forms/3') {
+    const more = readMore(text, lines, [
+      ...facts.flatMap((f) => (f.fact.kind === 'location_badge' ? [] : f.at)),
+      ...places.map((p) => p.at),
+    ]);
+    // The top of a range a board publishes is the most that is offered, not a wish.
+    for (const f of facts) if (f.fact.kind === 'pay') f.fact = { ...f.fact, top: 'maximum' };
+    facts.push(...more);
+  }
   // One way of working and at most one rule about homes are one statement. Anything more is kept
   // apart, so that a contradiction shows.
   const modes = new Set(places.flatMap((p) => p.modes));

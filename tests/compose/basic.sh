@@ -20,7 +20,8 @@ check 'the app cannot open the owner password, the key, the secret or the backup
 check 'discovery cannot open files either' 'config:ro db-app:ro run:ro' "$(mounts discovery-schedule)"
 check 'applications can store a receipt, and stop is not theirs to lift' 'db-app:ro files run:ro' "$(mounts applications-schedule)"
 check 'no container gets the Docker socket' 0 "$("${C[@]}" --profile '*' config 2>/dev/null | grep -c docker.sock)"
-check 'no secret is in a log' 0 "$(secret=$(dc run --rm -T admin secret </dev/null); dc --profile '*' logs | grep -cF "$secret")"
+# A random secret can start with a dash, and an empty one would be found in every line.
+check 'no secret is in a log' 0 "$(secret=$(dc run --rm -T admin secret </dev/null); [[ ${#secret} -ge 16 ]] && dc --profile '*' logs | grep -cF -e "$secret")"
 check 'the app has no way out' '~^no way' "$(dc exec -T app node -e 'fetch("http://1.1.1.1",{signal:AbortSignal.timeout(2500)}).then(()=>console.log("REACHED"),()=>console.log("no way out"))')"
 
 check 'both schedules are off' 'applications is off discovery is off' "$(dc logs --no-log-prefix applications-schedule discovery-schedule | grep -oE '(applications|discovery) is (on|off)' | sort | xargs)"

@@ -15,6 +15,17 @@ export const post = (
     { text: 'Terms', content: terms.map((t) => `<li>${t}</li>`).join('') },
   ],
 });
+/** An office that stands in the fields of the board and nowhere in the text. */
+export const inOffice = (n: number, title: string, workplaceType: string, location: string) => ({
+  ...post(
+    n,
+    title,
+    ['Company: Hazel Example', 'We make tools for glass shops.'],
+    ['Participate in our on-call rotation.'],
+  ),
+  workplaceType,
+  categories: { location },
+});
 export const BOARD = 'api.lever.co/v0/postings/hazel';
 export const FORM = `jobs.lever.co/hazel/${ID}1/apply`;
 export const SITE = 'hazel.example/careers';

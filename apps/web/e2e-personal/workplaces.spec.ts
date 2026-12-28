@@ -1,5 +1,9 @@
+import { spawnSync } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { evidence, guardEgress, signIn } from './support';
+
+const HOME = process.env.WMA_E2E_HOME!;
 
 // Runs last. It puts the preferences back the way it found them.
 const known = { state: 'stated', confidence: 'documented', sources: [] };
@@ -159,6 +163,38 @@ test('09-B1: ranked workplaces count once approved, and not before', async ({ pa
   // An accepted place comes before every lead that has none.
   await expect(page.getByRole('row', { name: /^Synthetic/ }).first()).toContainText('in Boise');
   await both(page, '09b1-leads');
+
+  // What only a field of the board says can rule a job out. It ranks one, and never clears it.
+  const r = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      'test/personal/cycle.ts',
+      dirname(HOME),
+      'opening',
+      'glass_trade',
+      'fields',
+    ],
+    {
+      cwd: resolve(import.meta.dirname, '../../worker'),
+      encoding: 'utf8',
+      env: { ...process.env, WMA_MODE: 'discover', WMA_HOME: HOME },
+    },
+  );
+  expect(r.status, r.stderr).toBe(0);
+  for (const [name, title, decision, reason] of [
+    ['ranked', 'Backend Engineer (hazel)', /review/i, 'only a field on the board says it'],
+    ['ruled-out', 'Platform Engineer (hazel)', /reject/i, elsewhere],
+  ] as const) {
+    await page.goto('/leads');
+    await page.getByRole('link', { name: title }).first().click();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(title);
+    const panel = page.getByRole('region', { name: 'Evaluation 1', exact: true });
+    await expect(panel.getByText(reason).first()).toBeVisible();
+    await expect(panel.getByRole('heading', { level: 3 }).first()).toHaveText(decision);
+    await both(page, `09b3-${name}`, panel);
+  }
 
   await save(before.approved?.items ?? []);
   if (before.approved) await approveDraft();

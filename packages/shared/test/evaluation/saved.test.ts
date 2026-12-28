@@ -69,6 +69,19 @@ describe('evaluations saved before ranked workplaces and the rules about writing
   });
 });
 
+describe('evaluations that rest on what the second version of the fixed rules read', () => {
+  const rows = readFileSync(new URL('./saved/evaluation-7.jsonl', import.meta.url), 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l) as { name: string; input: EvaluateInput; result: EvaluationResult });
+  it.each(rows.map((s) => [s.name, s] as const))('compute again exactly: %s', (_n, s) => {
+    expect(JSON.parse(JSON.stringify(evaluateLead(s.input, s.result.ruleset)))).toEqual(s.result);
+  });
+  it('and that reading alone decides nothing when judged anew: it has to be read again', () => {
+    for (const s of rows) expect(evaluateLead(s.input).action).toBe('review');
+  });
+});
+
 describe('evaluations saved by the earlier rules', () => {
   it.each(saved.map((s) => [s.name, s] as const))('compute again exactly: %s', (_n, s) => {
     expect(JSON.parse(JSON.stringify(Extraction.parse(s.extraction)))).toEqual(s.extraction);
@@ -83,7 +96,7 @@ describe('evaluations saved by the earlier rules', () => {
       const r = again(s);
       expect([s.extraction.producer, r.ruleset, r.action]).toEqual([
         'plain-rules/1',
-        'evaluation/7',
+        'evaluation/8',
         'review',
       ]);
       expect(r.sources[0]!.findings.map((f) => f.code)).toContain('not_checked_by_owner');

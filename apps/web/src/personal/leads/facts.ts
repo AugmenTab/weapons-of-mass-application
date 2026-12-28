@@ -334,7 +334,7 @@ export function startOf(a: Annotation): { form: string; values: Record<string, u
     a.kind === 'pay'
       ? { ...a, scope: payScope(a) }
       : a.kind === 'location'
-        ? { ...a, offices: a.offices ?? [], option: a.option ?? false }
+        ? { ...a, offices: a.offices ?? [], option: a.option ?? false, board: undefined }
         : a;
   void id;
   void evidence;

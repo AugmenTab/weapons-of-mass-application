@@ -513,7 +513,10 @@ function readPlace(r: Reader): NonNullable<EvaluationResult['priority']['place']
     r.add('eligibility', open.code, 'investigate', evidence, more(open));
     return null;
   }
-  r.add('eligibility', 'place_accepted', 'note', [good.a, ...homes], more(good));
+  // A field of the board is enough to rank by and to look into. The posting itself has to say it.
+  const own = options.some((o) => o.verdict === 'yes' && !o.a.board);
+  if (own) r.add('eligibility', 'place_accepted', 'note', [good.a, ...homes], more(good));
+  else r.add('eligibility', 'place_only_on_board', 'investigate', evidence, more(good));
   return { mode: good.a.mode as 'remote', city: good.city, order: good.order };
 }
 
@@ -1162,7 +1165,11 @@ function checkedOnly(input: EvaluateInput, ruleset: EvaluationRuleset): Evaluate
       s.observations.flatMap((o) => (o.kind === 'capture' ? [[o.snapshot_id, o] as const] : [])),
     ),
   );
-  const reader = ruleset === 'evaluation/5' ? 'posting-forms/1' : FORMS_READER;
+  const reader = since(ruleset, 8)
+    ? FORMS_READER
+    : ruleset === 'evaluation/5'
+      ? 'posting-forms/1'
+      : 'posting-forms/2';
   const counts = (id: string, x: Extraction) => {
     const o = texts.get(id);
     // Only what an interface returned starts with its title, as the rules expect.

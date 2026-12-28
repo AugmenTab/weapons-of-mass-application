@@ -15,6 +15,7 @@ export const EVALUATION_SCHEMA = 'woma.evaluation/1';
  * 6: conditions in a title are read like any others, and a title that is not understood is unread.
  * 7: ranked workplaces and cities, writing by hand, forbidden AI tools, gaps and standing count,
  *    where the owner set a rule for them. Without one, everything is as in 6.
+ * 8: the fixed rules read whole sentences and the fields of a board (`posting-forms/3`).
  */
 export type EvaluationRuleset =
   | 'evaluation/1'
@@ -23,10 +24,11 @@ export type EvaluationRuleset =
   | 'evaluation/4'
   | 'evaluation/5'
   | 'evaluation/6'
-  | 'evaluation/7';
-export const EVALUATION_RULESET = 'evaluation/7' satisfies EvaluationRuleset;
+  | 'evaluation/7'
+  | 'evaluation/8';
+export const EVALUATION_RULESET = 'evaluation/8' satisfies EvaluationRuleset;
 /** Whether a ruleset has what the numbered one introduced. */
-export const since = (ruleset: EvaluationRuleset, n: 2 | 3 | 4 | 5 | 7): boolean =>
+export const since = (ruleset: EvaluationRuleset, n: 2 | 3 | 4 | 5 | 7 | 8): boolean =>
   Number(ruleset.split('/')[1]) >= n;
 
 export type Dimension =

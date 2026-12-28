@@ -136,7 +136,7 @@ describe('one opening from its board to a verified decision, with nobody’s hel
     const lead = await leads.getLead(o.handle, o.userId, (await all())[0]!.id, deps);
     const read = lead.sources.flatMap((s) => s.observations.flatMap((x) => x.extraction ?? []));
     expect(read.map((x) => [x.body.producer, x.body.reviewed])).toEqual([
-      ['posting-forms/2', false],
+      ['posting-forms/3', false],
     ]);
     const known = await verification.checksByRule(
       o.handle,
