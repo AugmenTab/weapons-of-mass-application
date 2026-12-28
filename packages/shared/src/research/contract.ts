@@ -69,9 +69,18 @@ export const FIELDS = [
   'investment',
   'insurance',
   'crypto_assets',
+  /** Showing or selling advertisements for others. */
   'advertising',
+  /** Promoting its own products, with cookies and advertising partners as far as that takes them. */
+  'own_marketing',
+  /** Selling or trading information about people who can be told apart by name or otherwise. */
   'sale_of_personal_data',
+  /** The same with names removed, for whoever pays: health records, purchases, movements. */
+  'sale_of_deidentified_data',
+  /** Following or profiling people as what a product is for. */
   'tracking_of_people',
+  /** Records of how its own product or site is used, kept to run, secure or improve it. */
+  'service_telemetry',
   'identity_verification',
   'defense',
   'law_enforcement',
@@ -80,7 +89,10 @@ export const FIELDS = [
   'religious_body',
   'religious_service',
   'political_party',
+  /** Policy, elections or legislation beyond its own trade. */
   'political_advocacy',
+  /** The rules of its own trade: comments, lobbying and court cases about them. */
+  'industry_policy',
   'social_cause',
   'charity',
   'research_institution',
@@ -91,7 +103,7 @@ export const FIELDS = [
 export const Field = z.enum(FIELDS);
 export type Field = z.infer<typeof Field>;
 
-/** How the organization is connected to that field. The same words the principles use. */
+/** How the organization is connected to that field: the words the principles use, and `regulation`. */
 export const Connection = z.enum([
   'own_activity',
   'institutional_purpose',
@@ -102,6 +114,8 @@ export const Connection = z.enum([
   'research_agreement',
   'partnership',
   'incidental_customer',
+  /** Only as its regulator, court or lawgiver. No principle speaks of it. */
+  'regulation',
   'geography',
 ]);
 
@@ -252,6 +266,8 @@ export interface Fault {
     | 'publisher_is_not_employer';
 }
 
+/** How the last paragraph of a stored page starts: the hosts its links lead to, which it does not say. */
+export const LINKS = '[Links to: ';
 /** Words a page has to add to those before it. A heading and a menu are fewer. */
 const OWN_WORDS = 60;
 /**
@@ -268,7 +284,7 @@ export function hollow(
     if (!s.ok) continue;
     let own = 0;
     for (const p of (texts.get(s.id) ?? '').split('\n\n')) {
-      if (seen.has(p)) continue;
+      if (seen.has(p) || p.startsWith(LINKS)) continue;
       seen.add(p);
       own += p.match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
     }

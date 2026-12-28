@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Field, PageKind, Publisher, Subject } from './contract';
+import { Connection, Field, PageKind, Publisher, Subject } from './contract';
 
 /**
  * What it takes to say something about an employer under one of the owner's principles. The owner
@@ -28,24 +28,51 @@ export const Need = z.strictObject({
 });
 export type Need = z.infer<typeof Need>;
 
+const LESS = [
+  'material_support',
+  'direct_services',
+  'procurement',
+  'ownership',
+  'research_agreement',
+  'partnership',
+] as const;
 export const Requirement = z
   .strictObject({
     /** The neutral tag of the principle. */
     category: Tag,
     /** Fields that are what the principle is about. */
     counts: z.array(Field).max(20),
-    /** Fields that may be, and are always the owner's call. */
+    /** How much of what it does this has to be, to be shown and not only asked about. */
+    shown_at: z.enum(['central', 'material']).default('central'),
+    /**
+     * Connections that show it whatever the job is. For any other than its own activity or purpose
+     * the owner is asked whether the job would take part.
+     */
+    by_itself: z.array(Connection).max(10).default([]),
+    /**
+     * Connections that are worth a question even as a side matter or in the past, such as a gift.
+     * Without a word on it, all of them.
+     */
+    always_asks: z
+      .array(Connection)
+      .max(10)
+      .default(['own_activity', 'institutional_purpose', ...LESS]),
+    /** Fields that may be, and are the owner's call where they are more than a side matter today. */
     asks: z.array(Field).max(20).default([]),
+    /** The same, but only where the employer lives by it. Most employers do a little of these. */
+    watches: z.array(Field).max(20).default([]),
     needs: z.array(Need).min(1).max(10),
   })
   .refine((r) => r.needs.every((n) => n.by === 'statement' || n.pages.length > 0), {
     path: ['needs'],
     message: 'say which pages have to be read',
   })
-  .refine((r) => !r.counts.some((f) => r.asks.includes(f)), {
-    path: ['asks'],
-    message: 'a field either counts or is asked about',
-  });
+  .refine(
+    ({ counts, asks, watches }) =>
+      new Set([...counts, ...asks, ...watches]).size ===
+      counts.length + asks.length + watches.length,
+    { path: ['asks'], message: 'a field stands in one list only' },
+  );
 export type Requirement = z.infer<typeof Requirement>;
 
 export const Standard = z

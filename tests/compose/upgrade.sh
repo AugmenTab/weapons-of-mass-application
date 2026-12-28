@@ -39,7 +39,7 @@ check 'the schedule that was on cannot either' '' "$(dc ps --services --status r
 
 # --- the version that works
 C=("${NOW[@]}"); dc up -d --no-build >/dev/null
-check 'the working version upgrades it' '40 app' "$(sql 'select count(*) from drizzle.__drizzle_migrations') $(running | grep -ow app)"
+check 'the working version upgrades it' '41 app' "$(sql 'select count(*) from drizzle.__drizzle_migrations') $(running | grep -ow app)"
 check 'its visits are the same rows' "$before" "$(visits)"
 check 'and the pass that broke off has nothing left to spend' 25 "$(sql 'select forms_opened from application_runs where finished_at is null')"
 check 'the schedule is on again, with the new version' '~applications ON' "$(admin status | tr -s '\n ' ' ')"
@@ -47,7 +47,7 @@ probe signin >/dev/null; check 'records and files are the same' "$kept" "$(probe
 
 # --- going back
 with old.json; dc up -d --no-build >/dev/null
-check 'the version before refuses the newer database, and changes nothing' '~newer than this version.* 40$' "$(dc logs --no-log-prefix init | tail -1) $(sql 'select count(*) from drizzle.__drizzle_migrations')"
+check 'the version before refuses the newer database, and changes nothing' '~newer than this version.* 41$' "$(dc logs --no-log-prefix init | tail -1) $(sql 'select count(*) from drizzle.__drizzle_migrations')"
 again_empty; database
 dc run --rm -T admin import-key <"$OUT/key" >/dev/null
 check 'the backup from before restores into an empty project of that version' '~^restored' "$(dc run --rm -T admin restore <"$OUT/before.wbk" | head -1)"

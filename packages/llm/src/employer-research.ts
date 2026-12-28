@@ -52,6 +52,11 @@ Return { "identity", "parent", "statements", "looks" }.
 - "says": "does", "does_not" where the words deny it, "unclear" where they can be read either way.
 - "standing": "described" for its own account, "documented" for a record or report, "alleged" for what is not settled.
 - "weight": "central", "material", "minor" or "unclear" within what the organization does.
+- Information about people: "own_marketing" for promoting its own products, also with advertising partners and also where a law calls that a sale; "service_telemetry" for records of how its product is used, kept to run it; "sale_of_personal_data" where the information itself is traded, and "sale_of_deidentified_data" where that is done with names removed; "tracking_of_people" where following or profiling people is what a product does.
+- Policy: "industry_policy" for the rules of its own trade, "political_advocacy" for anything beyond it.
+- "regulation" as the connection where a government or court is only its regulator or judge.
+- A rule that keeps certain customers out is about customers: "incidental_customer".
+- The last paragraph of a page may list where its links lead. It is no statement.
 - Governments: the United States is "domestic_government", any other country "foreign_government". Name the country in the summary.
 - Lending: say whether the borrowers are consumers or businesses, and the terms.
 - Causes: only acts and policies of the organization. Never what a person who works there believes.

@@ -88,7 +88,11 @@ export const dossier = (statements: Statement[] = [say(), NO_SALE], over = {}): 
 export const requirement = (over: Partial<Requirement> = {}): Requirement => ({
   category: 'records',
   counts: ['sale_of_personal_data'],
+  shown_at: 'material',
+  by_itself: [],
+  always_asks: ['own_activity', 'direct_services', 'partnership', 'procurement'],
   asks: ['tracking_of_people'],
+  watches: ['advertising'],
   needs: [
     { subject: 'business', by: 'statement', from: 'employer', pages: [] },
     { subject: 'personal_data', by: 'statement', from: 'employer', pages: [] },

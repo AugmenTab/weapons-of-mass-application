@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assess, Dossier, faultsOf, identified, Standard } from '../../src/research';
+import { assess, Dossier, faultsOf, hollow, identified, LINKS, Standard } from '../../src/research';
 import type { Statement } from '../../src/research';
 import {
   digest,
@@ -47,6 +47,18 @@ describe('what a dossier may say', () => {
   });
 });
 
+it('a page that adds next to nothing of its own is hollow, however many links it has', () => {
+  const menu = 'Products Pricing Docs';
+  const long = 'It is about the tools they mend and sell. '.repeat(9);
+  const texts = new Map([
+    ['s1', `${menu}\n\n${long}`],
+    ['s2', `${menu}\n\n${LINKS}${'a.example '.repeat(99)}]`],
+    ['s3', `${menu}\n\n${long}`],
+    ['s4', `${menu}\n\n${long} More.`],
+  ]);
+  expect([...hollow(dossier(), texts)]).toEqual(['s2', 's3']);
+});
+
 describe('the five results', () => {
   it('adequate: enough was read, and nothing of the kind was in it', () => {
     expect(go()).toMatchObject({
@@ -68,6 +80,22 @@ describe('the five results', () => {
       reasons: [{ code: 'sources_disagree', statements: [2, 1] }],
     });
   });
+  it('violation: two others show it, and only the employer denies it', () => {
+    const second = { ...FINE, source: 's4', quote: 'Juniper raised money from Birch Partners' };
+    expect(go(dossier([say(), NO_SALE, FINE, second])).result).toBe('violation');
+    // Twice on one page is one witness, and somebody else's denial counts.
+    expect(go(dossier([say(), NO_SALE, FINE, FINE])).result).toBe('contradictory');
+    const other = { ...NO_SALE, source: 's4' };
+    expect(go(dossier([say(), other, FINE, second])).result).toBe('contradictory');
+  });
+  it('violation: a denial of one thing leaves another standing', () => {
+    const s = standard({ requirements: [requirement({ by_itself: ['direct_services'] })] });
+    const other = { ...FINE, connection: 'direct_services' as const };
+    expect(go(dossier([say(), NO_SALE, FINE, other]), s)).toMatchObject({
+      result: 'violation',
+      reasons: [{ code: 'shown', statements: [3] }],
+    });
+  });
   it.each<[string, Partial<Statement>]>([
     ['not_settled', { standing: 'alleged' }],
     ['not_current', { period: 'historical' }],
@@ -84,6 +112,57 @@ describe('the five results', () => {
     expect(a.result).toBe('ambiguous');
     expect(codes(a.reasons)).toEqual([code]);
     expect(a.missing).toEqual([]);
+  });
+  it.each<[string, Partial<Statement>, string]>([
+    ['a regulator', { connection: 'regulation' }, 'incidental'],
+    [
+      'a side matter in a field to ask about',
+      { field: 'tracking_of_people', weight: 'minor', connection: 'material_support' },
+      'side_matter',
+    ],
+    ['what most do a little of', { field: 'advertising' }, 'side_matter'],
+    [
+      'a field to ask about, in the past',
+      { field: 'tracking_of_people', period: 'historical', connection: 'material_support' },
+      'in_the_past',
+    ],
+  ])('asks nobody about %s, and says it was seen', (_n, over, code) => {
+    const a = go(dossier([say(), NO_SALE, { ...FINE, ...over }]));
+    expect([a.result, codes(a.noted)]).toEqual(['adequate', ['denied', code]]);
+  });
+  it('asks about what the employer lives by, and about a side matter of unknown size', () => {
+    const lives = go(
+      dossier([say(), NO_SALE, { ...FINE, field: 'advertising', weight: 'central' }]),
+    );
+    expect(codes(lives.reasons)).toEqual(['field_asks']);
+    const size = go(
+      dossier([say(), NO_SALE, { ...FINE, field: 'tracking_of_people', weight: 'unclear' }]),
+    );
+    expect(codes(size.reasons)).toEqual(['extent_unclear']);
+  });
+  it('asks about a small or past act of a kind that is always worth a question', () => {
+    const s = standard({ requirements: [requirement({ always_asks: ['material_support'] })] });
+    for (const over of [{ weight: 'minor' as const }, { period: 'historical' as const }]) {
+      const gift = { ...FINE, ...over, field: 'tracking_of_people' as const };
+      const at = (connection: Statement['connection']) =>
+        go(dossier([say(), NO_SALE, { ...gift, connection }]), s).result;
+      expect([at('material_support'), at('own_activity')]).toEqual(['ambiguous', 'adequate']);
+    }
+  });
+  it('shows nothing by a lesser part where the standard wants a central one', () => {
+    const s = standard({ requirements: [requirement({ shown_at: 'central' })] });
+    const d = (weight: Statement['weight']) => go(dossier([say(), { ...FINE, weight }]), s);
+    expect(codes(d('material').reasons)).toEqual(['extent_unclear']);
+    expect(d('central').result).toBe('violation');
+  });
+  it('asks whether the job takes part, unless the connection shows it by itself', () => {
+    const s = standard({ requirements: [requirement({ by_itself: ['direct_services'] })] });
+    const d = dossier([say(), { ...FINE, connection: 'direct_services' }]);
+    expect(go(d).result).toBe('ambiguous');
+    expect(go(d, s).result).toBe('violation');
+    expect(go(dossier([say(), { ...FINE, connection: 'institutional_purpose' }])).result).not.toBe(
+      'violation',
+    );
   });
   it('takes no praise or blame from an interested party as proof', () => {
     const d = dossier([say(), { ...FINE }]);

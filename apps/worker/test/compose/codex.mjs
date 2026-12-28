@@ -51,7 +51,29 @@ if (args[0] === 'app-server') {
         ),
         alternatives: [],
       }
-    : { answers: mine.split('\n').map((l) => ({ n: JSON.parse(l).n, holds: 'yes' })) };
+    : mine.startsWith('The organization:')
+      ? {
+          identity: [{ page: 's3', quote: 'Alder Example is a maker of garden tools.' }],
+          parent: null,
+          statements: [
+            {
+              page: 's1',
+              quote: 'Alder Example makes tools for people who keep a garden.',
+              subject: 'business',
+              field: 'manufacturing',
+              connection: 'own_activity',
+              entity: 'employer',
+              division: null,
+              says: 'does',
+              standing: 'described',
+              period: 'current',
+              weight: 'central',
+              summary: 'Makes garden tools',
+            },
+          ],
+          looks: [{ subject: 'business', result: 'described', note: '' }],
+        }
+      : { answers: mine.split('\n').map((l) => ({ n: JSON.parse(l).n, holds: 'yes' })) };
   writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify(reply));
   event({ type: 'turn.completed', usage: { input_tokens: 9, output_tokens: 3 } });
 } else process.exit(2);

@@ -1,3 +1,4 @@
+import { LINKS } from '@wma/shared/research';
 import { attr, blocksText, type Block, elements, type El, isEl, isText, parseHtml } from '../html';
 
 /**
@@ -28,6 +29,7 @@ export function researchText(html: string): string | null {
   const doc = parseHtml(html);
   if (!doc) return null;
   const out: Block[] = [];
+  const links = new Set<string>();
   let text = '';
   let heading = false;
   const end = () => {
@@ -42,6 +44,10 @@ export function researchText(html: string): string | null {
       return;
     }
     if (!isEl(n) || left(n)) return;
+    if (n.tagName === 'a') {
+      const to = /^https?:\/\/([a-z0-9.-]+)(?=[:/?#]|$)/i.exec((attr(n, 'href') ?? '').trim());
+      if (to) links.add(to[1]!.toLowerCase().replace(/^www\./, ''));
+    }
     if (n.tagName === 'br') {
       text += ' ';
       return;
@@ -65,5 +71,8 @@ export function researchText(html: string): string | null {
   for (const n of from.length ? from : doc.childNodes)
     visit(n as (typeof doc)['childNodes'][number], false);
   end();
+  // An article seldom spells out the address of whom it is about, but it links there.
+  if (out.length && links.size)
+    out.push({ heading: false, text: `${LINKS}${[...links].sort().slice(0, 200).join(' ')}]` });
   return blocksText(out);
 }

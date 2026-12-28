@@ -151,6 +151,13 @@ describe('the words of a page', () => {
       'Seen.',
     ]);
   });
+  it('end with where the links lead, which is how an article names an employer', () => {
+    expect(
+      words(
+        '<p>See <a href="https://www.Hazel.example/x?y">them</a>, <a href="/in">us</a>, <a href="mailto:a@b.example">mail</a>.</p><nav><a href="https://menu.example">m</a></nav>',
+      ),
+    ).toEqual(['See them, us, mail.', '[Links to: hazel.example]']);
+  });
   it('keep the cells of a row together', () => {
     expect(
       words(

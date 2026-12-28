@@ -32,6 +32,12 @@ const TITLES: Record<number, string> = {
   7: 'Search Engineer',
   8: 'Platform Engineer',
 };
+/** What public pages say about that employer, for `discovery research`. */
+const MORE = 'They are sold in shops and by mail to anybody who wants one of them. '.repeat(8);
+const ABOUT: Record<string, string> = {
+  'alder.example/about': `<p>Alder Example makes tools for people who keep a garden.</p><p>${MORE}</p>`,
+  'news.example.org/alder': `<p>Alder Example is a maker of garden tools.</p><p>Since 1990. ${MORE}</p><a href="https://alder.example/">Site</a>`,
+};
 let sources = 0;
 createServer((req, res) => {
   const say = (status: number, body: unknown) =>
@@ -66,6 +72,12 @@ createServer((req, res) => {
         '<input type="radio" name="move" value="Yes" required><input type="radio" name="move" value="No">',
       );
     }
+    if (ABOUT[path]) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      return void res.end(`<html><body>${ABOUT[path]}</body></html>`);
+    }
+    // No rules for readers: such a file is not there.
+    if (path.endsWith('/robots.txt')) return say(404, 'none');
     const body = world[path.split('?')[0]!];
     if (body instanceof Response) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });

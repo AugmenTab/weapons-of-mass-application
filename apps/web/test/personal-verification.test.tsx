@@ -314,3 +314,126 @@ describe('verification panel', () => {
     }
   });
 });
+
+describe('what public pages say about the employer', () => {
+  const source = (id: string, host: string, over = {}) => ({
+    ok: true,
+    id,
+    url: `https://${host}/a`,
+    final_url: `https://${host}/a`,
+    publisher: 'press',
+    kind: 'article',
+    retrieved_at: '2026-12-20T10:00:00.000Z',
+    sha256: 'a'.repeat(64),
+    characters: 900,
+    read_in_full: true,
+    names_domain: true,
+    ...over,
+  });
+  const statement = {
+    source: 's2',
+    quote: 'Juniper runs a betting shop.',
+    subject: 'business',
+    field: 'gambling',
+    connection: 'own_activity',
+    entity: 'employer',
+    division: null,
+    says: 'does',
+    standing: 'alleged',
+    period: 'current',
+    weight: 'material',
+    summary: 'Runs a betting shop',
+  };
+  const research = (counts: boolean) =>
+    ({
+      counts,
+      employers: [
+        {
+          organization_id: ORG,
+          identified: true,
+          dossier: {
+            schema: 'woma.employer-dossier/1',
+            employer: {
+              name: 'Juniper Example',
+              legal_name: null,
+              domain: 'juniper.example',
+              other_domains: [],
+              parent: 'Birch Group',
+            },
+            reader: 'employer-read/1',
+            as_of: '2026-12-20',
+            identity: [],
+            sources: [
+              source('s1', 'juniper.example', { publisher: 'employer' }),
+              source('s2', 'news.example.org'),
+              { ...source('s3', 'court.example'), ok: false, failure: 'needs_script' },
+            ],
+            statements: [statement],
+            looks: [
+              { subject: 'business', result: 'described', note: '' },
+              { subject: 'advocacy', result: 'silent', note: 'Two articles were read' },
+            ],
+          },
+          assessments: counts
+            ? [
+                {
+                  category: 'games',
+                  label: 'Betting',
+                  result: 'ambiguous',
+                  reasons: [{ code: 'not_settled', subject: 'business', statements: [0] }],
+                  missing: [{ code: 'not_covered', subject: 'personal_data', statements: [] }],
+                  noted: [],
+                  until: '2027-03-20',
+                },
+              ]
+            : [],
+        },
+      ],
+    }) as unknown as Verification['research'];
+  const show = async (counts: boolean) => {
+    v.research = research(counts);
+    const user = await open();
+    const box = screen.getByRole('group', { name: 'Employer research' });
+    await user.click(within(box).getByText('What public pages say about the employer'));
+    return box;
+  };
+  it('is shown with its words and sources, and says that it decides nothing', async () => {
+    const box = await show(false);
+    expect(box).toHaveTextContent('No research standard is on, so this decides nothing');
+    expect(box).toHaveTextContent('2 of 3 pages read in full. Controlled by Birch Group.');
+    expect(box).toHaveTextContent('Business: 1 found');
+    expect(box).toHaveTextContent('Advocacy: nothing found');
+    expect(box).toHaveTextContent('Could not be read: court.example (needs script)');
+    expect(within(box).queryByRole('group', { name: 'Betting' })).toBeNull();
+    const link = within(box).getByRole('link', { name: 'news.example.org', hidden: true });
+    expect(link).toHaveAttribute('rel', 'noreferrer noopener');
+  });
+  it('with a standard on, says what it came to for each principle, and why', async () => {
+    const box = await show(true);
+    expect(box).toHaveTextContent('Your research standard is on, so this counts in decisions');
+    const one = within(box).getByRole('group', { name: 'Betting' });
+    expect(one).toHaveTextContent('Something was found that only you can judge');
+    expect(one).toHaveTextContent('Alleged, not settled');
+    expect(one).toHaveTextContent('“Juniper runs a betting shop.”');
+    expect(one).toHaveTextContent('Not covered: Personal data');
+  });
+  it('is left out where nobody researched the employer', async () => {
+    await open();
+    expect(screen.queryByRole('group', { name: 'Employer research' })).toBeNull();
+  });
+  it('has words for everything a decision may say about it', () => {
+    for (const code of [
+      'identity',
+      'violation',
+      'ambiguous',
+      'unfinished',
+      'contradictory',
+      'adequate',
+      'insufficient',
+      'disagrees',
+    ])
+      expect(found({ topic: 'conduct', code: `research_${code}`, subject: null })).not.toContain(
+        '_',
+      );
+  });
+});

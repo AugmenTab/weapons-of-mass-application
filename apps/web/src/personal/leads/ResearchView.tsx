@@ -32,6 +32,8 @@ const WHY: Record<string, string> = {
   reader_not_accepted: 'Your standard does not accept who read it',
   out_of_date: 'Read too long ago',
   denied: 'The words deny it',
+  side_matter: 'Only a side matter',
+  in_the_past: 'In the past',
   incidental: 'Only an incidental connection',
   other_division: 'About another division',
 };

@@ -101,7 +101,8 @@ export function assess(
   const strong: number[] = [];
   const denied: number[] = [];
   d.statements.forEach((s: Statement, i) => {
-    const asks = rule.asks.includes(s.field);
+    const watched = rule.watches.includes(s.field);
+    const asks = watched || rule.asks.includes(s.field);
     if (!asks && !rule.counts.includes(s.field)) return;
     const from = d.sources.find((x) => x.id === s.source);
     if (!from?.ok) return;
@@ -119,11 +120,17 @@ export function assess(
       return say(noted, 'other_division', s.subject, [i]);
     const stance = principle.rules.find((r) => r.relation === s.connection)?.stance;
     if (
+      s.connection === 'regulation' ||
       s.connection === 'geography' ||
       (s.connection === 'incidental_customer' && stance !== 'exclude') ||
       stance === 'accept'
     )
       return say(noted, 'incidental', s.subject, [i]);
+    const always = !watched && rule.always_asks.includes(s.connection);
+    if ((s.weight === 'minor' && !always) || (watched && s.weight === 'material'))
+      return say(noted, 'side_matter', s.subject, [i]);
+    if (asks && !always && (s.period === 'historical' || s.period === 'discontinued'))
+      return say(noted, 'in_the_past', s.subject, [i]);
     const doubt =
       s.entity !== 'employer'
         ? 'about_another_entity'
@@ -133,7 +140,8 @@ export function assess(
             ? 'not_settled'
             : s.period !== 'current'
               ? 'not_current'
-              : s.weight === 'minor' || s.weight === 'unclear'
+              : s.weight !== 'central' &&
+                  !(s.weight === 'material' && (asks || rule.shown_at === 'material'))
                 ? 'extent_unclear'
                 : // Its own word, or a record somebody else keeps. An investor's praise is neither.
                   from.publisher !== 'employer' && !INDEPENDENT.includes(from.publisher)
@@ -146,7 +154,9 @@ export function assess(
                         : 'no_rule_for_relation'
                       : s.division !== null && division === null
                         ? 'division_unknown'
-                        : s.connection !== 'own_activity'
+                        : s.connection !== 'own_activity' &&
+                            s.connection !== 'institutional_purpose' &&
+                            !rule.by_itself.includes(s.connection)
                           ? // The same question the recorded checks ask: does this job take part?
                             'role_contribution'
                           : null;
@@ -195,15 +205,30 @@ export function assess(
   if (!usable) return done('insufficient');
   if (strong.length) {
     const at = (i: number) => d.statements[i]!;
-    const against = denied.filter((i) =>
-      strong.some((j) => at(i).field === at(j).field && at(i).entity === at(j).entity),
+    const denies = (i: number, j: number) =>
+      at(i).field === at(j).field &&
+      at(i).entity === at(j).entity &&
+      at(i).connection === at(j).connection;
+    const by = (i: number) => d.sources.find((x) => x.id === at(i).source)!;
+    // What nobody denies is shown, whatever is said about the rest. And where two others show the
+    // same independently, the employer's own word against it does not make it an open question.
+    const told = (j: number) =>
+      new Set(
+        strong
+          .filter((k) => at(k).field === at(j).field && at(k).connection === at(j).connection)
+          .filter((k) => INDEPENDENT.includes(by(k).publisher))
+          .map((k) => host(by(k).final_url)),
+      ).size >= 2;
+    const settled = strong.filter(
+      (j) => !denied.some((i) => denies(i, j) && !(by(i).publisher === 'employer' && told(j))),
     );
-    if (against.length) {
+    if (!settled.length) {
+      const against = denied.filter((i) => strong.some((j) => denies(i, j)));
       say(reasons, 'sources_disagree', null, [...strong, ...against]);
       return done('contradictory');
     }
     reasons.length = 0;
-    say(reasons, 'shown', null, strong);
+    say(reasons, 'shown', null, settled);
     return done('violation');
   }
   if (reasons.length) return done('ambiguous');
