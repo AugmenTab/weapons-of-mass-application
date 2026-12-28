@@ -29,13 +29,13 @@ export interface SemanticRun {
 /** Longer than any posting seen. More is not sent. */
 const MAX_TEXT = 40_000;
 
-/** The client for one text: its calls are counted against the owner's permission and tied to it. */
+/** The client for one text, or one employer: its calls are counted against the owner's permission and tied to it. */
 export function liveClient(
   h: TenantHandle,
   userId: string,
   port: CodexPort,
   model: string,
-  observationId: string,
+  about: { observation_id: string } | { dossier_id: string },
   now: () => Date,
   build = 'unknown',
 ): StructuredLlm {
@@ -49,12 +49,7 @@ export function liveClient(
         return p && p.model === model ? { automatic_reload: 'off', said_at: p.confirmed_at } : null;
       },
       async take(key, prompt, cli) {
-        const r = await inference.takeCall(
-          h,
-          userId,
-          { key, prompt, observation_id: observationId, build, cli },
-          now(),
-        );
+        const r = await inference.takeCall(h, userId, { key, prompt, about, build, cli }, now());
         if ('reason' in r) return r.reason;
         call = r.id;
         return null;

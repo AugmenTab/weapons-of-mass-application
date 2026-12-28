@@ -138,7 +138,7 @@ const go = (c: { port: CodexPort }, over = {}) =>
   readOpenPostings(
     o.handle,
     o.userId,
-    (id) => liveClient(o.handle, o.userId, c.port, 'm-1', id, now, 'build-1'),
+    (id) => liveClient(o.handle, o.userId, c.port, 'm-1', { observation_id: id }, now, 'build-1'),
     { today: '2026-12-21', deps, most: 50, ...over },
   );
 const reading = async (id: string) =>

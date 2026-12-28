@@ -3,6 +3,14 @@ import { parseArgs } from 'node:util';
 import { createDb, inference, leads } from '@wma/db';
 import { appConnection, NOT_READY, personalPaths, schemaReady, stopFlagPresent } from '@wma/db/ops';
 import { codexAt } from '@wma/llm';
+import {
+  readEmployers,
+  researchCompare,
+  researchImport,
+  researchOff,
+  researchOn,
+  researchStatus,
+} from './research/commands';
 import { liveClient, readOpenPostings } from './semantic';
 
 export class EvaluationError extends Error {
@@ -14,8 +22,15 @@ const USAGE = `usage: docker compose run --rm evaluation <command>
   proof
   allow --no-credits --reload-off --calls N --per-day N --days N --model NAME
   run [--most N] [--minutes N] [--lead ID]
+  employers [--most N] [--minutes N]
   resume
-  disable`;
+  disable
+  research
+  research-import < dossier.json
+  research-compare < standard.json
+  research-on --reviewed DIGEST < standard.json
+  research-off`;
+const RESEARCH = ['research', 'research-import', 'research-compare', 'research-on', 'research-off'];
 
 /** Written when the image is built: of everything in it that is ours, and of the CLI. */
 const digest = (name: 'build' | 'codex') => {
@@ -42,6 +57,7 @@ function options(argv: string[]) {
         most: { type: 'string' },
         minutes: { type: 'string' },
         lead: { type: 'string' },
+        reviewed: { type: 'string' },
       },
     }).values;
   } catch {
@@ -77,7 +93,11 @@ export function standing(s: State, stopped: boolean): [string, string] {
 
 export async function main(argv: string[], stopped: boolean): Promise<number> {
   const [command, ...rest] = argv;
-  if (!['status', 'proof', 'allow', 'run', 'resume', 'disable'].includes(command ?? '')) {
+  if (
+    !['status', 'proof', 'allow', 'run', 'employers', 'resume', 'disable', ...RESEARCH].includes(
+      command ?? '',
+    )
+  ) {
     out(USAGE);
     return 2;
   }
@@ -93,6 +113,11 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
     if (!owner) throw new EvaluationError('no owner yet; run docker compose up -d');
     const h = db.forTenant(owner.tenantId);
     const me = owner.userId;
+    if (command === 'research') return await researchStatus(h, me);
+    if (command === 'research-import') return await researchImport(h, me);
+    if (command === 'research-compare') return await researchCompare(h, me, now);
+    if (command === 'research-on') return await researchOn(h, me, o.reviewed);
+    if (command === 'research-off') return await researchOff(h, me);
     if (command === 'disable') {
       out((await inference.endPermission(h, me, 'revoked', now())) ? 'ended' : 'there was none');
       return 0;
@@ -136,7 +161,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       return shown ? 0 : 1;
     }
     const [word, next] = standing(s, stopped);
-    if (command !== 'run') {
+    if (command !== 'run' && command !== 'employers') {
       const p = s.permission;
       out(`state            ${word}`);
       out(`next             ${next}`);
@@ -175,16 +200,34 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
     const port = codexAt(CODEX_URL);
     const deps = { now };
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: at.timezone }).format(now());
+    const until = new Date(Date.now() + whole(o.minutes, 'minutes', 600, 30) * 60_000);
     try {
+      if (command === 'employers') {
+        const r = await readEmployers(
+          h,
+          me,
+          (x) => liveClient(h, me, port, permitted, { dossier_id: x }, now, build),
+          {
+            most: whole(o.most, 'most', 200, 1),
+            until,
+            now,
+            stopped: halted,
+            signal: gone.signal,
+          },
+        );
+        out(`employers        ${list(r.outcomes)}`);
+        out(`ended            ${r.ended?.replaceAll('_', ' ') ?? 'every collected page was read'}`);
+        return r.ended === null || r.ended === 'enough_for_now' ? 0 : 1;
+      }
       const r = await readOpenPostings(
         h,
         me,
-        (x) => liveClient(h, me, port, permitted, x, now, build),
+        (x) => liveClient(h, me, port, permitted, { observation_id: x }, now, build),
         {
           today,
           deps,
           most: whole(o.most, 'most', 500, 5),
-          until: new Date(Date.now() + whole(o.minutes, 'minutes', 600, 30) * 60_000),
+          until,
           ...(o.lead ? { only: o.lead } : {}),
           stopped: halted,
           signal: gone.signal,

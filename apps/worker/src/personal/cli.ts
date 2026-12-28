@@ -9,6 +9,7 @@ import {
   stopFlagPresent,
 } from '@wma/db/ops';
 import { publicHttp, runDiscovery } from './discover';
+import { dueEmployers, gatherEmployer } from './research/gather';
 import { dueSlot, readSettings, SettingsError } from './settings';
 
 export class DiscoverError extends Error {
@@ -23,8 +24,8 @@ const line = (s: { source: string; status: string; counts: discovery.Counts }) =
 
 export async function main(argv: string[], stopped: boolean): Promise<number> {
   const [command] = argv;
-  if (!['due', 'run', 'status'].includes(command ?? '')) {
-    out('usage: docker compose run --rm discovery <run|status>');
+  if (!['due', 'run', 'status', 'research'].includes(command ?? '')) {
+    out('usage: docker compose run --rm discovery <run|status|research>');
     return 2;
   }
   const paths = personalPaths(process.env.WMA_HOME!);
@@ -60,6 +61,27 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       }
       return 0;
     }
+    const stoppedNow = () =>
+      stopFlagPresent() || existsSync(paths.maintenanceFile) || !schemaReady(paths);
+    if (command === 'research') {
+      const due = await dueEmployers(handle, owner.userId, settings.employers, new Date());
+      if (!due.length) out('nothing to collect: no employer has pages set up that are due');
+      for (const e of due) {
+        const r = await gatherEmployer(handle, owner.userId, e, {
+          fetch,
+          now: () => new Date(),
+          sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+          stopped: stoppedNow,
+        });
+        if (r.stopped) {
+          out('stopped; nothing was kept for this employer');
+          return 1;
+        }
+        const bad = Object.entries(r.failed).map(([k, n]) => `, ${n} ${k.replaceAll('_', ' ')}`);
+        out(`${e.name}: ${r.read} pages${bad.join('')}`);
+      }
+      return 0;
+    }
     const zone = settings.timezone ?? at.timezone;
     const r = await runDiscovery(
       {
@@ -72,8 +94,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
         now: () => new Date(),
         copiedAlerts: inCompose(),
         // A backup that starts during a run stops it the same way. The slot stays due.
-        stopped: () =>
-          stopFlagPresent() || existsSync(paths.maintenanceFile) || !schemaReady(paths),
+        stopped: stoppedNow,
       },
       command === 'due' ? dueSlot(new Date(), settings.at, zone) : null,
     );

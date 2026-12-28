@@ -4,8 +4,8 @@ import { parse, type DefaultTreeAdapterTypes as T } from 'parse5';
 
 export type El = T.Element;
 type Node = T.ChildNode;
-const isEl = (n: Node | T.ParentNode | null): n is El => n !== null && 'tagName' in n;
-const isText = (n: Node): n is T.TextNode => n.nodeName === '#text';
+export const isEl = (n: Node | T.ParentNode | null): n is El => n !== null && 'tagName' in n;
+export const isText = (n: Node): n is T.TextNode => n.nodeName === '#text';
 export const attr = (el: El, name: string): string | null =>
   el.attrs.find((a) => a.name === name)?.value ?? null;
 export const parentOf = (el: El): El | null => (isEl(el.parentNode) ? el.parentNode : null);
