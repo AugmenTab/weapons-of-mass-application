@@ -302,6 +302,44 @@ describe('what it does to an evaluation', () => {
       expect(judge(t, bad).action).toBe('review');
     expect(judge(t, x, { reviewed: true }).action).not.toBe('reject');
   });
+  it('two statements against each other are looked into, whoever read them', () => {
+    const u = text('Company: Juniper Example', REMOTE, 'Terms', '- No on-call', PAGER);
+    const r = judge(u, read(u, [[PAGER, [onCall()]]]).x);
+    expect([r.action, why(r)]).toEqual([
+      'review',
+      ['workload_contradictory', 'workload_contradictory'],
+    ]);
+  });
+  it('a text that was read in full does not stand against the newer one', () => {
+    const [bad, good] = [PAGER, 'We like tea.'].map((l) =>
+      text('Company: Juniper Example', REMOTE, l),
+    ) as [string, string];
+    const readings = {
+      [bad]: read(bad, [[PAGER, [onCall()]]]).x,
+      [good]: read(good, [['We like tea.', [], 'about_company']]).x,
+    };
+    const at = (texts: string[], known: string[]) => {
+      const i = input({ lines: ['x'] }, { items: OWNER });
+      const made = build({ lines: ['x'] }).supplied;
+      i.extractions = {};
+      i.semantic = {};
+      i.sources[0]!.observations = texts.map((t, n) => {
+        const id = `snap-${n}`;
+        const x = readForms(t);
+        i.extractions = { ...i.extractions, [id]: x };
+        if (known.includes(t)) i.semantic = { ...i.semantic, [id]: readings[t]! };
+        const sha256 = createHash('sha256').update(t).digest('hex');
+        const o = { ...made, method: 'api' as const, text: t, sha256, snapshot_id: id };
+        return toCapture({ ...o, sequence: n + 1 }, x, new Map());
+      });
+      return evaluateLead(i).action;
+    };
+    expect(at([bad], [bad])).toBe('reject');
+    expect(at([bad, good], [bad])).toBe('review');
+    expect(at([good, bad], [good])).toBe('review');
+    expect(at([bad, good], [bad, good])).toBe('continue');
+    expect(at([good, bad], [bad, good])).toBe('reject');
+  });
   it('a fact both found in the same words counts once', () => {
     const u = text(REMOTE, 'Participate in our on-call rotation.');
     const { x } = read(u, [['Participate in our on-call rotation.', [onCall()]]]);

@@ -562,7 +562,13 @@ function readWorkload(r: Reader) {
     const limit = r.pref('workload').find((p) => p.what === a.what);
     const more = { of: a.id, subject: a.what, profile_ids: limit ? [limit.id] : [] };
     const v5 = since(r.ruleset, 5);
-    if (!limit) r.add('workload', 'workload_stated', 'note', [a], more);
+    // "No on-call" in one line and a pager in another: which one holds has to be found out.
+    const denied = r
+      .all('workload')
+      .some((q) => q.what === a.what && (q.value === 0) !== (a.value === 0));
+    if (limit && denied && since(r.ruleset, 9) && limit.beyond !== 'accept')
+      r.add('workload', 'workload_contradictory', 'investigate', [a], more);
+    else if (!limit) r.add('workload', 'workload_stated', 'note', [a], more);
     else if (v5 && a.value === 0) r.add('workload', 'within_limit', 'note', [a], more);
     // Where none is acceptable, some is too much, however much it turns out to be.
     else if (limit.limit !== null && a.value === null && !(v5 && limit.limit === 0)) {
@@ -1206,6 +1212,9 @@ function checkedOnly(input: EvaluateInput, ruleset: EvaluationRuleset): Evaluate
 /**
  * Adds what a model read to what the rules read in the same text. Runs after drafts were left out,
  * so it never stands beside the owner's own facts, or beside a reading that does not count.
+ *
+ * Only for the text that an interface returned last. An earlier one is what the posting used to say,
+ * so however well it was read, it does not stand against the newer one.
  */
 function withSemantic(input: EvaluateInput, ruleset: EvaluationRuleset): EvaluateInput {
   const extractions = { ...input.extractions };
@@ -1214,8 +1223,13 @@ function withSemantic(input: EvaluateInput, ruleset: EvaluationRuleset): Evaluat
     observations: s.observations.map((o) => {
       if (o.kind !== 'capture') return o;
       const [rules, model] = [extractions[o.snapshot_id], input.semantic?.[o.snapshot_id]];
-      if (!rules || rules.reviewed || !model || !semanticHolds(o.text, model)) return o;
-      const x = together(o.text, rules, model);
+      if (!rules || rules.reviewed) return o;
+      const later = s.observations.findLast((q) => q.kind === 'capture' && q.method === 'api');
+      const old = o.method === 'api' && later !== o;
+      if (!old && !(model && semanticHolds(o.text, model))) return o;
+      const x = old
+        ? { ...rules, completeness: 'partial' as const }
+        : together(o.text, rules, model!);
       extractions[o.snapshot_id] = x;
       return toCapture(o, x, new Map(), ruleset);
     }),

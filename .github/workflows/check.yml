@@ -1,0 +1,31 @@
+# Everything here is made up: no sign-in, no secret, and no call to a model. See docs/personal/release.md.
+name: check
+on:
+  pull_request:
+  push: { branches: [main] }
+permissions: { contents: read }
+concurrency: { group: '${{ github.workflow }}-${{ github.ref }}', cancel-in-progress: true }
+jobs:
+  code:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env: { TEST_DATABASE_URL: 'postgres://wma:wma@127.0.0.1:55432/wma_test' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22.24.0, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm db:check
+      - run: pnpm db:test-up && pnpm db:test-reset
+      - run: pnpm -F @wma/shared test && pnpm -F @wma/llm test
+      - run: pnpm -F @wma/db exec vitest run test/tenancy.test.ts test/leads.test.ts test/compose-files.test.ts
+      - run: pnpm -F @wma/worker exec vitest run test/personal/semantic.test.ts test/personal/judge.test.ts
+  reading:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/compose/run.sh reading

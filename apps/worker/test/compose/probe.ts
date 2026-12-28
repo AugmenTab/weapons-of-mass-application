@@ -43,6 +43,20 @@ const file = async (label: string, name: string, bytes: Buffer) => {
   if (r.status !== 201) throw new Error(`evidence ${r.status} ${r.body.toString()}`);
   return (JSON.parse(r.body.toString()) as { evidence_id: string }).evidence_id;
 };
+interface Shown {
+  sources: { observations: { id: string; text: string | null }[] }[];
+  evaluations: {
+    effective: { action: string };
+    result: {
+      sources: {
+        findings: {
+          effect: string;
+          evidence: { snapshot_id?: string; start: number; end: number }[];
+        }[];
+      }[];
+    };
+  }[];
+}
 interface Sending {
   packets: { id: string; sha256: string; body: { title: string; blocks: unknown[] } }[];
   attempts: { state: string; events: { state: string }[] }[];
@@ -160,6 +174,16 @@ const commands: Record<string, (...a: string[]) => Promise<unknown>> = {
     await db.close();
     return { resume: await file('resume', 'resume.pdf', PDF) };
   },
+  /** An owner who takes no on-call work. */
+  async nopager() {
+    const db = createDb(appConnection(personalPaths(process.env.WMA_HOME!))!.url);
+    const o = (await db.localOwner())!;
+    const owner = { handle: db.forTenant(o.tenantId), userId: o.userId };
+    const never = { id: 'oc', kind: 'workload', what: 'on_call', limit: null, beyond: 'exclude' };
+    await approveMore(owner, { now: () => new Date() }, 'preferences', [never]);
+    await db.close();
+    return {};
+  },
   async grant(per_day = '5') {
     const can = await call<{
       version: string;
@@ -187,6 +211,28 @@ const commands: Record<string, (...a: string[]) => Promise<unknown>> = {
   async leads() {
     const { leads } = await call<{ leads: { id: string; label: string }[] }>('GET', '/api/leads');
     return Object.fromEntries(leads.map((l) => [l.label, l.id]));
+  },
+  /** What the page of a lead shows: the outcome, and the words of the posting it rests on. */
+  async decided(label) {
+    const { leads } = await call<{ leads: { id: string; label: string }[] }>('GET', '/api/leads');
+    const lead = await call<Shown>(
+      'GET',
+      `/api/leads/${leads.find((l) => l.label.includes(label!))!.id}`,
+    );
+    const { result, effective } = lead.evaluations[0]!;
+    const texts = new Map(
+      lead.sources.flatMap((s) => s.observations.map((o) => [o.id, o.text ?? ''])),
+    );
+    return {
+      action: effective.action,
+      because: result.sources.flatMap((s) =>
+        s.findings
+          .filter((f) => f.effect === 'reject')
+          .flatMap((f) =>
+            f.evidence.map((e) => texts.get(e.snapshot_id ?? '')?.slice(e.start, e.end)),
+          ),
+      ),
+    };
   },
   /** What the owner sees, in short. */
   async show() {

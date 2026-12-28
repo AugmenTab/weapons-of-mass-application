@@ -1,5 +1,5 @@
 {
-  "id": "59a9ef41-d41d-472c-a5b4-ae885666ecbc",
+  "id": "51a49750-f19e-4224-b332-47fe4545e912",
   "prevId": "e8f1c47c-52ed-4b4e-9add-acd86441865a",
   "version": "7",
   "dialect": "postgresql",
@@ -3289,6 +3289,18 @@
         },
         "model": {
           "name": "model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "build": {
+          "name": "build",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "cli": {
+          "name": "cli",
           "type": "text",
           "primaryKey": false,
           "notNull": true

@@ -11,8 +11,8 @@ import { form, GOOD, post } from '../personal/opening';
 const end = await openEndpoint('/tmp', { host: '0.0.0.0', port: 8443 });
 const ID = '00000000-0000-4000-8000-0000000000a';
 const LEVER = 'api.lever.co/v0/postings/alder';
-/** `more` are openings beside the usual ones. `slow` takes seconds to type into. */
-const now = { more: [] as number[], slow: false };
+/** `more` are openings beside the usual ones, with `extra` lines. `slow` takes seconds to type into. */
+const now = { more: [] as number[], extra: [] as string[], slow: false };
 const SLOW = `document.addEventListener('input', () => { const t = Date.now(); while (Date.now() - t < 2500); }, true);`;
 const asking = (question: string, name: string) =>
   MOVE.replace('Are you open to relocation?', question).replaceAll('"move"', `"${name}"`);
@@ -42,7 +42,8 @@ createServer((req, res) => {
     if (path === '_set') {
       const to = (await json(req)) as { answer?: Answer } & Partial<typeof now>;
       if (to.answer) end.answer = to.answer;
-      return say(200, Object.assign(now, { more: to.more ?? now.more, slow: to.slow ?? now.slow }));
+      const { more = now.more, extra = now.extra, slow = now.slow } = to;
+      return say(200, Object.assign(now, { more, extra, slow }));
     }
     if (path === '_got')
       return say(200, {
@@ -57,9 +58,10 @@ createServer((req, res) => {
       });
     sources++;
     const world = MIXED();
-    const lines = [GOOD[0]!.replace('Hazel', 'Alder'), GOOD[1]!];
+    const lines = [GOOD[0]!.replace('Hazel', 'Alder'), GOOD[1]!, ...now.extra];
     for (const n of now.more) {
-      (world[LEVER] as object[]).push({ ...post(n, TITLES[n]!, lines), id: `${ID}${n}` });
+      const terms = now.extra.length ? ['Paid leave'] : undefined;
+      (world[LEVER] as object[]).push({ ...post(n, TITLES[n]!, lines, terms), id: `${ID}${n}` });
       world[`jobs.lever.co/alder/${ID}${n}/apply`] = form(
         '<input type="radio" name="move" value="Yes" required><input type="radio" name="move" value="No">',
       );

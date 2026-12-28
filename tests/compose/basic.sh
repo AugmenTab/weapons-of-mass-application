@@ -5,7 +5,7 @@ claim basic 1
 
 check 'the first start works with one command' 0 "$(dc up -d --no-build >/dev/null; echo $?)"
 # `board` and `probe` belong to the checks.
-check 'the app, its database and the two clocks run' 'app applications-schedule board discovery-schedule postgres probe' "$(dc ps --services --status running | sort | xargs)"
+check 'the app, its database, the two clocks and the idle reader run' 'app applications-schedule board codex codex-gate discovery-schedule postgres probe' "$(dc ps --services --status running | sort | xargs)"
 check 'every service that ran once went well' '0 0' "$(for s in setup init; do docker inspect -f '{{.State.ExitCode}}' "$P-$s-1"; done | xargs)"
 check 'the app listens on 127.0.0.1 only' "127.0.0.1:$WOMA_PORT" "$(docker inspect -f '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostIp}}:{{.HostPort}} {{end}}{{end}}' "$P-app-1" | xargs)"
 check 'the database has no port on the host' '' "$(docker inspect -f '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostPort}} {{end}}{{end}}' "$P-postgres-1" | xargs)"

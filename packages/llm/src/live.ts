@@ -15,7 +15,7 @@ export interface LivePermission {
   /** What the owner said about automatic reload, or null when no permission holds. */
   statement(): Promise<ReloadStatement | null>;
   /** Counts the call and answers null, or says why there may be none. */
-  take(key: string, prompt: string): Promise<InferenceReason | null>;
+  take(key: string, prompt: string, cli: string): Promise<InferenceReason | null>;
   /** After each call that was counted. */
   settle(result: { reason: InferenceReason | null; elapsed_ms: number }): Promise<void>;
   /** Credits were seen. Ends the permission. */
@@ -33,11 +33,14 @@ export function createLiveClient(
   options: { model?: string; now?: () => Date } = {},
 ): StructuredLlm {
   const now = options.now ?? (() => new Date());
+  let cli = 'unknown';
   const look = async () => {
     const statement = await permission.statement();
     // Without a permission not even the account is asked.
     if (!statement) return accessFrom(null, null, now());
-    const access = accessFrom(await port.account().catch(() => null), statement, now());
+    const seen = await port.account().catch(() => null);
+    cli = seen?.cli ?? 'unknown';
+    const access = accessFrom(seen, statement, now());
     if (access.billing === 'overflow_possible') await permission.credits();
     return access;
   };
@@ -47,7 +50,7 @@ export function createLiveClient(
       access: look,
       now,
       run: async () => ({ status: 'missing' }),
-      permit: (key, prompt) => permission.take(key, prompt),
+      permit: (key, prompt) => permission.take(key, prompt, cli),
       execute: async (req, model) => {
         const from = Date.now();
         const res = await port

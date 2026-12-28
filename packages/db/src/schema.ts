@@ -2637,6 +2637,9 @@ export const inferenceCalls = pgTable(
     prompt: text('prompt').notNull(),
     observationId: uuid('observation_id').notNull(),
     model: text('model').notNull(),
+    /** Digests of the image that asked and of the CLI that answered. See `liveProof`. */
+    build: text('build').notNull(),
+    cli: text('cli').notNull(),
     startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
     elapsedMs: integer('elapsed_ms'),
     /** `done`, or a reason. Null while it runs, and for one that broke off. */

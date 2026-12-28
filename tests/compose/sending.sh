@@ -44,7 +44,7 @@ check 'with what was approved, and nothing else' '~"name","Robin Placeholder"\],
 
 # --- down and up again
 dc down >/dev/null
-check 'down ends everything, the schedules too, and keeps every volume' '0 9' "$(docker ps -aq --filter "label=com.docker.compose.project=$P" | wc -l) $(docker volume ls -q --filter "label=com.docker.compose.project=$P" | wc -l)"
+check 'down ends everything, the schedules too, and keeps every volume' '0 10' "$(docker ps -aq --filter "label=com.docker.compose.project=$P" | wc -l) $(docker volume ls -q --filter "label=com.docker.compose.project=$P" | wc -l)"
 turn discovery off >/dev/null
 dc up -d --no-build >/dev/null
 check 'afterwards each schedule is as the owner set it' '~discovery off.*applications ON' "$(admin status | tr -s '\n ' ' ')"

@@ -3,6 +3,7 @@ import {
   Annotation,
   detach,
   FORMS_READER,
+  SEMANTIC_READER,
   mergeDraft,
   Strength,
   uncoveredPassages,
@@ -563,7 +564,9 @@ export function FactEditor({
             <span className="muted small">
               {!dirty && x.producer === FORMS_READER
                 ? 'Read by fixed rules, not checked by you. These facts count until you save your own.'
-                : 'Facts you have not checked never decide anything.'}
+                : !dirty && x.producer === SEMANTIC_READER
+                  ? 'Read by fixed rules and by Codex, not checked by you. These facts count until you save your own.'
+                  : 'Facts you have not checked never decide anything.'}
             </span>
           )}
         </div>

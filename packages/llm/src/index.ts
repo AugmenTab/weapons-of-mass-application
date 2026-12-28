@@ -2,7 +2,7 @@ export * from './types';
 // Raw execution and the injectable gate stay inside this package (see client.ts).
 export { createLlmClient, type LlmClientOptions } from './client';
 export { createLiveClient, type CodexPort, type LivePermission } from './live';
-export { askAccount, codexAt, codexGate, codexService, GATE_NAMES } from './service';
+export { askAccount, codexAt, codexDigest, codexGate, codexService, GATE_NAMES } from './service';
 export { STATEMENT_MS, type AccessSnapshot, type ReloadStatement } from './access';
 export * from './fake';
 export * from './prompts';

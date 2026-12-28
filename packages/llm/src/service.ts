@@ -1,6 +1,9 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { connect } from 'node:net';
+import { delimiter, join } from 'node:path';
 import { assertExternalCapability, CapabilityDeniedError } from '@wma/shared';
 import { z } from 'zod';
 import type { AccessSnapshot } from './access';
@@ -75,6 +78,18 @@ export function askAccount(also: Record<string, string>): Promise<AccessSnapshot
   });
 }
 
+/** Digest of the program that `codex` starts, so that a stand-in is never taken for it. */
+export async function codexDigest(path = process.env.PATH ?? ''): Promise<string> {
+  const file = path
+    .split(delimiter)
+    .map((d) => join(d, 'codex'))
+    .find((f) => existsSync(f));
+  if (!file) return 'missing';
+  const h = createHash('sha256');
+  for await (const c of createReadStream(file)) h.update(c as Buffer);
+  return h.digest('hex');
+}
+
 const body = async (req: IncomingMessage) => {
   let s = '';
   for await (const c of req) {
@@ -92,6 +107,7 @@ export function codexService(options: {
 }): Server {
   const { also, run = spawnCodex, account = () => askAccount(also) } = options;
   let busy = false;
+  const digest = codexDigest();
   return createServer((req, res) => {
     const gone = new AbortController();
     res.on('close', () => gone.abort());
@@ -106,7 +122,10 @@ export function codexService(options: {
       try {
         const sent = await body(req);
         assertExternalCapability('cli_exec');
-        if (req.url === '/account') return reply(200, await account());
+        if (req.url === '/account') {
+          const seen = await account();
+          return reply(200, seen && { ...seen, cli: await digest });
+        }
         if (req.url !== '/run') return reply(404, {});
         const wire = Wire.safeParse(JSON.parse(sent));
         if (!wire.success) return reply(400, {});

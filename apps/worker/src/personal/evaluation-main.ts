@@ -6,6 +6,7 @@ import { resolveRuntime, RuntimeConfigError, setStopProbe } from '@wma/shared';
  * docker compose run --rm evaluation <command>
  *
  *   status            whether Codex may read, what it read, and what waits
+ *   proof             the last decision that rests on what Codex read, with this very image
  *   allow             permit a bounded number of calls, after you checked your account
  *   run               have Codex read the open postings, and evaluate them again
  *   resume            try once more what failed

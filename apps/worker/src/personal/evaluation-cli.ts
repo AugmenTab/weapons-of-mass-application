@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createDb, inference, leads } from '@wma/db';
 import { appConnection, NOT_READY, personalPaths, schemaReady, stopFlagPresent } from '@wma/db/ops';
@@ -11,11 +11,17 @@ export class EvaluationError extends Error {
 const out = (s: string) => process.stdout.write(`${s}\n`);
 const USAGE = `usage: docker compose run --rm evaluation <command>
   status
+  proof
   allow --no-credits --reload-off --calls N --per-day N --days N --model NAME
   run [--most N] [--minutes N] [--lead ID]
   resume
   disable`;
 
+/** Written when the image is built: of everything in it that is ours, and of the CLI. */
+const digest = (name: 'build' | 'codex') => {
+  const file = `/app/${name}.sha256`;
+  return existsSync(file) ? readFileSync(file, 'utf8').trim() : 'unknown';
+};
 export const CODEX_URL = 'http://codex:4400';
 const list = (o: Record<string, number>) =>
   Object.entries(o)
@@ -71,7 +77,7 @@ export function standing(s: State, stopped: boolean): [string, string] {
 
 export async function main(argv: string[], stopped: boolean): Promise<number> {
   const [command, ...rest] = argv;
-  if (!['status', 'allow', 'run', 'resume', 'disable'].includes(command ?? '')) {
+  if (!['status', 'proof', 'allow', 'run', 'resume', 'disable'].includes(command ?? '')) {
     out(USAGE);
     return 2;
   }
@@ -116,6 +122,19 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       out('permitted. Nothing was read yet');
     }
     const s = await inference.inferenceStatus(h, me, now());
+    const model = s.permission?.model ?? s.last_done?.model;
+    const [build, cli] = [digest('build'), digest('codex')];
+    const known = build !== 'unknown' && cli !== 'unknown' && model !== undefined;
+    const shown = known ? await inference.liveProof(h, me, { build, cli, model }) : null;
+    if (command === 'proof') {
+      out(
+        shown
+          ? 'shown: this image had Codex read a posting, and a decision rests on it'
+          : 'not shown for this image, this CLI and this model. Give a permission, then: evaluation run',
+      );
+      if (shown) out(JSON.stringify({ build, cli, model, ...shown }, null, 2));
+      return shown ? 0 : 1;
+    }
     const [word, next] = standing(s, stopped);
     if (command !== 'run') {
       const p = s.permission;
@@ -131,6 +150,9 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       out(`postings         ${open.length} open, ${unread} with passages that nobody read`);
       out(`calls            ${list(s.calls)}`);
       out(`waiting          ${list(Object.fromEntries(s.paused.map((x) => [x.reason, x.count])))}`);
+      out(
+        `shown live       ${shown ? `yes, evaluation ${shown.evaluation} of ${shown.lead_id}` : 'not with this image'}`,
+      );
       out(
         `last reply       ${s.last_done ? `${s.last_done.at.toISOString()} ${s.last_done.model}` : 'never'}`,
       );
@@ -149,20 +171,25 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       stopFlagPresent() || existsSync(paths.maintenanceFile) || !schemaReady(paths);
     // STOP also ends a call that is under way.
     const watch = setInterval(() => halted() && gone.abort(), 500);
-    const { model } = s.permission;
+    const permitted = s.permission.model;
     const port = codexAt(CODEX_URL);
     const deps = { now };
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: at.timezone }).format(now());
     try {
-      const r = await readOpenPostings(h, me, (x) => liveClient(h, me, port, model, x, now), {
-        today,
-        deps,
-        most: whole(o.most, 'most', 500, 5),
-        until: new Date(Date.now() + whole(o.minutes, 'minutes', 600, 30) * 60_000),
-        ...(o.lead ? { only: o.lead } : {}),
-        stopped: halted,
-        signal: gone.signal,
-      });
+      const r = await readOpenPostings(
+        h,
+        me,
+        (x) => liveClient(h, me, port, permitted, x, now, build),
+        {
+          today,
+          deps,
+          most: whole(o.most, 'most', 500, 5),
+          until: new Date(Date.now() + whole(o.minutes, 'minutes', 600, 30) * 60_000),
+          ...(o.lead ? { only: o.lead } : {}),
+          stopped: halted,
+          signal: gone.signal,
+        },
+      );
       const after = await inference.inferenceStatus(h, me, now());
       const made = Object.values(after.calls).reduce((a, b) => a + b, 0);
       const were = Object.values(s.calls).reduce((a, b) => a + b, 0);

@@ -1,11 +1,16 @@
-import { and, count, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 import type { InferenceReason } from '@wma/shared';
+import { SEMANTIC_READER, type EvaluationResult, type Extraction } from '@wma/shared/evaluation';
 import type { TenantHandle } from '../client';
 import { LedgerConflictError, LedgerValidationError } from '../ledger/errors';
 import {
   inferenceCalls as calls,
   inferenceOperations as ops,
   inferencePermissions as perms,
+  leadEvaluations,
+  leadExtractions,
+  leadObservations,
+  leadSources,
 } from '../schema';
 import { withUserLock } from './locks';
 
@@ -132,7 +137,7 @@ export async function endPermission(
 export async function takeCall(
   h: TenantHandle,
   userId: string,
-  call: { key: string; prompt: string; observation_id: string },
+  call: { key: string; prompt: string; observation_id: string; build: string; cli: string },
   now: Date,
 ): Promise<{ id: string } | { reason: InferenceReason }> {
   return withUserLock(h, userId, async (lh) => {
@@ -151,6 +156,8 @@ export async function takeCall(
           prompt: call.prompt,
           observationId: call.observation_id,
           model: p.model,
+          build: call.build,
+          cli: call.cli,
           startedAt: now,
         })
         .returning();
@@ -222,4 +229,112 @@ export async function resumeAll(h: TenantHandle, userId: string): Promise<number
       .returning({ key: ops.key }),
   );
   return rows.length;
+}
+
+/** One posting followed from its text to the decision, with nothing of the text itself. */
+export interface LiveProof {
+  lead_id: string;
+  observation_id: string;
+  text_sha256: string;
+  calls: { prompt: string; at: Date; elapsed_ms: number | null }[];
+  reading_id: string;
+  facts: number;
+  evaluation: number;
+  before: string | null;
+  after: string;
+}
+
+/**
+ * The last posting whose decision rests on what a model read, through this build, this CLI and the
+ * model that is permitted. Null after any of them changed: then it has to be shown again. Only a
+ * finding that cites words of the model's own facts counts, not that a call was answered.
+ */
+export async function liveProof(
+  h: TenantHandle,
+  userId: string,
+  now: { build: string; cli: string; model: string },
+): Promise<LiveProof | null> {
+  return h.run(async (tx) => {
+    const done = await tx
+      .select()
+      .from(calls)
+      .where(
+        and(
+          mine(calls, h, userId),
+          eq(calls.build, now.build),
+          eq(calls.cli, now.cli),
+          eq(calls.model, now.model),
+          eq(calls.outcome, 'done'),
+        ),
+      )
+      .orderBy(desc(calls.startedAt));
+    for (const observationId of new Set(done.map((c) => c.observationId))) {
+      const mineToo = done.filter((c) => c.observationId === observationId);
+      const [x] = await tx
+        .select()
+        .from(leadExtractions)
+        .where(
+          and(
+            eq(leadExtractions.tenantId, h.tenantId),
+            eq(leadExtractions.userId, userId),
+            eq(leadExtractions.observationId, observationId),
+            // Kept after the calls, so a reading from before this build does not pass for its own.
+            gte(leadExtractions.createdAt, mineToo.at(-1)!.startedAt),
+            sql`${leadExtractions.body}->>'producer' = ${SEMANTIC_READER}`,
+          ),
+        )
+        .orderBy(desc(leadExtractions.revision))
+        .limit(1);
+      const facts = (x?.body as Extraction | undefined)?.annotations ?? [];
+      if (!x || !facts.length) continue;
+      const [at] = await tx
+        .select({ lead: leadSources.leadId, sha256: leadObservations.sha256 })
+        .from(leadObservations)
+        .innerJoin(leadSources, eq(leadSources.id, leadObservations.sourceId))
+        .where(
+          and(eq(leadObservations.tenantId, h.tenantId), eq(leadObservations.id, observationId)),
+        );
+      const evals = await tx
+        .select()
+        .from(leadEvaluations)
+        .where(
+          and(
+            eq(leadEvaluations.tenantId, h.tenantId),
+            eq(leadEvaluations.userId, userId),
+            eq(leadEvaluations.leadId, at!.lead),
+          ),
+        )
+        .orderBy(asc(leadEvaluations.number));
+      const i = evals.findIndex(
+        (e) =>
+          (e.input as { semantic?: Record<string, string> }).semantic?.[observationId] === x.id &&
+          (e.result as EvaluationResult).sources.some((s) =>
+            s.findings.some((f) =>
+              f.evidence.some(
+                (c) =>
+                  c.snapshot_id === observationId &&
+                  facts.some((a) => a.evidence.some((r) => r.start === c.start && r.end === c.end)),
+              ),
+            ),
+          ),
+      );
+      if (i < 0) continue;
+      const action = (e?: (typeof evals)[number]) =>
+        e ? (e.result as EvaluationResult).action : null;
+      return {
+        lead_id: at!.lead,
+        observation_id: observationId,
+        text_sha256: at!.sha256!,
+        calls: mineToo
+          .map((c) => ({ prompt: c.prompt, at: c.startedAt, elapsed_ms: c.elapsedMs }))
+          .reverse(),
+        reading_id: x.id,
+        facts: facts.length,
+        evaluation: evals[i]!.number,
+        before: action(evals[i - 1]),
+        after: action(evals[i])!,
+      };
+    }
+    return null;
+  });
 }

@@ -17,6 +17,8 @@ export interface AccessSnapshot {
   /** The reply to `account/rateLimits/read`. */
   limits: unknown;
   taken_at: Date;
+  /** Digest of the program that answered. */
+  cli?: string;
 }
 /** Codex does not report automatic reload. Only the owner can say that it is off. */
 export interface ReloadStatement {

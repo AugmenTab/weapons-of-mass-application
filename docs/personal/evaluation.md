@@ -1,6 +1,6 @@
 # Judging leads
 
-Leads are openings you supply yourself or that [discovery.md](discovery.md) found. WoMA keeps the text, helps you record what it says, and compares that with your approved profile. It happens on this machine. WoMA never opens the address, calls a model, contacts anyone or adds an activity to your history.
+Leads are openings you supply yourself or that [discovery.md](discovery.md) found. WoMA keeps the text, helps you record what it says, and compares that with your approved profile. It happens on this machine. The app never opens the address, calls a model, contacts anyone or adds an activity to your history.
 
 ## Use it
 
@@ -84,9 +84,19 @@ Facts have three kinds of standing, and the screen says which:
 
 What rules read is never marked as checked by you. It cannot lift a reason you checked, and saving your own facts replaces it. Most real postings contain sentences no rule reads, so expect most of them to wait for you. How many do on real boards is **unmeasured**.
 
+## What Codex reads
+
+If you permit it, Codex reads the open postings that hold passages no rule reads ([inference.md](inference.md)). What it says is a claim until it passes these checks (`packages/shared/src/evaluation/semantic.ts`), and the same checks run again every time it is used:
+
+- The words it quotes stand in that one passage, once, and they speak of what it claims: its numbers and names, its subject, and no refusal taken for a demand. "Not required" is not *required*, and "agents" in a product is no permission to use one.
+- A second call, which does not know it is checking a model, agrees.
+- One bad claim about a passage, and the rest of that passage stays unread.
+
+What passes counts beside what the rules read. It can reject a job, with the sentence it rests on, and it can clear one, but only when **no** passage is left unread. That no line warns of something never clears a job. Where Codex and the rules say different things, both stand, and the lead says that the text contradicts itself. A newer text of the posting puts an end to what was read in the older one. Facts you save yourself replace all of it.
+
 ## What is kept
 
-Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/7`) stay readable and still compute to the same result with those rules. New ones use `evaluation/8`. A profile without the preferences under *Where, by hand, and gaps* gets the same outcome from both. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
+Text, readings, evaluations and decisions are only ever added. An evaluation refers to the exact text, reading and approved profile versions it used, and *Compute again* checks that it still gives the same result. Evaluations made by older rules (`evaluation/1` to `evaluation/8`) stay readable and still compute to the same result with those rules. New ones use `evaluation/9`. A profile without the preferences under *Where, by hand, and gaps* gets the same outcome from both. Readings made by the removed text rules (`plain-rules/1`) stay as they were saved.
 
 All of it is in the database, so your encrypted backup includes it.
 
@@ -138,7 +148,7 @@ Every kind of fact (`?` marks a field that may be left out):
 
 ## Models
 
-Reading by a model is switched off, and everything above works without it. `packages/llm/src/lead-extraction.ts` can turn a model's reply into the same kind of unchecked draft, through the same checks as an import. No screen or route uses it, and the model gate refuses every live call ([inference.md](inference.md)). It is tested with a fake only, so how well a model would read real postings is **unmeasured**.
+With a permission, Codex reads what the rules cannot: *What Codex reads*, above. Without one everything else works as before, and those postings wait. How well it reads real postings is **unmeasured** until the comparison in [release.md](release.md#after-the-release-with-the-owner) was made.
 
 ## How the text rules were removed
 

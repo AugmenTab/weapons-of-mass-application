@@ -195,9 +195,10 @@ services:
       codex: { condition: service_healthy }
 
   # Runs the Codex CLI. It has the sign-in and nothing else of yours, and one way out: the gate.
+  # It starts with the rest, so that `down` ends it too, and does nothing until `evaluation` asks.
   codex:
     <<: *codex
-    profiles: [by-name]
+    restart: unless-stopped
     command: [serve]
     environment: { <<: *env, WMA_MODE: read }
     networks: [reading, gate]
@@ -220,7 +221,7 @@ services:
   # usage is sold by the token is not among them.
   codex-gate:
     <<: *codex
-    profiles: [by-name]
+    restart: unless-stopped
     command: [gate]
     networks: [gate, outside]
 

@@ -94,6 +94,7 @@ const account = (credits: object = empty): AccessSnapshot => ({
   taken_at: now(),
 });
 type Behaviour = {
+  cli?: string;
   say?: Say;
   holds?: string;
   credits?: () => object;
@@ -101,11 +102,17 @@ type Behaviour = {
   run?: (i: number, stdin: string) => unknown;
 };
 /** A made-up Codex: reads the numbered passages it is sent and says what the test wrote for them. */
-function codex({ say = TRUE, holds = 'yes', credits = () => empty, run }: Behaviour = {}) {
+function codex({
+  cli = 'cli-1',
+  say = TRUE,
+  holds = 'yes',
+  credits = () => empty,
+  run,
+}: Behaviour = {}) {
   const sent: string[] = [];
   let asked = 0;
   const port: CodexPort = {
-    account: async () => (asked++, account(credits())),
+    account: async () => (asked++, { ...account(credits()), cli }),
     run: async ({ stdin }) => {
       const mine = stdin.slice(stdin.lastIndexOf('\n---\n') + 5).trim();
       sent.push(mine);
@@ -131,7 +138,7 @@ const go = (c: { port: CodexPort }, over = {}) =>
   readOpenPostings(
     o.handle,
     o.userId,
-    (id) => liveClient(o.handle, o.userId, c.port, 'm-1', id, now),
+    (id) => liveClient(o.handle, o.userId, c.port, 'm-1', id, now, 'build-1'),
     { today: '2026-12-21', deps, most: 50, ...over },
   );
 const reading = async (id: string) =>
@@ -205,6 +212,18 @@ describe('a posting that rules cannot read in full', () => {
     expect(c.sent).toHaveLength(2);
   });
 
+  it('a duty that is gone from the text no longer rules the job out', async () => {
+    const l = await lead();
+    await allow();
+    await go(codex());
+    expect(await judged(l.id)).toBe('reject');
+    const seen = { request_key: 'newer', method: 'api' as const, text: lines(TEA) };
+    const { id } = await leads.observe(o.handle, o.userId, l.source, seen, deps);
+    await leads.readByRules(o.handle, o.userId, id);
+    expect(await judged(l.id)).toBe('review');
+    expect((await go(codex())).changes).toEqual({ 'review > continue': 1 });
+  });
+
   it('sends nothing about the owner, in either call', async () => {
     await lead();
     await allow();
@@ -246,6 +265,40 @@ describe('a posting that rules cannot read in full', () => {
       } as Extraction,
     });
     expect(await judged(l.id)).not.toBe('reject');
+  });
+});
+
+describe('what counts as shown to work', () => {
+  const NOW = { build: 'build-1', cli: 'cli-1', model: 'm-1' };
+  const proof = (over = {}) => inference.liveProof(o.handle, o.userId, { ...NOW, ...over });
+  // Rows get their time from the database, and calls get theirs from the worker.
+  const today = () => (clock = new Date(Date.now() - 1000));
+  it('is one decision that rests on a fact of the model, with this image, CLI and model', async () => {
+    today();
+    const l = await lead();
+    await allow();
+    expect(await proof()).toBeNull();
+    await go(codex());
+    const got = await proof();
+    expect(got).toMatchObject({
+      lead_id: l.id,
+      observation_id: l.obs,
+      facts: 1,
+      before: 'review',
+      after: 'reject',
+    });
+    expect(got!.calls.map((c) => c.prompt).sort()).toEqual(['posting-check/1', 'posting-read/1']);
+    for (const other of [{ build: 'build-2' }, { cli: 'cli-2' }, { model: 'm-2' }])
+      expect(await proof(other)).toBeNull();
+  });
+  it('is not a call that was answered, when nothing it said decided anything', async () => {
+    today();
+    await lead();
+    await lead(lines(TEA));
+    await allow();
+    await go(codex({ holds: 'no' }));
+    expect(Object.keys((await status()).calls)).toEqual(['done']);
+    expect(await proof()).toBeNull();
   });
 });
 

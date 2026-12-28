@@ -37,6 +37,7 @@ export function liveClient(
   model: string,
   observationId: string,
   now: () => Date,
+  build = 'unknown',
 ): StructuredLlm {
   let call: string | null = null;
   return createLiveClient(
@@ -47,11 +48,11 @@ export function liveClient(
         // It names the model too, so another permission does not carry a client over.
         return p && p.model === model ? { automatic_reload: 'off', said_at: p.confirmed_at } : null;
       },
-      async take(key, prompt) {
+      async take(key, prompt, cli) {
         const r = await inference.takeCall(
           h,
           userId,
-          { key, prompt, observation_id: observationId },
+          { key, prompt, observation_id: observationId, build, cli },
           now(),
         );
         if ('reason' in r) return r.reason;

@@ -1,6 +1,6 @@
 # Personal instance (Record mode)
 
-A private, local workspace for recording your own employment and commercial history. It runs on your machine, binds only to 127.0.0.1, and needs no Google account, model, mailbox, browser worker or profile. The app itself never applies, sends mail or contacts anyone, fetches nothing and runs no background work. Two separate commands do more, when you start or schedule them: one reads public job sources ([discovery.md](discovery.md)), the other sends an application you approved, or allowed in advance ([applying.md](applying.md)). See [record-mode.md](record-mode.md) for the guarantees, [capability-inventory.md](capability-inventory.md) for what is turned off, and [ledger.md](ledger.md) for recording, evidence and importing history, and [reports.md](reports.md) for reports, weekly logs and exports. [screening.md](screening.md) describes the offline vacancy screen, [evaluation.md](evaluation.md) how leads you supply are judged with it, and [verification.md](verification.md) how you verify who is behind them. [profile.md](profile.md) covers your private profile, and [inference.md](inference.md) why no model runs.
+A private, local workspace for recording your own employment and commercial history. It runs on your machine, binds only to 127.0.0.1, and needs no Google account, model, mailbox, browser worker or profile. The app itself never applies, sends mail or contacts anyone, fetches nothing and runs no background work. Three separate commands do more, when you start them: one reads public job sources ([discovery.md](discovery.md)), one has Codex read what the rules could not, inside a permission you give ([inference.md](inference.md)), and one sends an application you approved, or allowed in advance ([applying.md](applying.md)). The first and the last can also be scheduled. See [record-mode.md](record-mode.md) for the guarantees, [capability-inventory.md](capability-inventory.md) for what is turned off, and [ledger.md](ledger.md) for recording, evidence and importing history, and [reports.md](reports.md) for reports, weekly logs and exports. [screening.md](screening.md) describes the offline vacancy screen, [evaluation.md](evaluation.md) how leads you supply are judged with it, and [verification.md](verification.md) how you verify who is behind them. [profile.md](profile.md) covers your private profile, and [release.md](release.md) what to check before a new version.
 
 ## Running it
 
@@ -50,6 +50,7 @@ In Docker volumes named after the project (`woma_…`). Nothing is stored in the
 | `run` | Stop, the pause for a backup, changes in progress | all but `postgres`; only `app` and `admin` can write |
 | `backups` | Encrypted backups | `admin` |
 | `key` | The backup key | `admin` |
+| `codex` | The sign-in of the Codex CLI. In no backup | `codex` |
 
 A backup covers the database and the whole file store, including private commercial terms. The key is not in it, and without the key nobody can read it.
 

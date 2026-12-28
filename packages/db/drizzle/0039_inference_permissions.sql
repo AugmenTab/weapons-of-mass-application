@@ -7,6 +7,8 @@ CREATE TABLE "inference_calls" (
 	"prompt" text NOT NULL,
 	"observation_id" uuid NOT NULL,
 	"model" text NOT NULL,
+	"build" text NOT NULL,
+	"cli" text NOT NULL,
 	"started_at" timestamp with time zone NOT NULL,
 	"elapsed_ms" integer,
 	"outcome" text

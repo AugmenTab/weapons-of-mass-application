@@ -36,6 +36,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends postgresql-clie
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
 COPY --from=build /app /app
 COPY --from=codex /codex /usr/local/bin/codex
+# What was shown to work was shown with this code and this CLI: `evaluation proof` goes by these.
+RUN sha256sum /usr/local/bin/codex | cut -c1-64 >/app/codex.sha256 \
+ && cd /app && { find apps packages -type f -not -path '*/node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; cat pnpm-lock.yaml codex.sha256; } | sha256sum | cut -c1-64 >/app/build.sha256
 # A new volume takes over the owner and the mode of the folder it is mounted on. 999 is the group of
 # the database server, which has to read its own password.
 RUN install -d -o ${WOMA_UID} -g ${WOMA_GID} -m 700 /woma /woma/config /woma/files \
