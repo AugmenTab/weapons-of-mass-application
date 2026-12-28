@@ -466,6 +466,42 @@ describe('what it does to an evaluation', () => {
     const cited = f!.evidence.flatMap((e) => ('start' in e ? [u.slice(e.start, e.end)] : []));
     expect([f!.code, cited.at(-1)]).toEqual(['remote', line]);
   });
+  it.each([
+    [
+      'Tulsa',
+      'OK',
+      'You join us at our Tulsa office four days a week and work from home on Fridays.',
+    ],
+    ['Boise', 'ID', 'Hybrid: Tuesdays to Thursdays in Boise, remote on the other days.'],
+  ])('holds for other words too: %s', (city, state, line) => {
+    const u = text('Company: Juniper Example', line);
+    const n = passagesOf(u).filter((p) => line.includes(p.words));
+    const said = (option: boolean) => {
+      const entries = n.map((p, k): Entry => {
+        const fact = {
+          kind: 'location',
+          mode: 'hybrid',
+          residence: { rule: 'unspecified' },
+          offices: [{ city, state }],
+          ...(option ? { option } : {}),
+        };
+        return k ? [p.words, [], 'unclear'] : [p.words, [{ fact }]];
+      });
+      return judge(u, read(u, entries).x).action;
+    };
+    expect([said(true), said(false)]).toEqual(['review', 'reject']);
+  });
+  it('an office in one sentence rules it out, with a remark on remote days in the next', () => {
+    const office = 'The team sits together in the Omaha office.';
+    const u = text('Company: Juniper Example', `${office} Occasional remote days are fine.`);
+    const fact = {
+      kind: 'location',
+      mode: 'onsite',
+      residence: { rule: 'unspecified' },
+      offices: [{ city: 'Omaha', state: 'NE' }],
+    };
+    expect(judge(u, read(u, [[office, [{ fact }]]]).x).action).toBe('reject');
+  });
   it('disagreement with the rules is not settled in favour of either', () => {
     const u = text(
       'Location: Hybrid - Fargo, ND',

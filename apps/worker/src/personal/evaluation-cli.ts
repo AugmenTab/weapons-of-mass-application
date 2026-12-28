@@ -12,7 +12,7 @@ import {
   researchOn,
   researchStatus,
 } from './research/commands';
-import { liveClient, readOpenPostings } from './semantic';
+import { liveClient, readOpenPostings, runLimit } from './semantic';
 
 export class EvaluationError extends Error {
   override name = 'EvaluationError';
@@ -22,8 +22,8 @@ const USAGE = `usage: docker compose run --rm evaluation <command>
   status
   proof
   allow --no-credits --reload-off --calls N --per-day N --days N --model NAME
-  run [--most N] [--minutes N] [--lead ID]
-  employers [--most N] [--minutes N]
+  run [--most N] [--minutes N] [--calls N] [--lead ID]
+  employers [--most N] [--minutes N] [--calls N]
   resume
   disable
   research
@@ -205,6 +205,8 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
     // STOP also ends a call that is under way.
     const watch = setInterval(() => halted() && gone.abort(), 500);
     const permitted = s.permission.model;
+    // One limit for the whole run, over every posting or employer in it.
+    const mayCall = runLimit(whole(o.calls, 'calls', inference.MOST_CALLS, inference.MOST_CALLS));
     const port = codexAt(CODEX_URL);
     const deps = { now };
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: at.timezone }).format(now());
@@ -214,7 +216,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
         const r = await readEmployers(
           h,
           me,
-          (x) => liveClient(h, me, port, permitted, { dossier_id: x }, now, build),
+          (x) => liveClient(h, me, port, permitted, { dossier_id: x }, now, build, mayCall),
           {
             most: whole(o.most, 'most', 200, 1),
             until,
@@ -231,7 +233,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       const r = await readOpenPostings(
         h,
         me,
-        (x) => liveClient(h, me, port, permitted, { observation_id: x }, now, build),
+        (x) => liveClient(h, me, port, permitted, { observation_id: x }, now, build, mayCall),
         {
           today,
           deps,

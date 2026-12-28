@@ -158,11 +158,12 @@ export const EXAMPLES: {
     },
   },
   {
-    text: 'An in-person role in our Fargo office, with remote work on some days.',
+    rest: () => 'benefits',
+    text: 'You join us at the Fargo office three days a week and choose your own desk.',
     output: {
       facts: [
         {
-          quote: 'An in-person role in our Fargo office, with remote work on some days.',
+          quote: 'You join us at the Fargo office three days a week',
           fact: {
             kind: 'location',
             mode: 'hybrid',

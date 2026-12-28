@@ -52,8 +52,8 @@ set aside although it has a word that often carries a condition. What it does no
 |---|---|
 | `evaluation status` | Where things stand, what waits, and what to do next. Asks nobody |
 | `evaluation proof` | The last decision that rests on what Codex read, with this very image. Ends with 1 if there is none |
-| `evaluation run [--most N] [--minutes N] [--lead ID]` | Reads open postings: 5 of them and for 30 minutes unless you say otherwise |
-| `evaluation employers [--most N] [--minutes N]` | Reads collected pages about employers, one employer unless you say otherwise. See [employer-research.md](employer-research.md) |
+| `evaluation run [--most N] [--minutes N] [--calls N] [--lead ID]` | Reads open postings: 5 of them and for 30 minutes unless you say otherwise. `--calls` limits this one run, beside what the permission and the last 24 hours leave |
+| `evaluation employers [--most N] [--minutes N] [--calls N]` | Reads collected pages about employers, one employer unless you say otherwise. See [employer-research.md](employer-research.md) |
 | `evaluation resume` | Tries once more what failed or ran out of usage |
 | `evaluation disable` | Ends the permission. `admin stop` also ends a call that is under way |
 | `codex login`, `codex logout` | Sign in, and forget the sign-in |
@@ -73,6 +73,8 @@ open posting with a passage nobody has read.
 
 At most 2,000 calls and 14 days, as few of either as you say, and a number per 24 hours that also counts
 calls of earlier permissions. Every call is written down before it is made, so one that broke off counts.
+A call is one start of the Codex CLI. WoMA repeats none by itself. Inside one start the CLI may send a request
+again when the connection breaks, and for the ChatGPT sign-in that cannot be switched off.
 There is one permission at a time, and it cannot be changed, only ended. It ends for good when you say so, when it
 runs out, when a backup is restored, and **when any credit is seen on the account**.
 

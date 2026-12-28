@@ -4,7 +4,7 @@ import { inference, leads, schema } from '@wma/db';
 import type { AccessSnapshot, CodexPort } from '@wma/llm';
 import { setStopProbe } from '@wma/shared';
 import type { Extraction } from '@wma/shared/evaluation';
-import { liveClient, readOpenPostings } from '../../src/personal/semantic';
+import { liveClient, readOpenPostings, runLimit } from '../../src/personal/semantic';
 import { approve } from './approve';
 import { setupEnv, type TestEnv, type TestTenant } from '../helpers';
 
@@ -291,6 +291,23 @@ describe('what counts as shown to work', () => {
     for (const other of [{ build: 'build-2' }, { cli: 'cli-2' }, { model: 'm-2' }])
       expect(await proof(other)).toBeNull();
   });
+  it('is also a job that the early screen ruled out for its place', async () => {
+    today();
+    const place = 'You join us at our Tulsa office four days a week.';
+    const l = await lead(
+      ['Tools Engineer', '', 'Company: Hazel Example', place, '', DUTY].join('\n'),
+    );
+    await allow();
+    const fact = {
+      kind: 'location',
+      mode: 'hybrid',
+      residence: { rule: 'unspecified' },
+      offices: [{ city: 'Tulsa', state: 'OK' }],
+    };
+    const got = await go(codex({ say: { [place]: { facts: [{ quote: place, fact }] } } }));
+    expect(got.changes).toEqual({ 'review > reject': 1 });
+    expect(await proof()).toMatchObject({ lead_id: l.id, before: 'review', after: 'reject' });
+  });
   it('is not a call that was answered, when nothing it said decided anything', async () => {
     today();
     await lead();
@@ -424,6 +441,73 @@ describe('the permission', () => {
     // The first reply was kept, so only the second question is sent.
     expect((await go(c)).changes).toEqual({ 'review > reject': 1 });
     expect(c.sent).toHaveLength(2);
+  });
+
+  describe('a limit for one run', () => {
+    const limited = (c: { port: CodexPort }, most: number, over = {}) => {
+      const mayCall = runLimit(most);
+      return readOpenPostings(
+        o.handle,
+        o.userId,
+        (id) =>
+          liveClient(o.handle, o.userId, c.port, 'm-1', { observation_id: id }, now, 'b', mayCall),
+        { today: '2026-12-21', deps, most: 50, ...over },
+      );
+    };
+    it('holds over all postings, while the permission and the day have plenty left', async () => {
+      await lead();
+      await lead(lines(DUTY, TEA));
+      await lead(lines(TEA, DUTY));
+      await allow(100);
+      const c = codex();
+      expect(await limited(c, 2)).toMatchObject({ ended: 'limit_reached' });
+      expect(c.sent).toHaveLength(2);
+      expect((await status()).permission).toMatchObject({ used: 2, max_calls: 100 });
+    });
+    it('does not start again when calls of before leave the 24 hours', async () => {
+      await lead();
+      await lead(lines(DUTY, TEA));
+      await allow(100);
+      // Each call takes more than a day, so none before it is within the last 24 hours.
+      const c = codex({ run: () => void (clock = new Date(now().getTime() + 25 * 3_600_000)) });
+      expect(await limited(c, 2)).toMatchObject({ ended: 'limit_reached' });
+      expect(c.sent).toHaveLength(2);
+    });
+    it('counts a call that failed, and its retry', async () => {
+      await lead();
+      await allow(100);
+      const c = codex({ run: () => ({ ok: true, reply: 'zebra', usage: null }) });
+      const mayCall = runLimit(2);
+      const again = () =>
+        readOpenPostings(
+          o.handle,
+          o.userId,
+          (id) =>
+            liveClient(
+              o.handle,
+              o.userId,
+              c.port,
+              'm-1',
+              { observation_id: id },
+              now,
+              'b',
+              mayCall,
+            ),
+          { today: '2026-12-21', deps, most: 50 },
+        );
+      for (let i = 0; i < 4; i++) {
+        await again();
+        await inference.resumeAll(o.handle, o.userId);
+      }
+      expect(c.sent).toHaveLength(2);
+    });
+    it('never allows more than the permission does', async () => {
+      await lead();
+      await allow(1);
+      const c = codex();
+      expect(await limited(c, 50)).toMatchObject({ ended: 'limit_reached' });
+      expect(c.sent).toHaveLength(1);
+    });
   });
 
   it('counts a day across permissions, and runs out by itself', async () => {

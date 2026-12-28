@@ -43,6 +43,8 @@ how '{}'
 check 'nobody signed in: the account is asked, nothing is run' '~^calls 0 .*ended billing unverified' "$(said run)"
 check 'and no process was started for a posting' 0 "$(calls)"
 how '{"signed_in":true}'
+check 'a run keeps to its own limit, with much left of the permission' '~^calls 1 .*ended limit reached' "$(said run --calls 1)"
+check 'and no more processes were started' 1 "$(calls)"
 first=$(evaluation run)
 check 'signed in, the posting is read' '~^[1-9]' "$(line calls <<<"$first")"
 check 'and what was read decides it' '~1 review > reject' "$(line evaluations <<<"$first")"

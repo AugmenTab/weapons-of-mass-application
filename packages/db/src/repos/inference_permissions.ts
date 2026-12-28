@@ -323,9 +323,11 @@ export async function liveProof(
         (e) =>
           (e.input as { semantic?: Record<string, string> }).semantic?.[observationId] === x.id &&
           (e.result as EvaluationResult).sources.some((s) =>
-            s.findings.some((f) =>
+            // The early screen rules a job out before the rest is looked at, and says so there.
+            [...s.findings, ...(s.screening?.reasons ?? [])].some((f) =>
               f.evidence.some(
                 (c) =>
+                  'start' in c &&
                   c.snapshot_id === observationId &&
                   facts.some((a) => a.evidence.some((r) => r.start === c.start && r.end === c.end)),
               ),

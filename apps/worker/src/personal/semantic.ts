@@ -52,6 +52,15 @@ export function watched(llm: StructuredLlm): { llm: StructuredLlm; waits: () => 
 /** Longer than any posting seen. More is not sent. */
 const MAX_TEXT = 40_000;
 
+/**
+ * The calls one run may make, whatever the permission and the last 24 hours leave. Counted before
+ * each call and never given back, so a call that fails, breaks off or is tried again counts too.
+ */
+export function runLimit(most: number): () => boolean {
+  let left = most;
+  return () => left > 0 && left-- > 0;
+}
+
 /** The client for one text, or one employer: its calls are counted against the owner's permission and tied to it. */
 export function liveClient(
   h: TenantHandle,
@@ -61,6 +70,7 @@ export function liveClient(
   about: { observation_id: string } | { dossier_id: string },
   now: () => Date,
   build = 'unknown',
+  mayCall: () => boolean = () => true,
 ): StructuredLlm {
   let call: string | null = null;
   return createLiveClient(
@@ -72,6 +82,7 @@ export function liveClient(
         return p && p.model === model ? { automatic_reload: 'off', said_at: p.confirmed_at } : null;
       },
       async take(key, prompt, cli) {
+        if (!mayCall()) return 'limit_reached';
         const r = await inference.takeCall(h, userId, { key, prompt, about, build, cli }, now());
         if ('reason' in r) return r.reason;
         call = r.id;
