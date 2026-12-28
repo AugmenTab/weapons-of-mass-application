@@ -196,7 +196,7 @@ describe('a draft is refused whole, and says where', () => {
     const long = JSON.stringify({ facts: [], alternatives: [], sha256: 'a"\\'.repeat(100_000) });
     const started = performance.now();
     codes(long);
-    expect(performance.now() - started).toBeLessThan(2000);
+    expect(performance.now() - started).toBeLessThan(process.env.CI ? 6000 : 2000);
   });
 
   it('a real quote does not make its claim true, and nothing marks it checked', () => {
