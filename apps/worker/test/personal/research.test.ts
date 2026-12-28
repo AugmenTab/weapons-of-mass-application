@@ -71,6 +71,15 @@ describe('collecting a page', () => {
     await r.read(PAGE);
     expect(r.sent.filter((u) => u === ROBOTS)).toHaveLength(1);
   });
+  it('masks what looks like a key, as every text that is kept', async () => {
+    const key = 'Zm9vYmFyYmF6cXV4MTIzNDU2';
+    const r = reader({
+      [PAGE]: () => html(`<p>${LONG}</p><p>Authorization: Bearer ${key} is made up.</p>`),
+    });
+    const got = await r.read(PAGE);
+    expect(got.ok && got.text).toContain('is made up.');
+    expect(JSON.stringify(got)).not.toContain(key);
+  });
   it('follows a redirect, by the rules of where it leads', async () => {
     const far = 'https://hazel-group.example/about';
     const r = reader({ [PAGE]: () => to(far), [far]: html });

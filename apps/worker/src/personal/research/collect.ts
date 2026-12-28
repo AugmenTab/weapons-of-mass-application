@@ -1,3 +1,4 @@
+import { redact } from '@wma/shared/verification';
 import { createHash } from 'node:crypto';
 import { assertExternalCapability } from '@wma/shared';
 import { onSharedBoard } from '@wma/shared/verification';
@@ -175,7 +176,8 @@ export function collector(d: CollectDeps, budget: { requests: number; gap_ms: nu
       if (body === null) return failed('too_large');
       const shown = /^text\/plain/i.test(type) ? body : researchText(body);
       if (shown === null) return failed('not_a_page');
-      const text = tidy(shown);
+      // A page may show an example key. It is masked, as in every text that is kept.
+      const text = redact(tidy(shown)).text;
       if (text.split(/\s+/).length < LEAST_WORDS) return failed('needs_script');
       return {
         ok: true,

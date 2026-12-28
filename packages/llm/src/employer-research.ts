@@ -57,7 +57,7 @@ Return { "identity", "parent", "statements", "looks" }.
 - "regulation" as the connection where a government or court is only its regulator or judge.
 - A rule that keeps certain customers out is about customers: "incidental_customer".
 - The last paragraph of a page may list where its links lead. It is no statement.
-- Governments: the United States is "domestic_government", any other country "foreign_government". Name the country in the summary.
+- Governments: the United States is "domestic_government", any other country "foreign_government". Name the country in the summary. A state's own fund or company among the owners or investors is a statement of its own, with that field and "ownership".
 - Lending: say whether the borrowers are consumers or businesses, and the terms.
 - Causes: only acts and policies of the organization. Never what a person who works there believes.
 - Limiting and contrary words are statements of their own.
