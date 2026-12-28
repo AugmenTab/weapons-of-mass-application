@@ -44,6 +44,8 @@ export interface SourceResult {
   incompleteBoards?: string[];
   /** Links to a board that do not say clearly which posting they mean. */
   unclearLinks?: number;
+  /** Whole boards that were linked to, without naming a posting. */
+  boards?: Pick<BoardRef, 'ats' | 'boardSlug' | 'region'>[];
 }
 
 /** One discovery source. Adapters never throw for source failures: they report a status. */

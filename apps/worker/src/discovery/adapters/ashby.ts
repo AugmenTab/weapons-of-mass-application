@@ -11,6 +11,8 @@ const Job = z.object({
   title: z.string(),
   location: Text,
   isRemote: z.boolean().nullish(),
+  workplaceType: Text,
+  secondaryLocations: z.array(z.object({ location: Text })).nullish(),
   isListed: z.boolean().nullish(),
   jobUrl: Text,
   publishedAt: Text,
@@ -48,7 +50,15 @@ export const ashbyAdapter: SourceAdapter = {
               j.compensation?.scrapeableCompensationSalarySummary ??
               j.compensation?.compensationTierSummary ??
               null,
-            isRemote: j.isRemote ?? null,
+            // Ashby also says yes here for hybrid work. Only its other field tells the two apart, so
+            // a yes without that field says nothing.
+            isRemote: j.workplaceType
+              ? j.workplaceType.toLowerCase() === 'remote'
+              : j.isRemote === false
+                ? false
+                : null,
+            workplaceType: j.workplaceType ?? null,
+            otherLocations: (j.secondaryLocations ?? []).flatMap((l) => l.location?.trim() || []),
           },
         });
         return { candidate, hosted: j.jobUrl };

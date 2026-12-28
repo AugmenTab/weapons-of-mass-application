@@ -372,6 +372,48 @@ describe('boards that nobody configured', () => {
       JUNIPER,
     ]);
   });
+  it('read a board that is linked to as a whole, for the titles that are wanted', async () => {
+    const text = `Juniper | Many roles<p>${[
+      'https://boards.greenhouse.io/juniper?utm_source=hn',
+      'https://job-boards.greenhouse.io/juniper',
+      'https://jobs.ashbyhq.com/',
+      'https://juniper.example/careers',
+    ]
+      .map((u) => `<a href="${u}">x</a>`)
+      .join(' ')}`;
+    const w = world(0, { [`${HN}/item/11.json`]: { id: 11, text } });
+    const r = await run(0, { w, settings: none() });
+    expect(summary(r)).toMatchObject({ 'greenhouse:juniper': 'ok, 3 new, 1 passed_over' });
+    expect(w.asked.filter((u) => /greenhouse|ashby|juniper/.test(u))).toEqual([JUNIPER]);
+    // Whose board it is, a comment does not show.
+    expect((await lead('Data Engineer (juniper)')).sources[0]!.role).toBe('unknown');
+  });
+  it('say how the work is done as the board does, with every place', async () => {
+    const job = { id: WILLOW, title: 'Compiler Engineer', descriptionPlain: 'Compilers.' };
+    const w = world(0, {
+      [`${HN}/item/11.json`]: {
+        id: 11,
+        text: 'Willow | Engineer<p><a href="https://jobs.ashbyhq.com/willow">x</a>',
+      },
+      'api.ashbyhq.com/posting-api/job-board/willow': {
+        jobs: [
+          {
+            ...job,
+            location: 'Oslo',
+            isRemote: true,
+            workplaceType: 'Hybrid',
+            secondaryLocations: [{ location: 'Bergen' }, { location: 'Tromsø' }],
+          },
+        ],
+      },
+    });
+    await run(0, { w, settings: none() });
+    const text = (await lead('Compiler Engineer (willow)')).sources[0]!.observations[0]!.text!;
+    expect(text).toContain(
+      'Location: Oslo\nOther locations: Bergen; Tromsø\nWorkplace type: Hybrid\n',
+    );
+    expect(text).not.toMatch(/remote/i);
+  });
   it('are not guessed from a link that names two postings', async () => {
     const two = 'https://boards.greenhouse.io/juniper/jobs/1/jobs/2';
     const w = world(0, {

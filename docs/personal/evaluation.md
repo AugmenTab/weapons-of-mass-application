@@ -46,7 +46,7 @@ Facts have three kinds of standing, and the screen says which:
 | Read by rules | Only while the same rules give exactly the same facts again for the saved text |
 | Draft, whoever wrote it | No |
 
-What rules read is never marked as checked by you. It cannot lift a reason you checked, and saving your own facts replaces it. Most real postings contain sentences no rule reads, so expect most of them to wait for you. How many do on real boards is **unmeasured**.
+What rules read is never marked as checked by you. It cannot lift a reason you checked, and saving your own facts replaces it. Most real postings contain sentences no rule reads, so expect most of them to wait for you. On 27 December 2026 all of them did: of 568 real postings from 53 boards none was read in full. The rules read 2.5% of the text of the middle one, and 10% of the best. They can rule a posting out, but do not count on them to clear one.
 
 ## What is kept
 
