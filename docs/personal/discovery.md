@@ -17,14 +17,14 @@ Run them in `deploy/personal`, see [operating.md](operating.md). Results are on 
 
 | Source | What is read | Needs setup |
 |---|---|---|
-| Hacker News hiring thread | This month's thread, for links to Ashby, Greenhouse and Lever postings | No |
+| Hacker News hiring thread | This month's thread, for links to Ashby, Greenhouse and Lever postings and boards | No |
 | Hacker News job stories | The newest 30 job stories | No |
 | Ashby, Greenhouse and Lever boards | Every board you list, every board another source points to, and every board of a posting that is already followed | No |
 | LinkedIn and Indeed alerts | Messages in one local folder | Yes |
 
 A board that a feed or an alert points to is read through its public interface. No other address from a feed, a message or a posting is ever opened. A LinkedIn or Indeed job is therefore kept with its address and without its text. A board that was found this way has the role `unknown`: that somebody links to it does not show who runs it.
 
-A posting is kept when its title contains one of your words, or when a source named it. The others are only counted. So every Ashby, Greenhouse or Lever posting that the hiring thread links to becomes a lead, whatever its title: the words around a link are often no title at all.
+A posting is kept when its title contains one of your words, or when a source named it. The others are only counted. So every Ashby, Greenhouse or Lever posting that the hiring thread links to becomes a lead, whatever its title: the words around a link are often no title at all. From a board that it links to as a whole, only the titles with your words are kept.
 
 One run reads up to 200 boards: yours every time, then those that have waited longest. The rest are first in line the next time.
 
@@ -137,4 +137,10 @@ Requests go to four public interfaces: Greenhouse, Lever, Ashby and Hacker News,
 
 ## Not covered
 
-Employers' own career pages, other boards, and the text of LinkedIn and Indeed jobs. Everything here was tested with made-up sources only; the live interfaces have not been tried from this command.
+Employers' own career pages, other boards, and the text of LinkedIn and Indeed jobs. A link in the hiring thread to an employer's own site is not followed either, also when the jobs behind it are on one of the three providers.
+
+## Tried on real sources
+
+On 27 December 2026 this command read the hiring thread, the job stories and 36 boards that employers link to on their own sites, about 2,800 listings on Greenhouse, Lever and Ashby. For every configured board the number of listings and of matching titles was what its public interface gave when asked separately, and a second run changed nothing. The tests in the repository use made-up sources only. Job alerts have not been tried with real mail.
+
+What it showed: a posting is almost never read in full by rules, so none was cleared without its owner; see [evaluation.md](evaluation.md). Ashby marks hybrid work as remote in one of its two fields, so only the other one counts.

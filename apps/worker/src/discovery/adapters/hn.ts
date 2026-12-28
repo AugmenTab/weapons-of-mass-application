@@ -1,5 +1,5 @@
 import { atsJobKey, Candidate, parseAtsJobUrl, readAtsLink, type AtsId } from '@wma/shared';
-import { HttpError, mapLimit } from '@wma/discovery';
+import { HttpError, mapLimit, parseBoardUrl } from '@wma/discovery';
 import { z } from 'zod';
 import { counted, hrefs, htmlToText } from '../text';
 import type { SourceAdapter, SourceContext, SourceResult } from '../types';
@@ -84,6 +84,12 @@ export function parseComment(item: HnItem): Candidate[] {
   );
 }
 
+/** The boards a comment links to as a whole. A link that seems to mean one posting is not one. */
+export function boardsNamed(item: HnItem): NonNullable<SourceResult['boards']> {
+  if (!item.text || item.dead || item.deleted) return [];
+  return hrefs(item.text).flatMap((u) => (readAtsLink(u) === null && parseBoardUrl(u)) || []);
+}
+
 export const hnAdapter: SourceAdapter = {
   id: 'hn-who-is-hiring',
   async fetch(ctx: SourceContext): Promise<SourceResult> {
@@ -111,6 +117,7 @@ export const hnAdapter: SourceAdapter = {
 
     let failed = 0;
     let unclearLinks = 0;
+    const boards: NonNullable<SourceResult['boards']> = [];
     const kids = (thread.kids ?? []).slice(0, MAX_COMMENTS);
     const parsed = await mapLimit(kids, 8, async (id) => {
       try {
@@ -120,6 +127,7 @@ export const hnAdapter: SourceAdapter = {
         if (item.text && !item.dead && !item.deleted)
           unclearLinks += new Set(hrefs(item.text).filter((u) => readAtsLink(u) === 'unresolved'))
             .size;
+        boards.push(...boardsNamed(item));
         return found;
       } catch {
         failed++;
@@ -135,8 +143,9 @@ export const hnAdapter: SourceAdapter = {
           status: 'partial',
           candidates,
           unclearLinks,
+          boards,
           detail: `${failed} of ${counted(kids.length, 'comment')} failed`,
         }
-      : { status: 'ok', candidates, unclearLinks };
+      : { status: 'ok', candidates, unclearLinks, boards };
   },
 };

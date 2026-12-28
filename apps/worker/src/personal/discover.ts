@@ -85,8 +85,10 @@ function textOf(c: Candidate): string {
     c.title,
     typeof raw.company === 'string' && `Company: ${raw.company}`,
     c.location && `Location: ${c.location}`,
+    Array.isArray(raw.otherLocations) &&
+      raw.otherLocations.length > 0 &&
+      `Other locations: ${raw.otherLocations.join('; ')}`,
     typeof raw.workplaceType === 'string' && `Workplace type: ${raw.workplaceType}`,
-    raw.isRemote === true && 'Remote: yes',
     pay && `Pay: ${pay}`,
     c.description && `\n${c.description}`,
   ]
@@ -149,6 +151,8 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
     const key = atsJobKey(r.ref);
     if (!references.has(key)) references.set(key, r);
   };
+  /** Boards that a source linked to as a whole. */
+  const linked = new Set<string>();
   /** How each board answered, for the postings that were only named somewhere. */
   const boards = new Map<string, 'read' | 'failed'>();
   const named = ({ ref, title }: Reference, from: Pick<discovery.Sighting, 'method'>) => {
@@ -243,6 +247,8 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
           return ref ? [{ ref, title: c.title }] : [];
         });
         mine.forEach(refer);
+        for (const b of thread.boards ?? [])
+          linked.add(discovery.boardKey({ ats: b.ats, slug: b.boardSlug, region: b.region }));
         later.push(() =>
           save({
             source: 'hn-thread',
@@ -362,6 +368,7 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
         ...[...references.values()].map(({ ref }) =>
           discovery.boardKey({ ats: ref.ats, slug: ref.boardSlug, region: ref.region }),
         ),
+        ...linked,
         ...following.map((f) => f.board),
       ]),
     ];
