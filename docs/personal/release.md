@@ -14,6 +14,8 @@ OpenAI.
 - [ ] `apps/worker/test/personal/semantic.test.ts` is not weakened. It fails when the call is skipped, when the
       reply is thrown away or replaced, when the evaluation ignores it, when a paused run is called complete, and when
       the count of calls is ignored.
+- [ ] Employer research stays off in a new instance, and the product has no standard in it. A change to its rules or
+      its words is compared with a judgement by somebody who has not seen the results.
 - [ ] A change to what counts has a new ruleset, and results of the last one are saved in
       `packages/shared/test/evaluation/saved`.
 

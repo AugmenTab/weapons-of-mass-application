@@ -1,6 +1,6 @@
 # Operating WoMA with Docker Compose
 
-Version 1, for the stack in `deploy/personal` with migration `0039_inference_permissions`. This is the supported way to run a personal instance. The host needs Docker with the Compose plugin (2.24.4 or newer) and a checkout of this repository. It needs no Node, pnpm, Playwright or TypeScript.
+Version 1, for the stack in `deploy/personal` with migration `0040_employer_research`. This is the supported way to run a personal instance. The host needs Docker with the Compose plugin (2.24.4 or newer) and a checkout of this repository. It needs no Node, pnpm, Playwright or TypeScript.
 
 Run every command in `deploy/personal`:
 
@@ -40,6 +40,7 @@ After the first start both schedules are off, there is no permission to send, an
 | `docker compose run --rm discovery status` | The last runs |
 | `docker compose run --rm evaluation status` | What Codex may read, and what waits. See [inference.md](inference.md) |
 | `docker compose run --rm evaluation run` | Have Codex read open postings, inside the permission you gave |
+| `docker compose run --rm evaluation research` | What is known about employers, and whether it counts. See [employer-research.md](employer-research.md) |
 | `docker compose run --rm applications prepare LEAD_ID` | Read a form and prepare a version. Sends nothing |
 | `docker compose run --rm applications send` | Send what you approved in the app, once |
 | `docker compose run --rm applications status` | Attempts in short |

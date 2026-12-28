@@ -53,6 +53,8 @@ Your principles stay in your private profile. Evidence is filed under a neutral 
 - Something about a parent, a former parent or an earlier name is shown and never carried over.
 - *Not looked into* is not a pass. Neither is a weak impression that there was nothing, nor a profile without approved principles.
 
+What public pages say about an employer can also settle a principle, but only with a research standard you reviewed and switched on: [employer-research.md](employer-research.md). Until then it is shown and decides nothing. It never replaces a check you recorded; where the two disagree, you are asked.
+
 Your answer holds for that exact opening, rule, scope and evidence. When one changes, you are asked again.
 
 ## Checks recorded by rules

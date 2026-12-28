@@ -4,7 +4,7 @@ The only model execution WoMA may use is the local Codex CLI, signed in with you
 inside that plan's included usage. There is no API key path, no other provider, no local model and
 no fallback. Any problem stops the call and leaves the work waiting.
 
-**Only one command may run it:** `docker compose run --rm evaluation run`, in a mode of its own
+**Only two commands may run it:** `docker compose run --rm evaluation run` and `evaluation employers`, in a mode of their own
 (`WMA_MODE=read`), and only while a permission holds that you gave. Record mode, discovery, sending
 and the old worker still refuse every call before starting any process, including a sign-in check.
 
@@ -20,6 +20,9 @@ judged again at once with what it found.
 - **WoMA decides what follows from it**, on this machine, by the rules you approved
   ([evaluation.md](evaluation.md#what-codex-reads)). Codex has no say in preferences, verification, approvals or sending.
 - A posting that the rules already rejected is not sent. Neither is one you have read yourself.
+
+Codex can also describe an employer from public pages, by a command of its own. It gets those pages and neutral
+questions, and not why anybody asks ([employer-research.md](employer-research.md)).
 
 A posting costs up to two calls. The first lists the facts of each passage with their exact words. The
 second is asked about each of them as if somebody else had made it, and also about every passage that was
@@ -50,6 +53,7 @@ set aside although it has a word that often carries a condition. What it does no
 | `evaluation status` | Where things stand, what waits, and what to do next. Asks nobody |
 | `evaluation proof` | The last decision that rests on what Codex read, with this very image. Ends with 1 if there is none |
 | `evaluation run [--most N] [--minutes N] [--lead ID]` | Reads open postings: 5 of them and for 30 minutes unless you say otherwise |
+| `evaluation employers [--most N] [--minutes N]` | Reads collected pages about employers, one employer unless you say otherwise. See [employer-research.md](employer-research.md) |
 | `evaluation resume` | Tries once more what failed or ran out of usage |
 | `evaluation disable` | Ends the permission. `admin stop` also ends a call that is under way |
 | `codex login`, `codex logout` | Sign in, and forget the sign-in |

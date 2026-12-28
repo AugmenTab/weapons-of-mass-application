@@ -8,6 +8,7 @@ One command reads public job sources and saves what it finds as ordinary leads. 
 |---|---|
 | `docker compose run --rm discovery run` | One run now. |
 | `docker compose run --rm discovery due` | Runs if the daily run is due and not done yet. The schedule asks this. |
+| `docker compose run --rm discovery research` | Collects the public pages you named about employers. See [employer-research.md](employer-research.md). |
 | `docker compose run --rm discovery status` | The last five runs and what each source answered. |
 | `docker compose run --rm admin schedule discovery on` | Turns the schedule on, and `off` turns it off. |
 
