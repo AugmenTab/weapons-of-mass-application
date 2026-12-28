@@ -30,8 +30,8 @@ import type { OperationStore, StructuredLlm, StructuredRequest } from './types';
  * else had made it. What either leaves unclear stays unread.
  */
 
-export const POSTING_READ_PROMPT = 'posting-read/3';
-export const POSTING_CHECK_PROMPT = 'posting-check/2';
+export const POSTING_READ_PROMPT = 'posting-read/4';
+export const POSTING_CHECK_PROMPT = 'posting-check/3';
 
 type Node = {
   const?: unknown;
@@ -207,6 +207,8 @@ export const EXAMPLES: {
 /** What the words in a fact mean. Both calls get it, so that they do not disagree about terms. */
 const TERMS = `What the terms mean
 - "level" of a skill: "familiar" for familiarity, exposure, understanding or basic knowledge. "independent" for expertise, mastery or deep knowledge. "proficient" for experience or strong skills, and for a skill that is asked for with no word on its level.
+- Experience with no length of time, as in "experience running databases", is a "skill" and never an "experience" with a number made up for it. "experience" needs a length that the text gives.
+- "X or similar", "X or equivalent" and "such as X" do not demand X itself. Then the name is the whole phrase, as in "Kubernetes or similar".
 - "strength" can come from the heading above: "Must have" is required, "Nice to have" is preferred.
 - "mode" of a location: "onsite" when the work is done in an office. "hybrid" when it is done in an office and on some days elsewhere, also when that is only now and then. "remote" only when no office has to be visited. "unspecified" when a place is named and not how the work is done there.
 - "option": true says that the applicant may choose between ways of working. Then each way is a location fact of its own with "option", so there are at least two. An office job with some remote days is one way, "hybrid", and has no "option".
@@ -257,6 +259,7 @@ Rules for facts
 - "fact" is text that holds one JSON object of a shape below. Use every fact the passage states, each once, and at most 20 for one passage: with more, give 20 and "rest" as "unclear".
 - Give every field of the shape that has no "?". Where the words give no value and the shape allows null, write null.
 - One entry for each passage number, and no number twice. A quote has at most 2000 characters, a name at most 200.
+- [link], [address] and [phone] stand for something that was taken out. Never quote them. A passage of nothing else has no facts, and its "rest" is "how_to_apply".
 - Do not infer an employer, a client, a skill, or permission to use an agent. Building an AI product, being offered an assistant, being required to use one, agents that implement, and being allowed to delegate are different facts.
 - "Required" and "preferred" are different. "Typically five years" has the wording "typical". Months are whole months: 3 years is 36.
 - A length of time belongs to what it describes. Vesting, contract length and vacation are never experience.
@@ -295,6 +298,18 @@ A fact in JSON
 - "yes" when the words only describe the company, its product, its customers, the tasks, the team, the benefits, or qualities that nobody can check, or are only a heading.
 - "no" when they put any condition on the applicant or the work: where, when, how long or for whom it is done, travel, an amount of pay, tools that must or must not be used, or the experience, credentials or status that is needed.
 - That the product or the tasks have to do with AI, agents or data is no condition on tools.
+- What somebody will build, improve or influence, and with which colleagues, is a task and so background. It is a condition only when it also says where, when, how often, for how long or with which tools.
+- A benefit is background, unless it gives an amount of pay or asks for something in return.
+
+Examples, each with its passage as the words
+- "Improve the speed of our billing services." background only: "yes"
+- "You will advise the head of sales and help newer colleagues along." background only: "yes"
+- "Generous parental leave and a yearly book budget." background only: "yes"
+- "You will visit customers every month." background only: "no", it is travel
+- "The early shift starts at six." background only: "no", it says when
+- "Every change is written with our coding assistant." background only: "no", it is a tool that must be used
+- "3 years of Go, including profiling." with the claim of 3 years of Go: "yes". Profiling is another claim.
+- "Kubernetes or similar." with a claim that demands "Kubernetes": "no", since something similar will do
 
 "unclear" for anything else. When in doubt, "unclear".
 
