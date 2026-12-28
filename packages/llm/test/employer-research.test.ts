@@ -90,6 +90,19 @@ describe('having a model describe an employer', () => {
     expect(r.dossier.sources.map((s) => s.ok && s.read_in_full)).toEqual([true, true]);
     expect(m.asked).toHaveLength(2);
   });
+  it('a malformed statement costs its page the word "read", and nothing else', async () => {
+    const full = (r: Awaited<ReturnType<typeof go>>) =>
+      r.ok && r.dossier.sources.map((s) => s.ok && s.read_in_full);
+    const r = await go(model(reply([claim(), claim({ says: 'perhaps' })])));
+    expect(r).toMatchObject({ ok: true, claims: 1, held: 1 });
+    expect(full(r)).toEqual([false, true]);
+    // Nobody can say which page these were about.
+    for (const bad of [claim({ page: undefined }), claim({ page: 's9', says: 'perhaps' }), 'x'])
+      expect(full(await go(model(reply([claim(), bad as object]))))).toEqual([false, false]);
+    const over = Array.from({ length: 121 }, () => claim());
+    expect(full(await go(model(reply(over))))).toEqual([false, true]);
+    expect(await go(model({ identity: [] }))).toEqual({ ok: false, reason: 'invalid_result' });
+  });
   it('is told the employer, its pages and neutral questions, and no reason for them', async () => {
     const m = model(reply([claim()]));
     await go(m);

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { issuesOf, tidyIssues, type ReplyIssue } from '../reply';
 import { FactPayload } from './draft';
 import {
   checkExtraction,
@@ -21,7 +22,7 @@ import { sentences } from './statements';
  *
  * Saved readings count only while these checks pass them again, so a change needs a new version.
  */
-export const SEMANTIC_READER = 'posting-model/1';
+export const SEMANTIC_READER = 'posting-model/2';
 const TOO_MANY = 400;
 
 /** The passages of a text, numbered from one. One sentence or one line each. */
@@ -46,33 +47,120 @@ export const RestKind = z.enum([
   'how_to_apply',
   'unclear',
 ]);
+const Said = z.strictObject({ quote: z.string().max(2000), fact: z.string().max(4000) });
+const Member = z.strictObject({ n: z.number().int(), fact: z.number().int() });
+const FACTS = 20;
+const N = z.number().int().min(1).max(5000);
+const PASSAGES = 1000;
+const GROUPS = 50;
+const Alternatives = z.strictObject({
+  strength: Strength,
+  members: z.array(Member).min(2).max(20),
+});
 export const PostingReply = z.strictObject({
   passages: z
     .array(
       z.strictObject({
-        n: z.number().int().min(1).max(5000),
+        n: N,
         /** `fact` holds one JSON object as text: the strict output format has no open objects. */
-        facts: z
-          .array(z.strictObject({ quote: z.string().max(2000), fact: z.string().max(4000) }))
-          .max(20),
+        facts: z.array(Said).max(FACTS),
         rest: RestKind,
       }),
     )
-    .max(1000),
+    .max(PASSAGES),
   /** Requirements joined by "or": passage and position in its facts, both from one. */
-  alternatives: z
-    .array(
-      z.strictObject({
-        strength: Strength,
-        members: z
-          .array(z.strictObject({ n: z.number().int(), fact: z.number().int() }))
-          .min(2)
-          .max(20),
-      }),
-    )
-    .max(50),
+  alternatives: z.array(Alternatives).max(GROUPS),
 });
 export type PostingReply = z.infer<typeof PostingReply>;
+
+/**
+ * What is left of a reply once everything malformed is taken out. It says where something is
+ * missing, so that a hole is never taken for silence.
+ */
+export const PostingParts = z.strictObject({
+  passages: z
+    .array(
+      z.strictObject({
+        n: N,
+        /** Null keeps the place of one that could not be used, since alternatives name places. */
+        facts: z.array(Said.nullable()).max(FACTS),
+        rest: RestKind,
+        /** False when anything about this passage was lost. */
+        whole: z.boolean(),
+      }),
+    )
+    .max(PASSAGES),
+  alternatives: z.array(Alternatives).max(GROUPS),
+  /** Facts that a group named which fell apart. No fact: every one of that passage. */
+  apart: z.array(z.strictObject({ n: z.number().int(), fact: z.number().int().nullable() })),
+  /** A group fell apart that does not say what it joined, so any requirement may be half of it. */
+  any_apart: z.boolean(),
+});
+export type PostingParts = z.infer<typeof PostingParts>;
+
+const record = (v: unknown): Record<string, unknown> | null =>
+  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+const only = (o: Record<string, unknown>, ...keys: string[]) =>
+  Object.keys(o).every((k) => keys.includes(k));
+
+/** Takes a reply apart and keeps what is well formed. Null when there is no list of passages. */
+export function postingParts(reply: unknown): PostingParts | null {
+  const r = record(reply);
+  if (!r || !Array.isArray(r.passages)) return null;
+  const passages = new Map<number, PostingParts['passages'][number]>();
+  const repeated = new Set<number>();
+  for (const raw of r.passages as unknown[]) {
+    const p = record(raw);
+    const n = N.safeParse(p?.n).data;
+    // Nobody can say which passage it is about. All that it left out stays unread.
+    if (!p || n === undefined) continue;
+    const had = passages.get(n);
+    if (had) {
+      // Two accounts of one passage: what the second adds or denies cannot be told.
+      had.whole = false;
+      repeated.add(n);
+      continue;
+    }
+    if (passages.size >= PASSAGES) continue;
+    const list = Array.isArray(p.facts) ? (p.facts as unknown[]) : null;
+    const facts = (list ?? []).slice(0, FACTS).map((f) => Said.safeParse(f).data ?? null);
+    const rest = RestKind.safeParse(p.rest);
+    passages.set(n, {
+      n,
+      facts,
+      rest: rest.data ?? 'unclear',
+      whole:
+        list !== null &&
+        list.length <= FACTS &&
+        !facts.includes(null) &&
+        rest.success &&
+        only(p, 'n', 'facts', 'rest'),
+    });
+  }
+  const out: PostingParts = {
+    passages: [...passages.values()],
+    alternatives: [],
+    apart: [],
+    any_apart: !Array.isArray(r.alternatives),
+  };
+  for (const raw of Array.isArray(r.alternatives) ? (r.alternatives as unknown[]) : []) {
+    const g = Alternatives.safeParse(raw).data;
+    if (g && out.alternatives.length < GROUPS && !g.members.some((m) => repeated.has(m.n))) {
+      out.alternatives.push(g);
+      continue;
+    }
+    // Read one by one, its members would each be demanded. So all of them go.
+    const members = record(raw)?.members;
+    if (!Array.isArray(members) || !members.length) out.any_apart = true;
+    for (const m of Array.isArray(members) ? (members as unknown[]) : []) {
+      const n = z.number().int().safeParse(record(m)?.n).data;
+      const fact = z.number().int().safeParse(record(m)?.fact).data;
+      if (n === undefined) out.any_apart = true;
+      else out.apart.push({ n, fact: fact === undefined || repeated.has(n) ? null : fact });
+    }
+  }
+  return out;
+}
 
 const NUMBERS = 'zero one two three four five six seven eight nine ten eleven twelve'.split(' ');
 const has = (quote: string, n: number) =>
@@ -214,32 +302,52 @@ export interface SemanticReading {
   groups: Extraction['groups'];
   /** Passages it set aside, and whether each has to be asked about again. */
   asides: { at: Range; kind: string; ask: boolean }[];
+  /** Passages of which something was lost. */
+  unread: Range[];
   /** What did not pass, by reason. */
   refused: Record<string, number>;
+  /** The same for the operator, with the field and the limit. */
+  issues: ReplyIssue[];
 }
 
 /** Turns a reply into facts with their places. Null when it is no reply of the agreed shape. */
 export function readReply(text: string, reply: unknown): SemanticReading | null {
-  const parsed = PostingReply.safeParse(reply);
-  if (!parsed.success) return null;
+  const parts = PostingParts.safeParse(reply).data ?? postingParts(reply);
+  if (!parts) return null;
   const passages = passagesOf(text);
-  const out: SemanticReading = { annotations: [], groups: [], asides: [], refused: {} };
-  const refuse = (why: string) => (out.refused[why] = (out.refused[why] ?? 0) + 1);
+  const out: SemanticReading = {
+    annotations: [],
+    groups: [],
+    asides: [],
+    unread: [],
+    refused: {},
+    issues: [],
+  };
+  const issues: ReplyIssue[] = [];
+  const refuse = (why: string, stage: ReplyIssue['stage'], path: string) => {
+    out.refused[why] = (out.refused[why] ?? 0) + 1;
+    issues.push({ stage, code: why, path, constraint: null, count: 1 });
+  };
   const ids = new Map<string, string>();
-  const seen = new Set<number>();
-  for (const p of parsed.data.passages) {
+  const said = new Set<number>();
+  const QUOTE = 'passages[].facts[].quote';
+  const JSON_AT = 'passages[].facts[].fact';
+  const FACT = ['passages', 0, 'facts', 0, 'fact'];
+  for (const p of parts.passages) {
     const passage = passages[p.n - 1];
-    if (!passage || seen.has(p.n)) {
-      refuse(passage ? 'passage_repeated' : 'no_such_passage');
+    if (!passage) {
+      refuse('no_such_passage', 'evidence', 'passages[].n');
       continue;
     }
-    seen.add(p.n);
+    said.add(p.n);
     const cited: Range[] = [];
-    let sound = true;
+    let sound = p.whole;
+    if (!sound) refuse('passage_malformed', 'shape', 'passages[]');
     p.facts.forEach((f, i) => {
-      const no = (why: string) => {
+      if (!f) return;
+      const no = (why: string, path = QUOTE) => {
         sound = false;
-        refuse(why);
+        refuse(why, path === QUOTE ? 'evidence' : 'fact', path);
       };
       const at = passage.words.indexOf(f.quote);
       if (!f.quote.trim() || at < 0) return no('unsupported_claim');
@@ -249,10 +357,13 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
       try {
         value = JSON.parse(f.fact);
       } catch {
-        return no('invalid_fact');
+        return no('fact_not_json', JSON_AT);
       }
       const fact = FactPayload.safeParse(value);
-      if (!fact.success || repeatedKey(f.fact)) return no('invalid_fact');
+      if (!fact.success || repeatedKey(f.fact)) {
+        if (fact.error) issues.push(...issuesOf('fact', fact.error, FACT));
+        return no('invalid_fact', JSON_AT);
+      }
       const start = passage.at.start + at;
       const range = { start, end: start + f.quote.length };
       const id = `m${out.annotations.length}`;
@@ -263,7 +374,9 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
       out.annotations.push(a);
       cited.push(range);
     });
-    // One bad claim about a passage, and the rest of it is not taken as understood either.
+    // One bad claim about a passage, and the rest of it is not taken as understood either. Nor may
+    // a good claim that cites the same words make it look read.
+    if (!sound) out.unread.push(passage.at);
     if (!sound || p.rest === 'unclear' || p.rest === 'all_cited') continue;
     for (const at of uncoveredPassages(passage.words, {
       annotations: cited.map((r) => ({
@@ -276,28 +389,76 @@ export function readReply(text: string, reply: unknown): SemanticReading | null 
       out.asides.push({ at: range, kind: p.rest, ask });
     }
   }
-  const grouped = new Set<string>();
-  for (const g of parsed.data.alternatives) {
-    const members = g.members.map((m) => ids.get(`${m.n}.${m.fact}`));
-    const ok = members.every((id): id is string => {
-      const a = out.annotations.find((q) => q.id === id);
-      return a?.kind === 'requirement' && !grouped.has(a.id);
+  const silent = passages.length - said.size;
+  if (silent > 0) {
+    issues.push({
+      stage: 'evidence',
+      code: 'passage_omitted',
+      path: 'passages',
+      constraint: null,
+      count: silent,
     });
-    if (!ok || new Set(members).size !== members.length) {
-      // Read one by one these would each be demanded, which the text does not say.
-      const lost = new Set(members);
-      out.annotations = out.annotations.filter((a) => !lost.has(a.id));
-      refuse('alternatives_unclear');
-      continue;
-    }
-    members.forEach((id) => grouped.add(id!));
+  }
+
+  // A fact in two groups, or in one that names something else as well, joins what nobody can tell.
+  // Read one by one its members would each be demanded, which the text does not say. So a group
+  // goes with all of its members, and with every group that shares one of them.
+  const requirement = new Set(
+    out.annotations.flatMap((a) => (a.kind === 'requirement' ? [a.id] : [])),
+  );
+  const groups = parts.alternatives.map((g) => ({
+    strength: g.strength,
+    places: g.members,
+    members: g.members.map((m) => ids.get(`${m.n}.${m.fact}`)),
+  }));
+  const lost = new Set<string>();
+  const places = new Map(parts.passages.map((p) => [p.n, p.facts.length]));
+  let anywhere = parts.any_apart;
+  const lose = (n: number, fact: number | null) => {
+    const size = passages[n - 1] && places.get(n);
+    // It names a passage or a place that is not there, so what it meant can be any near it.
+    if (!size) anywhere = true;
+    const one = fact !== null && fact >= 1 && fact <= (size ?? 0);
+    for (const [at, id] of ids)
+      // Of any kind: a place to work that was half of an "or" is no demand of its own either.
+      if (one ? at === `${n}.${fact}` : at.startsWith(`${n}.`)) lost.add(id);
+  };
+  parts.apart.forEach((x) => lose(x.n, x.fact));
+  const fell = new Set<number>();
+  const uses = (id: string) => groups.filter((g) => g.members.includes(id)).length;
+  for (let before = -1; before !== fell.size;) {
+    before = fell.size;
+    groups.forEach((g, i) => {
+      if (fell.has(i)) return;
+      const ok =
+        new Set(g.members).size === g.members.length &&
+        g.members.every((id) => id && requirement.has(id) && !lost.has(id) && uses(id) === 1);
+      if (ok) return;
+      fell.add(i);
+      g.places.forEach((m) => lose(m.n, m.fact));
+    });
+  }
+  groups.forEach((g, i) => {
+    if (fell.has(i)) return refuse('alternatives_unclear', 'group', 'alternatives[]');
     out.groups.push({
       id: `mg${out.groups.length}`,
       op: 'any',
       strength: g.strength,
-      members: members as string[],
+      members: g.members as string[],
     });
+  });
+  if (anywhere) {
+    const joined = new Set(out.groups.flatMap((g) => g.members));
+    requirement.forEach((id) => !joined.has(id) && lost.add(id));
   }
+  if (parts.apart.length || parts.any_apart)
+    refuse('alternatives_malformed', 'group', 'alternatives[]');
+  out.annotations = out.annotations.filter((a) => {
+    if (!lost.has(a.id)) return true;
+    out.unread.push(...a.evidence);
+    return false;
+  });
+  out.issues = tidyIssues(issues);
   return out;
 }
 
@@ -348,6 +509,17 @@ export function confirmed(
   // Of "A or B", B alone would be a demand that nobody made.
   const broken = r.groups.filter((g) => g.members.some((m) => gone.has(m)));
   broken.forEach((g) => g.members.forEach((m) => gone.add(m)));
+  // Somebody read a condition here and nobody confirmed it. Another fact from the same words does
+  // not settle that.
+  const open = [
+    ...r.unread,
+    ...r.annotations.filter((a) => gone.has(a.id)).flatMap((a) => a.evidence),
+    ...r.asides.filter((_, i) => lost.aside.has(i)).map((s) => s.at),
+  ].sort((a, b) => a.start - b.start);
+  const unread = open.slice(0, TOO_MANY - 1);
+  // No room for the rest one by one, so all from there on is unread.
+  const more = open.slice(TOO_MANY - 1);
+  if (more.length) unread.push({ start: more[0]!.start, end: Math.max(...more.map((q) => q.end)) });
   return Extraction.parse({
     schema: EXTRACTION_SCHEMA,
     method: 'model',
@@ -361,6 +533,7 @@ export function confirmed(
       .filter((_, i) => !lost.aside.has(i))
       .map((s) => s.at)
       .slice(0, TOO_MANY),
+    ...(unread.length ? { unread } : {}),
   });
 }
 
@@ -428,6 +601,7 @@ export function together(text: string, rules: Extraction, model: Extraction): Ex
       ...model.annotations.filter((a) => !twice(a)),
     ].slice(0, TOO_MANY),
     ignored: [...rules.ignored, ...model.ignored].slice(0, TOO_MANY),
+    ...(model.unread ? { unread: model.unread } : {}),
   };
   const ids = new Set(read.annotations.map((a) => a.id));
   const whole = uncoveredPassages(text, read).length === 0 && !looksCut(text);

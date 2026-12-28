@@ -134,6 +134,19 @@ Spent usage holds all other operations too. Codex does not document a machine-re
 so today that always means a manual resume. A finished operation returns its stored reply after checking
 it again. If it no longer fits, the reply is dropped and the operation waits as `invalid_result`.
 
+## What was wrong with a reply
+
+The format that Codex is given and the format that is accepted come from one definition. Which fields there
+are, the kinds of value, the size of every list and the range of every number are sent as rules. The length and
+pattern of a text are sent as words in the description, since the strict format does not take them for every
+model, so a reply can still break those.
+
+A reply with a fault loses the faulty part and nothing else ([evaluation.md](evaluation.md#what-codex-reads)).
+Only what is left is stored. `inference_calls.issues` keeps why, and `evaluation run` prints it: the
+stage (`reply`, `shape`, `fact`, `evidence`, `group` or `answer`), a code, the name of the field, the limit that
+was broken, and how often. No word of the reply or the posting is in it, and a field name that Codex made up is
+shown as `x`. `invalid_result` is left for a reply with nothing in it that can be used.
+
 Usage the CLI does not report is stored as null, not zero. None of this is counted as an
 application, an activity or revenue.
 

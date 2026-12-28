@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util';
 import { createDb, inference, leads } from '@wma/db';
 import { appConnection, NOT_READY, personalPaths, schemaReady, stopFlagPresent } from '@wma/db/ops';
 import { codexAt } from '@wma/llm';
+import type { ReplyIssue } from '@wma/shared';
 import {
   readEmployers,
   researchCompare,
@@ -42,6 +43,13 @@ const list = (o: Record<string, number>) =>
   Object.entries(o)
     .map(([k, n]) => `${n} ${k.replaceAll('_', ' ')}`)
     .join(', ') || 'none';
+/** Stage, code, field and limit of what was wrong with a reply. No words of it are kept anywhere. */
+const showIssues = (issues: readonly ReplyIssue[]) =>
+  issues.forEach((i) =>
+    out(
+      `  not taken      ${i.count} ${[i.stage, i.code, i.path || 'reply', i.constraint ?? '-'].join(' | ')}`,
+    ),
+  );
 
 function options(argv: string[]) {
   try {
@@ -216,6 +224,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
           },
         );
         out(`employers        ${list(r.outcomes)}`);
+        showIssues(r.issues);
         out(`ended            ${r.ended?.replaceAll('_', ' ') ?? 'every collected page was read'}`);
         return r.ended === null || r.ended === 'enough_for_now' ? 0 : 1;
       }
@@ -238,6 +247,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       const were = Object.values(s.calls).reduce((a, b) => a + b, 0);
       out(`calls            ${made - were}`);
       out(`postings         ${list(r.outcomes)}`);
+      showIssues(r.issues);
       out(`claims           ${r.held} of ${r.claims} confirmed`);
       out(`evaluations      ${list(r.changes)}`);
       r.leads.forEach((l) => out(`  ${l.id} ${l.before} > ${l.after}, ${l.facts} facts`));

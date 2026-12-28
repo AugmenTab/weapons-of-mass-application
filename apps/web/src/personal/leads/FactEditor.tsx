@@ -170,8 +170,16 @@ export function FactEditor({
   const unread = useMemo(() => uncoveredPassages(text, x), [text, x]);
   const quote = (r: Range) => text.slice(r.start, r.end);
 
-  const put = (next: Extraction) => {
-    if (next === x) return;
+  const put = (change: Extraction) => {
+    if (change === x) return;
+    // What the owner cites or sets aside is read now, also where a claim of a model was lost.
+    const had = new Set([...cited, ...x.ignored]);
+    const fresh = [...change.annotations.flatMap((a) => a.evidence), ...change.ignored].filter(
+      (r) => !had.has(r),
+    );
+    const { unread: open, ...rest } = change;
+    const still = open?.filter((u) => !fresh.some((r) => overlaps(r, u)));
+    const next = still?.length ? { ...rest, unread: still } : rest;
     setPast((p) => [...p.slice(-49), x]);
     setX(next);
     setRest(null);

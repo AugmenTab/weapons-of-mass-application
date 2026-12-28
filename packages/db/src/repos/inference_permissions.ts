@@ -1,5 +1,5 @@
 import { and, asc, count, desc, eq, gte, isNull, sql } from 'drizzle-orm';
-import type { InferenceReason } from '@wma/shared';
+import { tidyIssues, type InferenceReason, type ReplyIssue } from '@wma/shared';
 import { SEMANTIC_READER, type EvaluationResult, type Extraction } from '@wma/shared/evaluation';
 import type { TenantHandle } from '../client';
 import { LedgerConflictError, LedgerValidationError } from '../ledger/errors';
@@ -177,12 +177,18 @@ export async function settleCall(
   h: TenantHandle,
   userId: string,
   id: string,
-  r: { outcome: InferenceReason | 'done'; elapsed_ms: number },
+  r: { outcome: InferenceReason | 'done'; elapsed_ms: number; issues?: readonly ReplyIssue[] },
 ): Promise<void> {
+  // Checked once more here, so that nothing but codes can ever be kept.
+  const issues = tidyIssues(r.issues ?? []);
   await h.run((tx) =>
     tx
       .update(calls)
-      .set({ outcome: r.outcome, elapsedMs: Math.round(r.elapsed_ms) })
+      .set({
+        outcome: r.outcome,
+        elapsedMs: Math.round(r.elapsed_ms),
+        issues: issues.length ? issues : null,
+      })
       .where(and(mine(calls, h, userId), eq(calls.id, id))),
   );
 }

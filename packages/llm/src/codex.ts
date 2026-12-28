@@ -2,7 +2,13 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertExternalCapability, type InferenceReason } from '@wma/shared';
+import {
+  assertExternalCapability,
+  issuesOf,
+  tidyIssues,
+  type InferenceReason,
+  type ReplyIssue,
+} from '@wma/shared';
 import { outputFormatFor } from './schema';
 import type { LlmUsage, StructuredRequest } from './types';
 
@@ -127,7 +133,8 @@ export function codexArgs(dir: string, model: string | undefined, images: string
 }
 
 export type CodexOutcome =
-  { ok: true; output: unknown; usage: LlmUsage | null } | { ok: false; reason: InferenceReason };
+  | { ok: true; output: unknown; usage: LlmUsage | null; issues?: ReplyIssue[] }
+  | { ok: false; reason: InferenceReason; issues?: ReplyIssue[] };
 
 const count = (v: unknown): number | null =>
   typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null;
@@ -176,7 +183,8 @@ export interface WireRequest {
   model?: string;
 }
 export type WireOutcome =
-  { ok: true; reply: unknown; usage: LlmUsage | null } | { ok: false; reason: InferenceReason };
+  | { ok: true; reply: unknown; usage: LlmUsage | null }
+  | { ok: false; reason: InferenceReason; issues?: ReplyIssue[] };
 
 export const wireRequest = (req: StructuredRequest, model?: string): WireRequest => ({
   stdin: `${req.system}\n\n---\n${req.user}\n`,
@@ -186,12 +194,30 @@ export const wireRequest = (req: StructuredRequest, model?: string): WireRequest
 /** The reply, checked against everything the request asked for. */
 export function fromWire(req: StructuredRequest, res: WireOutcome): CodexOutcome {
   if (!res.ok) return res;
+  const issues: ReplyIssue[] = [];
+  const broken = (): CodexOutcome => ({
+    ok: false,
+    reason: 'invalid_result',
+    issues: tidyIssues(issues),
+  });
   try {
     const output = outputFormatFor(req.schema).restore(res.reply);
-    if (!req.schema.safeParse(output).success) return { ok: false, reason: 'invalid_result' };
-    return { ok: true, output, usage: res.usage };
+    const whole = req.schema.safeParse(output);
+    if (whole.error) issues.push(...issuesOf('shape', whole.error));
+    const kept = req.salvage ? req.salvage.take(output) : whole.success ? { output } : null;
+    if (!kept) return broken();
+    issues.push(...(kept.issues ?? []));
+    const fits = (req.salvage?.schema ?? req.schema).safeParse(kept.output);
+    if (!fits.success) return broken();
+    return {
+      ok: true,
+      output: kept.output,
+      usage: res.usage,
+      ...(issues.length ? { issues: tidyIssues(issues) } : {}),
+    };
   } catch {
-    return { ok: false, reason: 'invalid_result' };
+    issues.push({ stage: 'reply', code: 'unreadable', path: '', constraint: null, count: 1 });
+    return broken();
   }
 }
 
@@ -236,11 +262,17 @@ export async function runWire(
     const events = readEvents(res.stdout);
     if (hitUsageLimit(events)) return { ok: false, reason: 'quota_exhausted' };
     if (res.code !== 0) return { ok: false, reason: 'execution_failed' };
+    const nothing = (code: string): WireOutcome => ({
+      ok: false,
+      reason: 'invalid_result',
+      issues: [{ stage: 'reply', code, path: '', constraint: null, count: 1 }],
+    });
+    const said = await readFile(join(dir, 'reply.json'), 'utf8').catch(() => null);
+    if (!said?.trim()) return nothing(said === null ? 'missing' : 'empty');
     try {
-      const reply: unknown = JSON.parse(await readFile(join(dir, 'reply.json'), 'utf8'));
-      return { ok: true, reply, usage: readUsage(events) };
+      return { ok: true, reply: JSON.parse(said) as unknown, usage: readUsage(events) };
     } catch {
-      return { ok: false, reason: 'invalid_result' };
+      return nothing('not_json');
     }
   } finally {
     await rm(dir, { recursive: true, force: true });

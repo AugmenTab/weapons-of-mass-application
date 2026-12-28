@@ -296,6 +296,11 @@ export const Extraction = z.strictObject({
   groups: z.array(RequirementGroup).max(50),
   /** Passages the reader looked at and found irrelevant. */
   ignored: z.array(Range).max(400),
+  /**
+   * Passages of which something was lost: a claim that did not pass, or a part of the reply that
+   * could not be used. They stay unread, whatever else cites the same words.
+   */
+  unread: z.array(Range).max(400).optional(),
 });
 export type Extraction = z.infer<typeof Extraction>;
 
@@ -350,6 +355,10 @@ export function checkExtraction(text: string, x: Extraction): ExtractionIssue[] 
   x.ignored.forEach((r, i) => {
     const p = rangeProblem(text, r);
     if (p) add(`ignored.${i}`, p);
+  });
+  x.unread?.forEach((r, i) => {
+    const p = rangeProblem(text, r);
+    if (p) add(`unread.${i}`, p);
   });
   x.groups.forEach((g, i) => claim(g.id, 'group', `groups.${i}.id`));
 
@@ -408,11 +417,22 @@ export function payScope(a: Extract<Annotation, { kind: 'pay' }>): PayScope {
  */
 export function uncoveredPassages(
   text: string,
-  x: Pick<Extraction, 'annotations' | 'ignored'>,
+  x: Pick<Extraction, 'annotations' | 'ignored' | 'unread'>,
 ): Range[] {
-  const covered = [...x.annotations.flatMap((a) => a.evidence), ...x.ignored].sort(
-    (a, b) => a.start - b.start,
-  );
+  const covered = (x.unread ?? [])
+    .reduce(
+      (left, u) =>
+        left.flatMap((r) =>
+          r.end <= u.start || u.end <= r.start
+            ? [r]
+            : [
+                { start: r.start, end: u.start },
+                { start: u.end, end: r.end },
+              ].filter((q) => q.start < q.end),
+        ),
+      [...x.annotations.flatMap((a) => a.evidence), ...x.ignored],
+    )
+    .sort((a, b) => a.start - b.start);
   const out: Range[] = [];
   const gap = (from: number, to: number) => {
     for (const m of text.slice(from, to).matchAll(/[^\r\n]+/g)) {

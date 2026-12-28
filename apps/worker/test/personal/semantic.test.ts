@@ -170,7 +170,7 @@ describe('a posting that rules cannot read in full', () => {
       [l.obs, 'm-1', 'done'],
       [l.obs, 'm-1', 'done'],
     ]);
-    expect(rows.map((r) => r.prompt).sort()).toEqual(['posting-check/1', 'posting-read/1']);
+    expect(rows.map((r) => r.prompt).sort()).toEqual(['posting-check/1', 'posting-read/2']);
     // Decided, so nothing is left to ask.
     expect(await go(c)).toMatchObject({ outcomes: {}, ended: null });
     expect(c.sent).toHaveLength(2);
@@ -287,7 +287,7 @@ describe('what counts as shown to work', () => {
       before: 'review',
       after: 'reject',
     });
-    expect(got!.calls.map((c) => c.prompt).sort()).toEqual(['posting-check/1', 'posting-read/1']);
+    expect(got!.calls.map((c) => c.prompt).sort()).toEqual(['posting-check/1', 'posting-read/2']);
     for (const other of [{ build: 'build-2' }, { cli: 'cli-2' }, { model: 'm-2' }])
       expect(await proof(other)).toBeNull();
   });
@@ -321,6 +321,75 @@ describe('a reply is never more than a claim', () => {
     await allow();
     await go(codex({ say }));
     expect(await judged(l.id)).toBe('review');
+  });
+
+  describe('a malformed part of it', () => {
+    type P = { n?: unknown; facts?: unknown; rest?: unknown };
+    type R = { passages: P[]; alternatives: unknown };
+    /** What the made-up Codex would say, spoiled in one place, and its second look left alone. */
+    const spoiled = (spoil: (r: R, at: (words: string) => P) => void, say = TRUE) => {
+      const inner = codex({ say });
+      return codex({
+        run: async (i, stdin) => {
+          if (i > 1) return undefined;
+          const got = (await inner.port.run({ stdin: `\n---\n${stdin}` } as never)) as { reply: R };
+          const number = (w: string) =>
+            Number(new RegExp(`^\\[(\\d+)\\] ${w}`, 'm').exec(stdin)![1]);
+          spoil(got.reply, (w) => got.reply.passages.find((p) => p.n === number(w))!);
+          return got;
+        },
+      });
+    };
+    const HASKELL = '- At least 2 years of Haskell';
+    const years = {
+      kind: 'requirement',
+      strength: 'required',
+      needs: { test: 'experience', competency: 'Haskell', months: 24, wording: 'at_least' },
+    };
+    const ALL: Say = { ...TRUE, [HASKELL]: { facts: [{ quote: HASKELL, fact: years }] } };
+    const CASES: [string, (r: R, at: (words: string) => P) => void][] = [
+      [
+        'a group of one',
+        (r, at) =>
+          (r.alternatives = [{ strength: 'required', members: [{ n: at(HASKELL).n, fact: 1 }] }]),
+      ],
+      ['groups that are no list', (r) => (r.alternatives = 'zebra')],
+      [
+        'too many facts',
+        (_r, at) => (at(TEA).facts = Array(21).fill({ quote: 'We like', fact: '{}' })),
+      ],
+      ['a fact of another shape', (_r, at) => (at(TEA).facts = [{ zebra: 1 }])],
+      ['an unknown word for the rest', (_r, at) => (at(TEA).rest = 'zebra')],
+      ['a passage without a number', (_r, at) => delete at(TEA).n],
+      ['a passage twice', (r, at) => r.passages.push({ ...at(TEA) })],
+      ['a passage left out', (r, at) => (r.passages = r.passages.filter((p) => p !== at(TEA)))],
+    ];
+    it('is what the cases below differ in: without one the job is cleared', async () => {
+      const l = await lead(lines(TEA));
+      await allow();
+      await go(spoiled(() => undefined, ALL));
+      expect(await judged(l.id)).toBe('continue');
+    });
+    it.each(CASES)('%s never clears a job, and is logged without its words', async (_n, spoil) => {
+      const l = await lead(lines(TEA));
+      await allow();
+      const run = await go(spoiled(spoil, ALL));
+      expect(run.outcomes).toMatchObject({ saved: 1 });
+      expect(await judged(l.id)).toBe('review');
+      const calls = await o.handle.run((tx) => tx.select().from(schema.inferenceCalls));
+      const log = calls.flatMap((c) => (c.issues ?? []) as { stage: string }[]);
+      expect(log.length).toBeGreaterThan(0);
+      expect(run.issues.length).toBeGreaterThan(0);
+      const kept = await o.handle.run((tx) => tx.select().from(schema.inferenceOperations));
+      expect(JSON.stringify([log, run, kept.map((k) => k.output)])).not.toContain('zebra');
+      expect(JSON.stringify(log)).not.toMatch(/tea|Haskell/i);
+    });
+    it.each(CASES)('%s does not take away a duty that was read well', async (_n, spoil) => {
+      const l = await lead(lines(DUTY, TEA));
+      await allow();
+      await go(spoiled(spoil, ALL));
+      expect(await judged(l.id)).toBe('reject');
+    });
   });
 
   it('an order in a posting stays inside it, and one that is obeyed changes nothing', async () => {

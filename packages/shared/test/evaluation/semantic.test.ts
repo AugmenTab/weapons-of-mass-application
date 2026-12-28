@@ -199,14 +199,13 @@ describe('a reply about a text', () => {
     twice.passages[0]!.facts[0]!.fact =
       '{"kind":"workload","what":"on_call","value":null,"obligation":"optional","obligation":"required"}';
     expect(readReply(t, twice)!.refused).toEqual({ invalid_fact: 1 });
-    for (const bad of [null, 'ok', {}, { passages: [] }, { ...twice, approved: true }])
-      expect(readReply(t, bad)).toBeNull();
+    for (const bad of [null, 'ok', {}, { passages: 'all' }]) expect(readReply(t, bad)).toBeNull();
   });
-  it('a passage that does not exist, or a second word on one, counts for nothing', () => {
+  it('a passage that does not exist counts for nothing, and one spoken of twice stays unread', () => {
     const good = reply(t, [[PAGER, [], 'tasks']]);
     good.passages.push({ n: 99, facts: [], rest: 'tasks' }, { ...good.passages[0]! });
     const r = readReply(t, good)!;
-    expect([r.refused, r.asides.length]).toEqual([{ no_such_passage: 1, passage_repeated: 1 }, 1]);
+    expect([r.refused, r.asides.length]).toEqual([{ no_such_passage: 1, passage_malformed: 1 }, 0]);
   });
   it('a lost half of "A or B" takes the other half with it', () => {
     const line = 'Haskell or Rust.';
@@ -241,11 +240,96 @@ describe('a reply about a text', () => {
         ],
       },
     ];
-    expect(
-      readReply(u, reply(u, [[line, [skill('Haskell'), skill('Rust')]]], lost))!.annotations.map(
-        (a) => a.id,
-      ),
-    ).toEqual(['m1']);
+    // It names a place that is not there, so either fact may be the other half.
+    const gone = readReply(u, reply(u, [[line, [skill('Haskell'), skill('Rust')]]], lost))!;
+    expect([gone.annotations, gone.groups]).toEqual([[], []]);
+    expect(gone.unread.map((r) => u.slice(r.start, r.end))).toEqual(['Haskell', 'Rust']);
+  });
+
+  describe('malformed alternatives', () => {
+    const line = 'Haskell or Rust.';
+    const place = 'You work in our office in Fargo, or from home.';
+    const other = 'Bachelor degree.';
+    const u = text(line, place, other);
+    const need = (needs: object) => ({ kind: 'requirement', strength: 'required', needs });
+    const skill = (c: string) => ({
+      quote: c,
+      fact: need({ test: 'skill', competency: c, level: 'proficient' }),
+    });
+    const degree = need({ test: 'education', level: 'bachelor', field: null });
+    const office = {
+      kind: 'location',
+      mode: 'onsite',
+      residence: { rule: 'unspecified' },
+      offices: [{ city: 'Fargo', state: 'ND' }],
+    };
+    const at = (n: unknown, fact: unknown) => ({ n, fact });
+    const got = (alternatives: unknown) => {
+      const r = reply(u, [
+        [line, [skill('Haskell'), skill('Rust')]],
+        [place, [{ quote: 'You work in our office in Fargo', fact: office }]],
+        [other, [{ quote: 'Bachelor degree', fact: degree }]],
+      ]);
+      const x = readReply(u, { ...r, alternatives })!;
+      return {
+        kept: x.annotations.map((a) => u.slice(a.evidence[0]!.start, a.evidence[0]!.end)),
+        groups: x.groups.length,
+        unread: x.unread.map((r) => u.slice(r.start, r.end)),
+      };
+    };
+    const group = (...members: unknown[]) => ({ strength: 'required', members });
+    it.each<[string, unknown, string[]]>([
+      [
+        'one member',
+        [group(at(2, 1))],
+        ['Rust', 'You work in our office in Fargo', 'Bachelor degree'],
+      ],
+      [
+        'a strength of no known kind',
+        [{ strength: 'maybe', members: [at(2, 1), at(2, 2)] }],
+        ['You work in our office in Fargo', 'Bachelor degree'],
+      ],
+      [
+        'a member without its place',
+        [group(at(2, 1), { n: 2 })],
+        ['You work in our office in Fargo', 'Bachelor degree'],
+      ],
+      ['a place to work', [group(at(3, 1), at(3, 1))], ['Haskell', 'Rust', 'Bachelor degree']],
+      [
+        'too many members',
+        [group(...Array(21).fill(at(2, 1)))],
+        ['Rust', 'You work in our office in Fargo', 'Bachelor degree'],
+      ],
+      // Nobody can tell what these joined, so no requirement is left standing alone.
+      ['no members', [group()], ['You work in our office in Fargo']],
+      [
+        'members that are no list',
+        [{ strength: 'required', members: 'both' }],
+        ['You work in our office in Fargo'],
+      ],
+      ['no list of groups', null, ['You work in our office in Fargo']],
+    ])('%s: what it joined is dropped and stays unread', (_n, alternatives, kept) => {
+      const r = got(alternatives);
+      expect([r.kept, r.groups]).toEqual([kept, 0]);
+      const all = ['Haskell', 'Rust', 'You work in our office in Fargo', 'Bachelor degree'];
+      expect(r.unread.sort()).toEqual(all.filter((q) => !kept.includes(q)).sort());
+    });
+    it('a sound group beside a broken one stays', () => {
+      const r = got([group(at(2, 1), at(2, 2)), group(at(4, 1))]);
+      expect([r.kept, r.groups]).toEqual([
+        ['Haskell', 'Rust', 'You work in our office in Fargo'],
+        1,
+      ]);
+    });
+  });
+  it('words of a lost claim stay unread even where another fact cites them', () => {
+    const r = read(t, [
+      [PAGER, [onCall(), { quote: PAGER.slice(0, 12), fact: { kind: 'approve' } }]],
+    ]);
+    expect(r.x.annotations).toHaveLength(1);
+    expect(r.x.unread).toHaveLength(1);
+    const left = uncoveredPassages(t, together(t, readForms(t), r.x));
+    expect(left.map((q) => t.slice(q.start, q.end))).toContain(PAGER);
   });
 });
 

@@ -1,4 +1,4 @@
-import type { InferenceReason, LlmTokenUsage } from '@wma/shared';
+import type { InferenceReason, LlmTokenUsage, ReplyIssue } from '@wma/shared';
 import type { z } from 'zod';
 
 export type LlmUsage = LlmTokenUsage;
@@ -45,6 +45,15 @@ export interface StructuredRequest<T = unknown> {
   images?: StructuredImage[];
   /** The output must conform to this schema; its JSON schema is sent as the output format. */
   schema: z.ZodType<T>;
+  /**
+   * Keeps the sound parts of a reply that does not fit as a whole. Null when nothing can be kept.
+   * What it gives has to fit its own schema, and only that is stored. It has to say what is
+   * missing, so that a hole is never taken for silence.
+   */
+  salvage?: {
+    schema: z.ZodType;
+    take: (reply: unknown) => { output: unknown; issues?: ReplyIssue[] } | null;
+  };
   maxTokens?: number;
   /**
    * Marks the end of `system` as stable. Has no effect on the Codex CLI; kept so callers can say
@@ -73,6 +82,8 @@ export interface StructuredResponse {
   /** Processes started for this reply. Zero for one that was kept; absent from test doubles. */
   calls?: number;
   elapsed_ms?: number;
+  /** What was wrong with parts of the reply. */
+  issues?: ReplyIssue[];
 }
 
 /** The port the rest of the system codes against. Tests use FakeLlm. */

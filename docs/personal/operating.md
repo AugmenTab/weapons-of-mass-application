@@ -1,6 +1,6 @@
 # Operating WoMA with Docker Compose
 
-Version 1, for the stack in `deploy/personal` with migration `0040_employer_research`. This is the supported way to run a personal instance. The host needs Docker with the Compose plugin (2.24.4 or newer) and a checkout of this repository. It needs no Node, pnpm, Playwright or TypeScript.
+Version 1, for the stack in `deploy/personal` with migration `0041_reply_issues`. This is the supported way to run a personal instance. The host needs Docker with the Compose plugin (2.24.4 or newer) and a checkout of this repository. It needs no Node, pnpm, Playwright or TypeScript.
 
 Run every command in `deploy/personal`:
 

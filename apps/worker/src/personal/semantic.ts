@@ -7,7 +7,7 @@ import {
   type TenantHandle,
 } from '@wma/db';
 import { createLiveClient, readPosting, type CodexPort, type StructuredLlm } from '@wma/llm';
-import type { InferenceReason } from '@wma/shared';
+import { tidyIssues, type InferenceReason, type ReplyIssue } from '@wma/shared';
 
 /**
  * Has Codex read the postings that rules could not read in full, and evaluates each again with what
@@ -17,6 +17,8 @@ import type { InferenceReason } from '@wma/shared';
 export interface SemanticRun {
   /** Texts looked at, and what became of them. Codes only. */
   outcomes: Record<string, number>;
+  /** What was wrong with the replies: codes and field names. */
+  issues: ReplyIssue[];
   /** What an evaluation said before and after, such as `review > reject`. */
   changes: Record<string, number>;
   leads: { id: string; before: string; after: string; facts: number }[];
@@ -75,9 +77,13 @@ export function liveClient(
         call = r.id;
         return null;
       },
-      async settle({ reason, elapsed_ms }) {
+      async settle({ reason, elapsed_ms, issues }) {
         if (call)
-          await inference.settleCall(h, userId, call, { outcome: reason ?? 'done', elapsed_ms });
+          await inference.settleCall(h, userId, call, {
+            outcome: reason ?? 'done',
+            elapsed_ms,
+            issues,
+          });
         call = null;
       },
       async credits() {
@@ -105,6 +111,7 @@ export async function readOpenPostings(
 ): Promise<SemanticRun> {
   const run: SemanticRun = {
     outcomes: {},
+    issues: [],
     changes: {},
     leads: [],
     claims: 0,
@@ -142,6 +149,7 @@ export async function readOpenPostings(
       read++;
       const { llm, waits } = watched(client(t.basis.observation_id));
       const got = await readPosting(llm, t.text, { operations, signal: options.signal });
+      run.issues = tidyIssues([...run.issues, ...(got.issues ?? [])]);
       if (!got.ok) {
         add(run.outcomes, waits() ? 'waiting' : got.reason);
         const here: InferenceReason[] = ['invalid_result'];

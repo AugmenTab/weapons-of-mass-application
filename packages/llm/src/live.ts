@@ -1,4 +1,4 @@
-import type { InferenceReason } from '@wma/shared';
+import { tidyIssues, type InferenceReason, type ReplyIssue } from '@wma/shared';
 import { accessFrom, type AccessSnapshot, type ReloadStatement } from './access';
 import { gatedClient } from './client';
 import { fromWire, wireRequest, type WireOutcome, type WireRequest } from './codex';
@@ -17,7 +17,12 @@ export interface LivePermission {
   /** Counts the call and answers null, or says why there may be none. */
   take(key: string, prompt: string, cli: string): Promise<InferenceReason | null>;
   /** After each call that was counted. */
-  settle(result: { reason: InferenceReason | null; elapsed_ms: number }): Promise<void>;
+  settle(result: {
+    reason: InferenceReason | null;
+    elapsed_ms: number;
+    /** What was wrong with the reply: codes and field names, none of its words. */
+    issues: ReplyIssue[];
+  }): Promise<void>;
   /** Credits were seen. Ends the permission. */
   credits(): Promise<void>;
 }
@@ -60,6 +65,7 @@ export function createLiveClient(
         await permission.settle({
           reason: out.ok ? null : out.reason,
           elapsed_ms: Date.now() - from,
+          issues: tidyIssues(out.issues ?? []),
         });
         await look();
         return out;

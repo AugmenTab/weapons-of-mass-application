@@ -90,7 +90,9 @@ If you permit it, Codex reads the open postings that hold passages no rule reads
 
 - The words it quotes stand in that one passage, once, and they speak of what it claims: its numbers and names, its subject, and no refusal taken for a demand. "Not required" is not *required*, and "agents" in a product is no permission to use one.
 - A second call, which does not know it is checking a model, agrees.
-- One bad claim about a passage, and the rest of that passage stays unread.
+- One bad claim about a passage, and the rest of that passage stays unread, also where another fact quotes the same words.
+- A part of the reply that does not keep to the agreed format is dropped, and its passage stays unread. The rest of the reply still counts. Alternatives ("A or B") that are malformed go together with every fact they named: read one by one, each would look like a demand of its own. If a broken group does not say what it joined, no fact it could have meant is kept.
+- A passage left out of the reply, or spoken of twice, is not read.
 
 What passes counts beside what the rules read. It can reject a job, with the sentence it rests on, and it can clear one, but only when **no** passage is left unread. That no line warns of something never clears a job. Where Codex and the rules say different things, both stand, and the lead says that the text contradicts itself. A newer text of the posting puts an end to what was read in the older one. Facts you save yourself replace all of it.
 

@@ -6,6 +6,7 @@ import {
   InferenceDeniedError,
   selectorProblem,
   type InferenceReason,
+  type ReplyIssue,
 } from '@wma/shared';
 import { executeCodex, spawnCodex, type CodexOutcome, type CodexRunner } from './codex';
 import { outputContract } from './schema';
@@ -83,6 +84,7 @@ export function operationKey(req: StructuredRequest, model: string | undefined):
     req.system,
     req.user,
     outputContract(req.schema),
+    ...(req.salvage ? [outputContract(req.salvage.schema)] : []),
     ...(req.images ?? []).map((i) => i.data),
   ];
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -144,6 +146,7 @@ export function gatedClient(options: LlmClientOptions, host: GateHost): Structur
       reason: InferenceReason,
       over: Partial<OperationRecord> = {},
       calls = 0,
+      issues?: ReplyIssue[],
     ): Promise<never> => {
       const next: OperationRecord = { ...prior, ...over, status: 'paused', reason };
       await store.write(key, req.prompt, next);
@@ -152,11 +155,12 @@ export function gatedClient(options: LlmClientOptions, host: GateHost): Structur
         attempts: next.attempts,
         elapsed_ms: next.elapsed_ms,
         next_retry_at: next.retry_at?.toISOString() ?? null,
+        ...(issues?.length ? { issues } : {}),
       });
     };
 
     if (prior.status === 'done') {
-      if (req.schema.safeParse(prior.output).success) {
+      if ((req.salvage?.schema ?? req.schema).safeParse(prior.output).success) {
         return {
           output: prior.output,
           usage: prior.usage,
@@ -194,8 +198,8 @@ export function gatedClient(options: LlmClientOptions, host: GateHost): Structur
           env: process.env,
         });
     const elapsed_ms = prior.elapsed_ms + Math.max(0, now().getTime() - started);
-    if (!result.ok) return pause(result.reason, { ...running, elapsed_ms }, 1);
-    const { output, usage } = result;
+    if (!result.ok) return pause(result.reason, { ...running, elapsed_ms }, 1, result.issues);
+    const { output, usage, issues } = result;
     await store.write(key, req.prompt, {
       ...running,
       status: 'done',
@@ -206,7 +210,15 @@ export function gatedClient(options: LlmClientOptions, host: GateHost): Structur
     });
     const took = elapsed_ms - prior.elapsed_ms;
     const by = model ?? 'codex';
-    return { output, usage, stopReason: 'end_turn', model: by, calls: 1, elapsed_ms: took };
+    return {
+      output,
+      usage,
+      stopReason: 'end_turn',
+      model: by,
+      calls: 1,
+      elapsed_ms: took,
+      ...(issues ? { issues } : {}),
+    };
   }
 
   return {

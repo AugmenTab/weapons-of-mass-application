@@ -138,7 +138,7 @@ describe('researching an employer', () => {
     expect(await unread()).toBe(1);
     await allow();
     const c = codex();
-    expect(await go(c)).toEqual({ read: 1, outcomes: { read: 1 }, ended: null });
+    expect(await go(c)).toEqual({ read: 1, outcomes: { read: 1 }, issues: [], ended: null });
     expect(c.sent).toHaveLength(2);
     expect(await unread()).toBe(0);
     expect(await status()).toMatchObject({
@@ -153,7 +153,7 @@ describe('researching an employer', () => {
     // Reading an employer shows nothing about reading postings.
     const proof = { build: 'build-1', cli: 'cli-1', model: 'm-1' };
     expect(await inference.liveProof(o.handle, o.userId, proof)).toBeNull();
-    expect(await go(c)).toEqual({ read: 0, outcomes: {}, ended: null });
+    expect(await go(c)).toEqual({ read: 0, outcomes: {}, issues: [], ended: null });
     expect(c.sent).toHaveLength(2);
   });
   it('sends nothing without a permission, when stopped, or out of time', async () => {

@@ -1,4 +1,9 @@
-import { InferenceDeniedError, type InferenceReason } from '@wma/shared';
+import {
+  InferenceDeniedError,
+  tidyIssues,
+  type InferenceReason,
+  type ReplyIssue,
+} from '@wma/shared';
 import {
   Connection,
   Field,
@@ -9,6 +14,7 @@ import {
   type Dossier,
 } from '@wma/shared/research';
 import { z } from 'zod';
+import { answersTo, checkParts } from './lead-extraction';
 import type { OperationStore, StructuredLlm, StructuredRequest } from './types';
 
 /**
@@ -38,6 +44,51 @@ export const EmployerReply = z.strictObject({
   statements: z.array(Said).max(120),
   looks: z.array(Look).max(20),
 });
+/** What is left of a reply once everything malformed is taken out, and which pages that was about. */
+export const EmployerParts = EmployerReply.extend({
+  /** Pages of which a statement was lost. They do not count as read. */
+  lost: z.array(z.string().max(5)).max(1000),
+  /** Something was lost that does not say of which page. Then none of the pages counts. */
+  lost_any: z.boolean(),
+});
+/** Null when there is no list of statements. */
+export function employerParts(reply: unknown): z.infer<typeof EmployerParts> | null {
+  const r = reply as Record<string, unknown> | null;
+  if (!r || typeof r !== 'object' || !Array.isArray(r.statements)) return null;
+  const lost = new Set<string>();
+  const { identity, statements, looks, parent } = EmployerReply.shape;
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? (v as unknown[]) : []);
+  const who = parent.safeParse(r.parent);
+  let lost_any = !who.success;
+  const kept: z.infer<typeof Said>[] = [];
+  for (const raw of r.statements as unknown[]) {
+    const s = Said.safeParse(raw).data;
+    if (s && kept.length < 120) {
+      kept.push(s);
+      continue;
+    }
+    const page = z
+      .string()
+      .min(1)
+      .max(5)
+      .safeParse((raw as { page?: unknown } | null)?.page).data;
+    if (page === undefined || lost.size >= 1000) lost_any = true;
+    else lost.add(page);
+  }
+  return {
+    // Who it is and what was looked at only count in favour of having read enough. So less is safe.
+    identity: list(r.identity)
+      .flatMap((i) => identity.element.safeParse(i).data ?? [])
+      .slice(0, 5),
+    parent: who.data ?? null,
+    statements: statements.parse(kept),
+    looks: list(r.looks)
+      .flatMap((l) => looks.element.safeParse(l).data ?? [])
+      .slice(0, 20),
+    lost: [...lost],
+    lost_any,
+  };
+}
 export const EmployerCheck = z.strictObject({
   answers: z
     .array(z.strictObject({ n: z.number().int(), holds: z.enum(['yes', 'no', 'unclear']) }))
@@ -93,8 +144,10 @@ export type EmployerReading =
       refused: number;
       /** Pages that did not fit. */
       left_out: number;
+      /** What was wrong with parts of the replies. */
+      issues: ReplyIssue[];
     }
-  | { ok: false; reason: InferenceReason };
+  | { ok: false; reason: InferenceReason; issues?: ReplyIssue[] };
 
 interface Part {
   id: string;
@@ -134,8 +187,16 @@ export async function readEmployer(
   texts: Readonly<Record<string, string>>,
   options: { operations?: OperationStore; signal?: AbortSignal } = {},
 ): Promise<EmployerReading> {
-  const ask = async <T>(req: Omit<StructuredRequest<T>, 'operations' | 'signal'>) =>
-    req.schema.safeParse((await llm.generateStructured<T>({ ...req, ...options })).output);
+  const issues: ReplyIssue[] = [];
+  const ask = async <T>(req: Omit<StructuredRequest<T>, 'operations' | 'signal'>) => {
+    const r = await llm.generateStructured<T>({ ...req, ...options });
+    issues.push(...(r.issues ?? []));
+    return r.output;
+  };
+  const failed = (reason: InferenceReason, more: readonly ReplyIssue[] = []): EmployerReading => {
+    const all = tidyIssues([...issues, ...more]);
+    return { ok: false, reason, ...(all.length ? { issues: all } : {}) };
+  };
   try {
     const pages = collected.sources.flatMap((s) =>
       s.ok && texts[s.id] ? [{ id: s.id, text: texts[s.id]! }] : [],
@@ -158,7 +219,7 @@ export async function readEmployer(
       return at >= 0 && text.indexOf(quote, at + 1) < 0;
     };
     for (const group of groups) {
-      const reply = await ask({
+      const raw = await ask({
         prompt: EMPLOYER_READ_PROMPT,
         system: READ,
         user: [
@@ -170,14 +231,25 @@ export async function readEmployer(
           }),
         ].join('\n\n'),
         schema: EmployerReply,
+        salvage: {
+          schema: EmployerParts,
+          take: (v) => {
+            const output = employerParts(v);
+            return output && { output };
+          },
+        },
       });
-      if (!reply.success) return { ok: false, reason: 'invalid_result' };
-      parent ??= reply.data.parent?.trim() || null;
+      const reply = EmployerParts.safeParse(raw).data ?? employerParts(raw);
+      if (!reply) return failed('invalid_result');
+      parent ??= reply.parent?.trim() || null;
       const here = new Set(group.map((p) => p.id));
-      for (const { page, quote } of reply.data.identity)
+      for (const page of reply.lost_any ? here : reply.lost)
+        // One that names no page of these could have been about any of them.
+        for (const p of here.has(page) ? [page] : here) cut.add(p);
+      for (const { page, quote } of reply.identity)
         if (here.has(page) && quote.length >= 12 && once(page, quote))
           out.identity.push({ source: page, quote });
-      for (const { page, ...s } of reply.data.statements) {
+      for (const { page, ...s } of reply.statements) {
         if (here.has(page) && once(page, s.quote)) out.statements.push({ source: page, ...s });
         else {
           // Something was said about this page that is not in it, so it is not taken as read.
@@ -185,7 +257,7 @@ export async function readEmployer(
           cut.add(page);
         }
       }
-      for (const l of reply.data.looks) {
+      for (const l of reply.looks) {
         const had = looks.get(l.subject);
         if (!had || RANK.indexOf(l.result) < RANK.indexOf(had.result)) looks.set(l.subject, l);
       }
@@ -194,7 +266,7 @@ export async function readEmployer(
     for (const s of out.statements.splice(MOST_STATEMENTS)) cut.add(s.source);
     let held = 0;
     if (out.statements.length) {
-      const checked = await ask({
+      const answered = await ask({
         prompt: EMPLOYER_CHECK_PROMPT,
         system: CHECK,
         user: out.statements
@@ -206,13 +278,20 @@ export async function readEmployer(
           })
           .join('\n'),
         schema: EmployerCheck,
+        salvage: {
+          schema: EmployerCheck,
+          take: (v) => {
+            const output = checkParts(v);
+            const n = out.statements.length;
+            return output && { output, issues: answersTo(n, output.answers).issues };
+          },
+        },
       });
-      if (!checked.success) return { ok: false, reason: 'invalid_result' };
-      const said = new Map<number, string>();
-      // Two answers to one claim are none.
-      for (const a of checked.data.answers) said.set(a.n, said.has(a.n) ? 'unclear' : a.holds);
+      const checked = checkParts(answered);
+      if (!checked) return failed('invalid_result');
+      const yes = answersTo(out.statements.length, checked.answers).held;
       out.statements = out.statements.map((s, i) => {
-        if (said.get(i + 1) === 'yes') {
+        if (yes[i]) {
           held++;
           return s;
         }
@@ -246,11 +325,10 @@ export async function readEmployer(
       held,
       refused,
       left_out: new Set(all.slice(MOST_CALLS).flatMap((g) => g.map((p) => p.id))).size,
+      issues: tidyIssues(issues),
     };
   } catch (e) {
-    return {
-      ok: false,
-      reason: (e instanceof InferenceDeniedError && e.report.reason) || 'execution_failed',
-    };
+    const report = e instanceof InferenceDeniedError ? e.report : null;
+    return failed(report?.reason ?? 'execution_failed', report?.issues);
   }
 }

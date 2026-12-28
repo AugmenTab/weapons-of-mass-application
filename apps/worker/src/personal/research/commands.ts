@@ -1,6 +1,7 @@
 import { text } from 'node:stream/consumers';
 import { leads, operationStore, verification, type TenantHandle } from '@wma/db';
 import { readEmployer, type StructuredLlm } from '@wma/llm';
+import { tidyIssues, type ReplyIssue } from '@wma/shared';
 import { Standard } from '@wma/shared/research';
 import { watched } from '../semantic';
 
@@ -114,25 +115,32 @@ export async function readEmployers(
   me: string,
   client: (dossierId: string) => StructuredLlm,
   o: { most: number; until: Date; now: () => Date; stopped: () => boolean; signal: AbortSignal },
-): Promise<{ read: number; outcomes: Record<string, number>; ended: string | null }> {
+): Promise<{
+  read: number;
+  outcomes: Record<string, number>;
+  issues: ReplyIssue[];
+  ended: string | null;
+}> {
   const outcomes: Record<string, number> = {};
   const operations = operationStore(h, me);
+  let issues: ReplyIssue[] = [];
   let read = 0;
   let tried = 0;
   for (const d of await verification.unreadDossiers(h, me)) {
-    if (o.stopped() || o.signal.aborted) return { read, outcomes, ended: 'stopped' };
-    if (tried >= o.most) return { read, outcomes, ended: 'enough_for_now' };
-    if (o.now() >= o.until) return { read, outcomes, ended: 'out_of_time' };
+    if (o.stopped() || o.signal.aborted) return { read, outcomes, issues, ended: 'stopped' };
+    if (tried >= o.most) return { read, outcomes, issues, ended: 'enough_for_now' };
+    if (o.now() >= o.until) return { read, outcomes, issues, ended: 'out_of_time' };
     tried++;
     const { llm, waits } = watched(client(d.id));
     const got = await readEmployer(llm, d.dossier, d.texts, { operations, signal: o.signal });
+    issues = tidyIssues([...issues, ...(got.issues ?? [])]);
     if (!got.ok) {
       add(outcomes, waits() ? 'waiting' : got.reason);
       // It failed before and waits for the owner: nothing was asked, and the next one may do.
       if (waits()) tried--;
       if (waits() || got.reason === 'invalid_result') continue;
       // Anything else would go wrong with the next employer too.
-      return { read, outcomes, ended: got.reason };
+      return { read, outcomes, issues, ended: got.reason };
     }
     read++;
     await verification.saveDossier(h, me, got.dossier, d.texts);
@@ -140,5 +148,5 @@ export async function readEmployers(
     if (got.refused) outcomes.quotes_refused = (outcomes.quotes_refused ?? 0) + got.refused;
     if (got.left_out) outcomes.pages_left_out = (outcomes.pages_left_out ?? 0) + got.left_out;
   }
-  return { read, outcomes, ended: null };
+  return { read, outcomes, issues, ended: null };
 }

@@ -2695,6 +2695,8 @@ export const inferenceCalls = pgTable(
     elapsedMs: integer('elapsed_ms'),
     /** `done`, or a reason. Null while it runs, and for one that broke off. */
     outcome: text('outcome'),
+    /** What was wrong with the reply: codes, field names and limits, none of its words. */
+    issues: jsonb('issues'),
   },
   (t) => [
     userRef(t),
@@ -2711,6 +2713,10 @@ export const inferenceCalls = pgTable(
       columns: [t.tenantId, t.dossierId],
       foreignColumns: [employerDossiers.tenantId, employerDossiers.id],
     }),
+    check(
+      'inference_calls_issues_check',
+      sql`${t.issues} is null or (jsonb_typeof(${t.issues}) = 'array' and length(${t.issues}::text) <= 20000)`,
+    ),
     check(
       'inference_calls_about_check',
       sql`(${t.observationId} is null) <> (${t.dossierId} is null)`,

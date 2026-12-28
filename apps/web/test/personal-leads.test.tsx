@@ -244,6 +244,38 @@ describe('lead screens', () => {
     expect(TEXT.slice(at.start, at.end)).toBe('We use VueKit.');
   });
 
+  it('shows words of a lost claim as unread, until the owner deals with them', async () => {
+    const user = userEvent.setup();
+    const all = { start: 0, end: TEXT.length };
+    const at = { start: TEXT.indexOf('We use VueKit.'), end: TEXT.indexOf('We use VueKit.') + 14 };
+    observation().extraction = {
+      revision: 1,
+      body: Extraction.parse({
+        schema: 'woma.extraction/1',
+        method: 'model',
+        producer: 'posting-model/2',
+        reviewed: false,
+        form: 'listing',
+        completeness: 'partial',
+        annotations: [],
+        groups: [],
+        ignored: [all],
+        unread: [at],
+      }),
+    };
+    open(`/leads/${ID}`);
+    const line = await screen.findByRole('listitem', { name: 'Line 2' });
+    expect(within(line).getByText('Partly read')).toBeInTheDocument();
+    await user.click(within(line).getByRole('button', { name: 'Nothing relevant' }));
+    expect(within(line).queryByText('Partly read')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(within(line).getByText('Partly read')).toBeInTheDocument();
+    await user.click(within(line).getByRole('button', { name: 'Nothing relevant' }));
+    await user.click(screen.getByRole('button', { name: 'Save facts' }));
+    await screen.findByText(/Saved as a draft/);
+    expect(sent.at(-1)!.body.extraction).not.toHaveProperty('unread');
+  });
+
   it('records two facts from one line by selection, and undoes one step at a time', async () => {
     const user = userEvent.setup();
     observation().text = 'Rust 🦀 needed.\r\nUse VueKit by hand. Use VueKit by hand.\r\nBye.';
