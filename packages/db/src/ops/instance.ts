@@ -22,7 +22,6 @@ import { execSync } from './exec';
 import {
   appUrl,
   displayPath,
-  inCompose,
   personalPaths,
   readPersonalConfig,
   serializeConfig,
@@ -43,17 +42,17 @@ export class OpsError extends Error {
 }
 
 /**
+ * The run folder of the Compose stack, and of nothing else. Its group may look up a name in it, and
+ * list or read nothing: whoever copies the job alerts runs as somebody else and has to see STOP.
+ */
+export function ensureStackRunDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o710);
+}
+/**
  * Owner-only directory (0700), created if missing; an existing one is tightened. Only for the
  * instance's own directories, never for a directory the user names (see ensureWritableDir).
  */
-/**
- * In the stack its group may look up a name in it, and list or read nothing: whoever copies the job
- * alerts runs as somebody else and has to see STOP.
- */
-export function ensureRunDir(dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, inCompose() ? 0o710 : 0o700);
-}
 export function ensurePrivateDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);

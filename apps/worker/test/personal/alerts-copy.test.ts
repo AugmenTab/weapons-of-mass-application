@@ -22,6 +22,7 @@ import {
   lookOnce,
   readCopiedAlerts,
   stopSeen,
+  withdraw,
 } from '../../src/personal/alerts-copy';
 
 let dir: string;
@@ -112,7 +113,7 @@ it('counts a part of the folder that is closed, and fails when all of it is', ()
 });
 
 describe('stop', () => {
-  it('is asked before each message is read, and again before its copy appears', () => {
+  it('is asked before each message is read, and again before its copy appears', async () => {
     put('new/a');
     put('new/b');
     // For every time it is asked: on from then on. Nothing more appears after it.
@@ -129,11 +130,19 @@ describe('stop', () => {
       });
       if (shown === null) {
         expect(asked).toBeGreaterThanOrEqual(6);
-        expect(said).toContain('is read');
+        expect(said).toContain('job alerts is read');
         break;
       }
       expect([n, said, all()]).toEqual([n, 'stop is on, so no mail is read', shown]);
-      expect(existsSync(join(copy, '.state'))).toBe(false);
+      expect(
+        await readCopiedAlerts(
+          copy,
+          () => undefined,
+          async () => undefined,
+        ),
+      ).toMatchObject({
+        messages: [],
+      });
     }
   });
   it('counts as on when it cannot be seen', () => {
@@ -213,6 +222,77 @@ describe('what discovery takes for the mailbox', () => {
     lookOnce(mail, copy, never);
     expect(await reads()).toMatchObject({ status: 'partial', closed: 1, messages: [{}] });
     chmodSync(join(mail, 'cur'), 0o700);
+  });
+  const subjects = (r: Awaited<ReturnType<typeof reads>>) => [r.status, r.messages.length];
+  /** Two new messages instead of the old one, which is in a copy that is whole and new. */
+  const replaced = () => {
+    for (const n of ['a', 'b']) rmSync(join(mail, 'new', n), { force: true });
+    put('new/old');
+    lookOnce(mail, copy, never);
+    rmSync(join(mail, 'new/old'));
+    put('new/a');
+    put('new/b');
+  };
+  it('is not half of a new copy, wherever stop came in between', async () => {
+    let between = 0;
+    for (let n = 1; ; n++) {
+      rmSync(copy, { recursive: true });
+      mkdirSync(copy);
+      replaced();
+      let asked = 0;
+      const said = lookOnce(mail, copy, () => ++asked >= n);
+      const names = readdirSync(join(copy, 'new')).filter((f) => !f.startsWith('.'));
+      const seen = subjects(await reads());
+      if (said.includes('job alerts is read')) {
+        expect(seen).toEqual(['ok', 2]);
+        break;
+      }
+      // Either still all of the old one, or nothing.
+      expect([n, names, seen]).toEqual([n, names, names[0] === 'old' ? ['ok', 1] : ['failed', 0]]);
+      if (names.length === 1 && names[0] !== 'old') between++;
+      lookOnce(mail, copy, never);
+      expect(subjects(await reads())).toEqual(['ok', 2]);
+    }
+    expect(between).toBeGreaterThan(0);
+  });
+  it('is read again when another copy was finished meanwhile', async () => {
+    put('cur/z');
+    replaced();
+    let once = false;
+    const r = await reads(() => {
+      // Only once it has begun to read the messages: asked first before that.
+      if (once || !new Error().stack?.includes('readAlertFolder')) return;
+      once = true;
+      lookOnce(mail, copy, never);
+    });
+    expect(once).toBe(true);
+    expect(subjects(r)).toEqual(['ok', 3]);
+    expect(slept).toBe(0);
+  });
+  it('is nothing when that never ends', async () => {
+    put('new/a');
+    lookOnce(mail, copy, never);
+    let n = 0;
+    const r = await reads(() => {
+      put('new/a', `text ${++n}`);
+      lookOnce(mail, copy, never);
+    });
+    expect(subjects(r)).toEqual(['failed', 0]);
+  });
+  it('is still the same copy when nothing changed while it was read', async () => {
+    put('new/a');
+    lookOnce(mail, copy, never);
+    let n = 0;
+    expect(subjects(await reads(() => (n++, void lookOnce(mail, copy, never))))).toEqual(['ok', 1]);
+    expect(n).toBe(2);
+  });
+  it('is nothing from an earlier copier until this one has looked', async () => {
+    put('new/a');
+    lookOnce(mail, copy, never);
+    withdraw(copy);
+    expect(subjects(await reads())).toEqual(['failed', 0]);
+    lookOnce(mail, copy, never);
+    expect(subjects(await reads())).toEqual(['ok', 1]);
   });
   it('gets a moment to be made again after resume', async () => {
     put('new/a');

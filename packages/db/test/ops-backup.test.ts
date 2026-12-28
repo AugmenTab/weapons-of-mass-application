@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createBackup,
   loadKey,
@@ -76,6 +76,45 @@ const fakeDump =
   };
 
 const leftovers = (dir: string) => readdirSync(dir).filter((e) => !e.endsWith('.wbk'));
+
+describe('the folders of the instance itself keep their permissions', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  // `from-host` runs in the stack and backs up an installation that is not part of it.
+  describe.each(['', 'compose'])('with WMA_DEPLOYMENT=%s', (deployment) => {
+    it.each([0o700, 0o710, 0o750])('%o, when it works and when it fails', async (m) => {
+      vi.stubEnv('WMA_DEPLOYMENT', deployment);
+      const paths = instance();
+      const all = [paths.home, paths.runDir, paths.backupRunsDir, paths.backupsDir, paths.filesDir];
+      for (const d of all) {
+        mkdirSync(d, { recursive: true });
+        chmodSync(d, m);
+      }
+      const backup = (snapshotDatabase: SnapshotDatabase) =>
+        createBackup(paths, cfg, {
+          lockDatabaseUrl: DB,
+          keyFile: join(fresh('key'), 'backup.key'),
+          snapshotDatabase,
+        });
+      await expect(backup(() => Promise.reject(new Error('no database')))).rejects.toThrow();
+      expect(all.map(mode)).toEqual(all.map(() => m));
+      expect(mode((await backup(fakeDump())).archive)).toBe(0o600);
+      expect(all.map(mode)).toEqual(all.map(() => m));
+    });
+  });
+  it('and one that is not there yet is made for the owner only', async () => {
+    vi.stubEnv('WMA_DEPLOYMENT', 'compose');
+    const paths = instance();
+    rmSync(paths.runDir, { recursive: true });
+    await createBackup(paths, cfg, {
+      lockDatabaseUrl: DB,
+      keyFile: join(fresh('key'), 'backup.key'),
+      snapshotDatabase: fakeDump(),
+    });
+    expect([paths.runDir, paths.backupRunsDir, paths.backupsDir].map(mode)).toEqual([
+      0o700, 0o700, 0o700,
+    ]);
+  });
+});
 
 describe('backup destinations keep their own permissions (review P1-1)', () => {
   it('success: an existing 0750 output folder and key folder stay 0750; files are 0600', async () => {

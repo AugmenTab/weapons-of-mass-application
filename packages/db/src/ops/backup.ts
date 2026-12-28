@@ -24,8 +24,6 @@ import { execSync } from './exec';
 import {
   COMPOSE_FILE,
   ensureLayout,
-  ensurePrivateDir,
-  ensureRunDir,
   ensureWritableDir,
   initConfig,
   OpsError,
@@ -436,9 +434,9 @@ export async function createBackup(
   if (!url || !takeSnapshot) throw new OpsError('no database was named to back up');
   const snapshot: SnapshotDatabase = takeSnapshot;
   const outDir = opts.outDir ? resolveAbsolute(opts.outDir) : paths.backupsDir;
-  if (opts.outDir) ensureWritableDir(outDir);
-  else ensurePrivateDir(outDir); // the instance's own backups folder
-  ensureRunDir(paths.runDir);
+  // As they are, also the instance's own: it may be an installation that is only being moved.
+  ensureWritableDir(outDir);
+  ensureWritableDir(paths.runDir);
   const lock = await acquireBackupLock(url, { waitMs: opts.lockWaitMs });
   let earlier: RecoveryResult | null = null;
   let record: BackupRunRecord | null = null;
@@ -455,7 +453,7 @@ export async function createBackup(
       started_at: new Date().toISOString(),
       pid: process.pid,
     };
-    ensurePrivateDir(paths.backupRunsDir);
+    ensureWritableDir(paths.backupRunsDir);
     writePrivateFile(runRecordFile(paths, lock.token), JSON.stringify(record));
     outcome = { ok: true, value: await snapshotAndSeal(staging) };
   } catch (e) {

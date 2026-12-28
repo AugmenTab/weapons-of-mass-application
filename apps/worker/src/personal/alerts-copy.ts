@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
   closeSync,
@@ -21,7 +22,8 @@ import { MAX_MESSAGE_BYTES, readAlertFolder, type AlertFolder } from '../discove
  * Mail is stored so that only its owner can read it, and discovery runs as somebody else. This runs
  * as the owner of the mail, without a network, and keeps a copy that the group of discovery can read
  * and nobody else. The mail folder is only read, and not while stop is on. Beside the copy lies when
- * it was made and whether that went well, so that an old one is never taken for the mailbox.
+ * it was made, whether it is whole, and which one it is, so that neither an old one nor half of a new
+ * one is ever taken for the mailbox.
  * See deploy/personal/compose.alerts.yaml.
  */
 const PLACES = ['', 'new', 'cur'];
@@ -69,12 +71,15 @@ function read(from: string): { bytes: Buffer; time: Date } | null | undefined {
   }
 }
 
-function copyOne(from: string, to: string, go: () => void): void {
+function copyOne(from: string, to: string, go: () => void, change: () => void): void {
   go();
   // Read each time: neither its size nor its date says that it is still the same, or still open.
   const mail = read(from);
-  if (mail === undefined) return rmSync(to, { force: true });
   const there = look(to);
+  if (mail === undefined) {
+    if (there) change();
+    return rmSync(to, { force: true });
+  }
   const open = there !== null && (there.mode & 0o040) !== 0;
   // One that cannot be read stays one that cannot be read, so that discovery counts it.
   if (mail === null && there && !open) return;
@@ -86,6 +91,7 @@ function copyOne(from: string, to: string, go: () => void): void {
   if (mail) utimesSync(part, mail.time, mail.time);
   chmodSync(part, mail ? 0o640 : 0o000);
   try {
+    change();
     go();
   } catch (e) {
     rmSync(part, { force: true });
@@ -97,9 +103,14 @@ function copyOne(from: string, to: string, go: () => void): void {
 /**
  * Makes `to` hold what `from` holds, and returns how many of its folders could not be listed. Throws
  * when the folder itself cannot be read, and whatever `go` throws, which is asked before a message
- * is read and again before its copy appears.
+ * is read and again before its copy appears. `change` is called before anything in `to` is different.
  */
-export function copyAlerts(from: string, to: string, go: () => void = () => undefined): number {
+export function copyAlerts(
+  from: string,
+  to: string,
+  go: () => void = () => undefined,
+  change: () => void = () => undefined,
+): number {
   let closed = 0;
   // A container keeps hold of a folder that was deleted or replaced. That one has no name any more.
   if (statSync(from).nlink === 0) throw Object.assign(new Error('gone'), { code: 'GONE' });
@@ -120,64 +131,96 @@ export function copyAlerts(from: string, to: string, go: () => void = () => unde
       there = false;
     }
     if (!there) {
+      if (look(b)) change();
       rmSync(b, { recursive: true, force: true });
       continue;
     }
+    if (!look(b)) change();
     mkdirSync(b, { recursive: true, mode: 0o750 });
     const wanted = new Set(names);
     for (const e of readdirSync(b, { withFileTypes: true }))
-      if (!e.isDirectory() && !wanted.has(e.name) && e.name !== STATE)
+      if (!e.isDirectory() && !wanted.has(e.name) && e.name !== STATE) {
+        if (!e.name.startsWith('.')) change();
         rmSync(join(b, e.name), { force: true });
-    for (const n of names) copyOne(join(a, n), join(b, n), go);
+      }
+    for (const n of names) copyOne(join(a, n), join(b, n), go, change);
   }
   return closed;
 }
 
 interface CopyState {
+  /** When the look at the mail folder began. */
   at: number;
+  /** Whole, and as the mail folder was. */
   ok: boolean;
   closed: number;
+  /** Another one for every copy that differs from the one before. */
+  copy: string;
 }
 function writeState(to: string, s: CopyState): void {
   const part = join(to, `${STATE}-part`);
   writeFileSync(part, JSON.stringify(s), { mode: 0o640 });
   renameSync(part, join(to, STATE));
 }
+function readState(folder: string): CopyState | 'missing' | 'failed' {
+  try {
+    const s = JSON.parse(readFileSync(join(folder, STATE), 'utf8')) as CopyState;
+    return s.ok === true && typeof s.copy === 'string' ? s : 'failed';
+  } catch (e) {
+    return codeOf(e) === 'ENOENT' ? 'missing' : 'failed';
+  }
+}
+/**
+ * From here until a look has gone through, what lies in `to` counts for nothing. It stays that way
+ * when stop, an error or the end of this process comes in between.
+ */
+export function withdraw(to: string): void {
+  try {
+    writeState(to, { at: Date.now(), ok: false, closed: 0, copy: '' });
+  } catch {
+    // With no room left to say so, saying nothing does it too.
+    rmSync(join(to, STATE), { force: true });
+  }
+}
+const HELD = 'stop is on, so no mail is read';
 /** One look, put on record. Returns what to say about it. */
 export function lookOnce(from: string, to: string, stopped: () => boolean): string {
   const at = Date.now();
+  const before = readState(to);
+  let copy = typeof before === 'string' ? null : before.copy;
   try {
-    const closed = copyAlerts(from, to, () => {
+    const go = () => {
       if (stopped()) throw new Held();
+    };
+    const closed = copyAlerts(from, to, go, () => {
+      if (copy !== null) withdraw(to);
+      copy = null;
     });
-    writeState(to, { at, ok: true, closed });
+    writeState(to, { at, ok: true, closed, copy: copy ?? randomUUID() });
     return 'the folder with the job alerts is read';
   } catch (e) {
-    if (e instanceof Held) return 'stop is on, so no mail is read';
+    if (e instanceof Held) return HELD;
     // What may not be read any more is not kept either.
-    for (const n of readdirSync(to)) rmSync(join(to, n), { recursive: true, force: true });
-    writeState(to, { at, ok: false, closed: 0 });
+    withdraw(to);
+    for (const n of readdirSync(to))
+      if (n !== STATE) rmSync(join(to, n), { recursive: true, force: true });
     // A code only: a message could carry a file name.
     return `the folder with the job alerts cannot be read (${codeOf(e) ?? 'failed'}). See operating.md`;
   }
 }
 
-type Copied = { ok: true; closed: number } | { ok: false; status: 'failed' | 'missing' };
-function copied(folder: string): Copied {
-  let s: CopyState;
-  try {
-    s = JSON.parse(readFileSync(join(folder, STATE), 'utf8')) as CopyState;
-  } catch (e) {
-    return { ok: false, status: codeOf(e) === 'ENOENT' ? 'missing' : 'failed' };
-  }
+function copied(folder: string): CopyState | 'missing' | 'failed' {
+  const s = readState(folder);
+  if (typeof s === 'string') return s;
   const age = Date.now() - s.at;
-  if (s.ok !== true || !(age < FRESH_MS && age > -FRESH_MS)) return { ok: false, status: 'failed' };
-  return { ok: true, closed: s.closed };
+  return age < FRESH_MS && age > -FRESH_MS ? s : 'failed';
 }
+/** How often it is read again when another copy took its place meanwhile. */
+const READS = 5;
 /**
- * The alerts as discovery sees them in the stack. Without a copy that is new and went well, the
- * source could not be read, whatever still lies there. Right after `admin resume` the copy is old
- * for a moment, so it gets `waitMs` to be made again.
+ * The alerts as discovery sees them in the stack: all from one copy that is new and whole. Without
+ * one the source could not be read, whatever lies there. While a copy is being made, and right after
+ * `admin resume`, there is none for a moment, so it gets `waitMs`.
  */
 export async function readCopiedAlerts(
   folder: string,
@@ -185,26 +228,26 @@ export async function readCopiedAlerts(
   sleep: (ms: number) => Promise<void>,
   waitMs = 15_000,
 ): Promise<AlertFolder> {
-  const none = (status: 'failed' | 'missing'): AlertFolder => ({
-    status,
-    messages: [],
-    unreadable: 0,
-    closed: 0,
-    newest: null,
-  });
-  let before = copied(folder);
-  for (let waited = 0; !before.ok && waited < waitMs; waited += 1_000) {
+  let status: 'failed' | 'missing' = 'failed';
+  for (let reads = 0, waited = 0; reads < READS;) {
     check();
-    await sleep(1_000);
-    before = copied(folder);
+    const before = copied(folder);
+    if (typeof before === 'string') {
+      status = before;
+      if (waited >= waitMs) break;
+      await sleep(1_000);
+      waited += 1_000;
+      continue;
+    }
+    status = 'failed';
+    const inbox = await readAlertFolder(folder, check);
+    reads++;
+    const after = copied(folder);
+    if (typeof after === 'string' || after.copy !== before.copy) continue;
+    const closed = inbox.closed + after.closed;
+    return { ...inbox, closed, status: inbox.status === 'ok' && closed ? 'partial' : inbox.status };
   }
-  if (!before.ok) return none(before.status);
-  const inbox = await readAlertFolder(folder, check);
-  // It may have gone wrong while it was read.
-  const after = copied(folder);
-  if (!after.ok) return none(after.status);
-  const closed = inbox.closed + after.closed;
-  return { ...inbox, closed, status: inbox.status === 'ok' && closed ? 'partial' : inbox.status };
+  return { status, messages: [], unreadable: 0, closed: 0, newest: null };
 }
 
 if (process.argv[1] && /personal[/\\]alerts-copy\.ts$/.test(process.argv[1])) {
@@ -214,13 +257,15 @@ if (process.argv[1] && /personal[/\\]alerts-copy\.ts$/.test(process.argv[1])) {
   for (const s of ['SIGTERM', 'SIGINT'] as const) process.on(s, () => (ending = true));
   const stopped = () => stopSeen(stop);
   let said = '';
+  // What an earlier one left may be half done, or never have reached the disk.
+  withdraw(to);
   while (!ending) {
     const began = Date.now();
     const now = lookOnce(from, to, stopped);
     // It has looked. What it found is on record beside the copy, and stop does not hold up a start.
     writeFileSync(ready, '');
     if (now !== said) process.stdout.write(`${(said = now)}\n`);
-    const held = stopped();
+    const held = now === HELD || stopped();
     const rest = Math.min(MOST_REST_MS, Math.max(REST_MS, 10 * (Date.now() - began)));
     const until = Date.now() + rest;
     // After resume at once.

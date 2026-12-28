@@ -36,6 +36,18 @@ check 'everything starts while stop is on' 0 "$(dc up -d --no-build >/dev/null; 
 sleep 12; check 'and it is still not read' 'none' "$(seen 'test -e /alerts/new/three && echo copied || echo none')"
 admin resume >/dev/null
 until_ 10 seen 'test -r /alerts/new/three'; check 'after resume it is there' 0 "$?"
+# Stop in the middle of a new copy, over one that was whole. Made large enough to be caught in it.
+state() { seen 'cat /alerts/.state'; }
+until_ 30 seen 'grep -q "\"ok\":true" /alerts/.state'; whole=$(state)
+for i in $(seq 1 3000); do printf 'Subject: %s\r\n\r\n%s\r\n' "$i" "$i" >"$MAIL/cur/many$i"; done; chmod 600 "$MAIL"/cur/many*
+dc exec -T alerts-copy sh -c 'until ls /alerts/cur | grep -q many; do :; done'; admin stop >/dev/null; sleep 2
+some=$(seen 'ls /alerts/cur | grep -c many')
+check 'stop came in the middle of a new copy, or the copy is whole' yes "$( ((some < 3000)) && [[ $(state) == *'"ok":false'* ]] || ((some == 3000)) && echo yes)"
+check 'the marker of the copy before it is gone' yes "$([[ $(state) != "$whole" ]] && echo yes)"
+echo "      $some of 3000 were there"
+admin resume >/dev/null; until_ 60 seen 'grep -q "\"ok\":true" /alerts/.state && test $(ls /alerts/cur | grep -c many) = 3000'
+check 'after resume all of it is there, and marked as whole' 0 "$?"
+rm -f "$MAIL"/cur/many*; until_ 90 eval '! seen "ls /alerts/cur | grep -q many"'
 check 'the copier sees that there is a stop and nothing else of that folder' '~Permission denied.*Permission denied' "$(dc exec -T alerts-copy sh -c 'exec 2>&1; ls /run-state; cat /run-state/schema' | tr '\n' ' ')"
 check 'discovery cannot change them' '~Read-only' "$(seen 'touch /alerts/x')"
 check 'the mail folder has the rights it had' '700 700 700 600' "$(stat -c %a "$MAIL" "$MAIL/new" "$MAIL/cur" "$MAIL/cur/two" | xargs)"

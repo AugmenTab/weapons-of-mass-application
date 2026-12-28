@@ -34,7 +34,7 @@ import {
   snapshotWith,
   type RecoveryResult,
 } from './backup';
-import { ensurePrivateDir, ensureRunDir, OpsError, writePrivateFile } from './instance';
+import { ensurePrivateDir, ensureStackRunDir, OpsError, writePrivateFile } from './instance';
 import { ensureOwner, replaceOwnerSecret } from './owner';
 import {
   appConnection,
@@ -99,7 +99,7 @@ function once(file: string, content: string, mode: number): void {
 /** Before the database starts: its two passwords, and folders only the owner can open. */
 function setup(paths: PersonalPaths): void {
   const { filesDir, runDir, configDir, backupsDir } = paths;
-  ensureRunDir(runDir);
+  ensureStackRunDir(runDir);
   for (const d of [filesDir, configDir, backupsDir, resolve(paths.ownerSecretFile, '..')])
     ensurePrivateDir(d);
   ensurePrivateDir(resolve(defaultKeyFile(), '..'));
