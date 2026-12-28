@@ -541,6 +541,24 @@ function placeOption(
   return maybe ? out('unknown', 'office_not_named') : out('no', 'office_elsewhere');
 }
 
+/**
+ * "Hybrid" in one line and the office in another are one statement. A way of working that names no
+ * office is about the offices that are named without a way of working. Where another statement of
+ * the same way names its office, the bare one adds nothing.
+ */
+function withOffices(ways: Of<'location'>[], all: readonly Of<'location'>[]): Of<'location'>[] {
+  const bare = (a: Of<'location'>) =>
+    (a.mode === 'hybrid' || a.mode === 'onsite') && !a.offices?.length && !a.option;
+  const named = all
+    .filter((a) => a.mode === 'unspecified' && !a.option)
+    .flatMap((a) => a.offices ?? []);
+  return ways.flatMap((a) => {
+    if (!bare(a)) return [a];
+    if (ways.some((b) => b.mode === a.mode && !b.option && b.offices?.length)) return [];
+    return [named.length ? { ...a, offices: named } : a];
+  });
+}
+
 /** Only an office, in cities that are known to lie abroad. It says nothing about where people live. */
 const officeAbroad = (a: Of<'location'>): boolean =>
   a.mode === 'unspecified' &&
@@ -590,10 +608,14 @@ function readPlace(r: Reader): NonNullable<EvaluationResult['priority']['place']
       );
     return null;
   }
-  const options = ways.map((a) => placeOption(a, rule, home, homes));
+  const placed = since(r.ruleset, 11) ? withOffices(ways, all) : ways;
+  const options = placed.map((a) => placeOption(a, rule, home, homes));
   const fixed = new Set(options.filter((o) => !o.a.option).map((o) => o.a.mode));
   const good = options.filter((o) => o.verdict === 'yes').sort((x, y) => x.order - y.order)[0];
-  const evidence = [...ways, ...homes];
+  // Where a way of working got its office from another line, that line is a part of the reason.
+  const lent = placed.some((a) => !ways.includes(a));
+  const where = lent ? all.filter((a) => a.mode === 'unspecified' && a.offices?.length) : [];
+  const evidence = [...ways, ...homes, ...where].filter((a, i, list) => list.indexOf(a) === i);
   if (options.every((o) => o.verdict === 'no')) {
     r.add('eligibility', options[0]!.code, 'reject', evidence, more(options[0]));
     return null;

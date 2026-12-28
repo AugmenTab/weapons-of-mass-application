@@ -430,7 +430,10 @@ export function bears(quote: string, a: Annotation): boolean {
         );
       if (t.test === 'credential')
         return names(quote, t.name) || (t.type === 'clearance' && /clearance/i.test(quote));
-      if (t.test === 'authorization') return /authori[sz]|sponsor|visa|citizen|eligib/i.test(quote);
+      if (t.test === 'authorization')
+        return /authori[sz]|sponsor|visa|citizen|eligib|right to work|work permit|green card|permanent residen|(?:legally|lawfully) (?:\w+ ){0,3}work/i.test(
+          quote,
+        );
       if (t.test === 'status') return /clearance|veteran|military/i.test(quote);
       if (t.test === 'cohort')
         return /graduat|class of|student/i.test(quote) && /\d{4}/.test(quote);

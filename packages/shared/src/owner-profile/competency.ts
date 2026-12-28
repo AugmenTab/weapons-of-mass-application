@@ -140,13 +140,66 @@ const BEYOND = [
   ...['managing', 'supporting', 'optimizing', 'debugging', 'integrating', 'deploying'],
 ];
 const SIZE =
-  /^(?:(?:very )?(?:large|high|massive|web|internet|planet)[- ]scale|complex|scalable)\s+(?=\S)/;
+  /^(?:(?:very )?(?:large|high|massive|web|internet|planet)[- ]scale|complex|scalable|reliable|(?:highly|high)[- ]available|high[- ]availability|fault[- ]tolerant|resilient)\s+(?=\S)/;
 const AT_SIZE = /\s+at (?:very )?(?:large |high |massive )?scale$/;
 const VERBS = new RegExp(
   `^((?:${[...DOING, ...BEYOND].join('|')})(?:(?:, and |, | and |/)(?:${[...DOING, ...BEYOND].join('|')}))*)\\s+(?=\\S)`,
 );
 /** Examples in brackets, also when the closing one was not taken along. An "or" in them is no example. */
 const EXAMPLES = /\s*\((?:(?:e\.?g\.?|i\.e\.|such as|like|including)[\s,:][^)]*|[^)]*\betc\.?)\)?$/;
+
+/** "Relational databases such as PostgreSQL" asks for relational databases. */
+const SUCH_AS = /,?\s+(?:such as|like|including)\s+\S.*$/;
+/** The groundwork of a skill is a part of it. Its internals are not. */
+const GROUNDWORK = /\s+(?:fundamentals|basics|concepts|principles|paradigms)$/;
+/** Longer names that postings use, beside those above. `evaluation/10` did not know them. */
+const LONGER: ReadonlyMap<string, string> = new Map(
+  (
+    [
+      ['backend development', 'server-side', 'server side', 'server-side development'],
+      ['backend development', 'server-side programming', 'server-side logic', 'server-side code'],
+      ['backend development', 'backend technologies', 'back-end technologies'],
+      [
+        'relational databases',
+        'relational database systems',
+        'relational database management systems',
+      ],
+      [
+        'relational databases',
+        'relational data stores',
+        'sql database',
+        'relational database technologies',
+      ],
+      ['databases', 'database systems'],
+      [
+        'statically typed languages',
+        'statically typed programming languages',
+        'strongly typed languages',
+      ],
+      [
+        'statically typed languages',
+        'strongly-typed languages',
+        'statically-typed programming languages',
+      ],
+      ['functional programming', 'functional language', 'functional programming language'],
+      ['containers', 'container', 'containerized applications', 'containerized deployments'],
+      ['docker', 'docker containers', 'docker containerization'],
+      [
+        'linux',
+        'linux systems',
+        'linux environments',
+        'linux environment',
+        'linux/unix',
+        'unix/linux',
+      ],
+      ['git', 'git version control', 'git workflows'],
+      ['postgresql', 'postgresql databases', 'postgres databases', 'postgresql database'],
+      ['html/css', 'html and css', 'html & css', 'css/html', 'css and html'],
+      ['automated testing', 'testing practices', 'writing tests', 'automated test suites'],
+      ['agent workflows', 'agentic ai workflows'],
+    ] as const
+  ).flatMap(([first, ...rest]) => rest.map((r) => [r, first] as const)),
+);
 
 /**
  * The bare skill in a name as a posting writes it, and whether the posting asks for more than that:
@@ -159,8 +212,9 @@ export function bareSkill(name: string): { skill: string; more: boolean } {
   let more = false;
   for (let was = ''; was !== s;) {
     was = s;
+    s = LONGER.get(s) ?? s;
     if (NAME.has(s)) break;
-    s = s.replace(EMPTY, '');
+    s = s.replace(EMPTY, '').replace(SUCH_AS, '').replace(GROUNDWORK, '');
     if (SIZE.test(s) || AT_SIZE.test(s)) {
       more = true;
       s = s.replace(SIZE, '').replace(AT_SIZE, '');

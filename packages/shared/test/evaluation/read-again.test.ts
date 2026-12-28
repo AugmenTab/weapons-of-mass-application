@@ -15,6 +15,7 @@ import {
 } from '../../src/evaluation';
 import { toCapture } from '../../src/evaluation/capture';
 import { evaluateLead, type EvaluateInput } from '../../src/evaluation/engine';
+import { bareSkill, competencyKey } from '../../src/owner-profile/competency';
 import { build, input, profile, why } from './post';
 
 /** Ways a reading once went wrong, each in made-up words. No model is involved. */
@@ -259,6 +260,49 @@ describe('where an office is', () => {
     expect(why(at(['Dayton', 'OH']).r)).not.toContain('office_elsewhere');
   });
 
+  describe('in one line, and the way of working in another', () => {
+    const two = (cities: [string, string | null][], ways: [string, object][]) => {
+      const named = `Location: ${cities.map((c) => c[0]).join(', ')}`;
+      const t = text(named, ...ways.map((w) => w[0]));
+      const said = ways.map(([w, f]): [string, Said[]] => [w, [[w, f]]]);
+      return evaluateLead(
+        lead(t, read(t, [[named, [[named, office('unspecified', cities)]]], ...said]).x),
+      );
+    };
+    const bare = (mode: string, more = {}) => ({
+      kind: 'location',
+      mode,
+      residence: { rule: 'unspecified' },
+      ...more,
+    });
+    it('are one statement', () => {
+      const r = two([['Tulsa', 'OK']], [['We work hybrid.', bare('hybrid')]]);
+      const f = r.sources[0]!.findings.find((x) => x.code === 'office_elsewhere')!;
+      expect([r.action, f.effect, f.evidence.length]).toEqual(['reject', 'reject', 2]);
+    });
+    it('and one city of the owner among them is enough', () => {
+      const r = two(
+        [
+          ['Tulsa', 'OK'],
+          ['Dayton', 'OH'],
+        ],
+        [['We work hybrid.', bare('hybrid')]],
+      );
+      expect(r.action).not.toBe('reject');
+      expect(why(r)).not.toContain('office_not_named');
+    });
+    it('and say nothing against remote work that is offered beside it', () => {
+      const r = two(
+        [['Tulsa', 'OK']],
+        [
+          ['You may work hybrid,', bare('hybrid', { option: true })],
+          ['or fully remote.', bare('remote', { option: true })],
+        ],
+      );
+      expect(r.action).toBe('review');
+    });
+  });
+
   const only = (where: string, offices: [string, string | null][], ...more: string[]) => {
     const said = `Location: ${where}`;
     const t = text(said, ...more);
@@ -304,6 +348,22 @@ describe('a skill behind other words', () => {
   it('is not shown at a size, or in a role, that no entry speaks of', () => {
     for (const n of ['large-scale Haskell', 'Haskell at scale', 'operating Haskell'])
       expect(met(n), n).toEqual(['unknown', 'skill_shown_in_part', ['haskell']]);
+  });
+  it('goes by the longer names that postings use', () => {
+    const same: [string, string][] = [
+      ['Haskell fundamentals', 'haskell'],
+      ['server-side development', 'backend development'],
+      ['relational database systems such as PostgreSQL or MySQL', 'relational databases'],
+      ['strongly-typed languages', 'statically typed languages'],
+      ['Docker containers', 'docker'],
+    ];
+    for (const [n, key] of same) expect([n, competencyKey(bareSkill(n).skill)]).toEqual([n, key]);
+    expect(bareSkill('fault-tolerant distributed systems')).toEqual({
+      skill: 'distributed systems',
+      more: true,
+    });
+    for (const n of ['Postgres internals', 'container orchestration', 'Linux kernel networking'])
+      expect(bareSkill(n)).toEqual({ skill: n.toLowerCase(), more: false });
   });
   it('is no other skill that only holds its name', () => {
     for (const n of ['Haskell compilers', 'Haskell (or Idris)', 'WebKit', 'core banking'])
