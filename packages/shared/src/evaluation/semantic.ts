@@ -97,7 +97,7 @@ const names = (quote: string, name: string) => {
 };
 /** Short forms that stand for one city only. Written in capitals, as nobody means anything else by them. */
 const CITY: [RegExp, string][] = [
-  [/\bN\.?Y\.?C\b/, 'new york city'],
+  [/\bN\.?Y\.?C\b|\bNew York, N\.?Y\b/, 'new york city'],
   [/\bSF\b/, 'san francisco'],
   [/\bPDX\b/, 'portland'],
 ];
@@ -404,17 +404,23 @@ export function together(text: string, rules: Extraction, model: Extraction): Ex
         (say(r) === say(a) || (a.kind === 'title' && r.kind === 'title')) &&
         r.evidence.some((p) => a.evidence.some((q) => overlap(p, q))),
     );
+  const words = (p: Range) => text.slice(p.start, p.end);
   const settled = (r: Annotation) =>
     r.kind === 'location' &&
     r.mode === 'remote' &&
     r.option === true &&
     r.board === true &&
+    // What a field of the board says is no guess.
+    !r.evidence.some((p) => /^(?:[a-z]+ )?(?:locations?|workplace type)\s*:/i.test(words(p))) &&
+    !model.annotations.some((a) => a.kind === 'location' && a.mode === 'remote') &&
     model.annotations.some(
       (a) =>
         a.kind === 'location' &&
         (a.mode === 'onsite' || a.mode === 'hybrid') &&
         !a.option &&
-        r.evidence.every((p) => a.evidence.some((q) => overlap(p, q))),
+        r.evidence.every((p) =>
+          a.evidence.some((q) => overlap(p, q) && MODES.remote!.test(words(q))),
+        ),
     );
   const read = {
     annotations: [

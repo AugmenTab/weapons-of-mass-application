@@ -178,6 +178,19 @@ describe('a reply about a text', () => {
     };
     expect(says('onsite')).toBe(0);
     expect(says('onsite', { option: true })).toBe(1);
+    // A field of the board is no guess, and neither is a quote that does not say remote.
+    const board = `Tools Engineer\nLocation: New York, NY (Hybrid) or Remote (US)\n\nWe mend.`;
+    const here = 'Location: New York, NY (Hybrid) or Remote (US)';
+    const fact = {
+      kind: 'location',
+      mode: 'hybrid',
+      residence: { rule: 'unspecified' },
+      offices: [{ city: 'New York City', state: 'NY' }],
+    };
+    const field = read(board, [[here, [{ quote: here, fact }], 'all_cited']]).x;
+    expect(field.annotations).toHaveLength(1);
+    expect(remote(together(board, readForms(board), field))).toBe(remote(readForms(board)));
+    expect(remote(readForms(board))).toBe(1);
     // A model that reads remote work takes nothing of the rules away.
     expect(says('remote', { offices: undefined })).toBe(2);
   });
