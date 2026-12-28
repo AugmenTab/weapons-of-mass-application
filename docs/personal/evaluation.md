@@ -42,7 +42,7 @@ These count only once you approve them under **Profile → Preferences**. Each c
 | Clearance and service | Compared with what a job demands. It never answers a question on a form |
 | Field of work | Changes the order of leads, never the outcome |
 
-- A board's own "remote" label decides nothing. If the text does not say where and how the work is done, does not name the office, or says two things that are not a choice, the lead is to be looked into.
+- A board's own "remote" label decides nothing. If the text does not say where and how the work is done, does not name the office, or says two things that are not a choice, the lead is to be looked into. A rule about where one may live counts wherever it stands: a job that takes your state in one sentence and leaves it out in another is never accepted.
 - Several ways of working to choose from, or several offices, need one that you accept. The best one counts.
 - The list of leads puts the best place first, then the better fit.
 - Pay changes the pay finding and nothing else. A figure for your home state is used before one for everywhere, and one for another state never counts. You say where each figure applies: everywhere, only in some states, everywhere but some states, or unclear. If it is not clear which applies, pay is left to verify.

@@ -430,8 +430,8 @@ function placeOption(
     return out('no', 'workplace_not_accepted');
   if (a.mode === 'remote') {
     if (home === null) return out('unknown', 'home_not_confirmed');
-    const said = a.residence.rule === 'unspecified' ? homes.map((h) => h.residence) : [a.residence];
-    const answers = new Set(said.map((x) => homeAnswer(x, home)));
+    // A rule that names no way of working holds for this one as well.
+    const answers = new Set([a, ...homes].map((x) => homeAnswer(x.residence, home)));
     if (answers.has('no'))
       return answers.has('yes') || answers.has('weak')
         ? out('unknown', 'home_not_confirmed')
@@ -444,8 +444,18 @@ function placeOption(
   const n = rule.cities.findIndex((c) =>
     a.offices!.some((o) => nameKey(o.city) === nameKey(c.city) && o.state === c.state),
   );
-  if (n >= 0)
-    return out('yes', 'place_accepted', `${rule.cities[n]!.city}, ${rule.cities[n]!.state}`, n);
+  if (n >= 0) {
+    const city = rule.cities[n]!;
+    // Whoever takes the office lives there or stays where they are. A rule that allows neither is open.
+    const barred = [a, ...homes].some(
+      (h) =>
+        homeAnswer(h.residence, city.state) === 'no' &&
+        (home === null || homeAnswer(h.residence, home) !== 'yes'),
+    );
+    return barred
+      ? out('unknown', 'home_not_confirmed')
+      : out('yes', 'place_accepted', `${city.city}, ${city.state}`, n);
+  }
   // The right name without its state may be another place of that name.
   const maybe = a.offices.some(
     (o) => o.state === null && rule.cities.some((c) => nameKey(c.city) === nameKey(o.city)),
@@ -492,7 +502,9 @@ function readPlace(r: Reader): NonNullable<EvaluationResult['priority']['place']
     r.add('eligibility', options[0]!.code, 'reject', evidence, more(options[0]));
     return null;
   }
-  if (fixed.size > 1) {
+  // One statement that rules it out stands against one that accepts it, unless they are a choice.
+  const against = good && options.some((o) => o.verdict === 'no' && !o.a.option);
+  if (fixed.size > 1 || against) {
     r.add('eligibility', 'place_contradictory', 'investigate', evidence, more());
     return null;
   }

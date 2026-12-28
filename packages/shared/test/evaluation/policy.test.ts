@@ -134,6 +134,55 @@ describe('ways of working and cities, in the order the owner gave', () => {
       outcome(HOME, ['This role is hybrid in Dayton', place('hybrid', [['Dayton', 'OH']])]),
     ).toEqual(['review', ['place_contradictory']]);
   });
+  describe('two rules about where one may live', () => {
+    const UTAH: Loc['residence'] = { rule: 'only', states: ['UT'] };
+    const only = (mode: Loc['mode'], option?: true): Line => [
+      'Only for residents of Utah.',
+      place(mode, undefined, UTAH, option),
+    ];
+    const none = (r: ReturnType<typeof judge>) => {
+      expect(r.action).toBe('review');
+      expect(codes(r)).not.toContain('place_accepted');
+      expect(at(r)).toBeUndefined();
+      return why(r);
+    };
+    it.each(['before', 'after'])('a second remote statement that leaves the state out, %s', (o) => {
+      const lines = [HOME, only('remote')];
+      expect(none(judge(o === 'before' ? lines.reverse() : lines))).toEqual([
+        'place_contradictory',
+      ]);
+    });
+    it.each(['before', 'after'])('a rule that names no way of working, %s', (o) => {
+      const lines = [HOME, only('unspecified')];
+      expect(none(judge(o === 'before' ? lines.reverse() : lines))).toEqual(['home_not_confirmed']);
+    });
+    it('a general yes is no way around a rule either', () => {
+      const us: Line = ['Remote in the US.', place('remote', undefined, { rule: 'anywhere_us' })];
+      expect(none(judge([us, only('unspecified')]))).toEqual(['home_not_confirmed']);
+      expect(none(judge([us, only('remote')]))).toEqual(['place_contradictory']);
+    });
+    it('a rule about homes holds for an office in another state too', () => {
+      const boise: Line = ['Hybrid in Boise', place('hybrid', [['Boise', 'ID']])];
+      expect(none(judge([boise, only('unspecified')]))).toEqual(['home_not_confirmed']);
+      // Living where the office is meets it.
+      const idaho = { rule: 'only', states: ['ID'] } as const;
+      const there: Line = [
+        'Only for residents of Idaho.',
+        place('unspecified', undefined, { ...idaho, states: ['ID'] }),
+      ];
+      expect(judge([boise, there]).action).toBe('continue');
+      expect(none(judge([boise, ['Hybrid in Fargo', place('hybrid', [['Fargo', 'ND']])]]))).toEqual(
+        ['place_contradictory'],
+      );
+    });
+    it('what agrees is still accepted, and a real choice stays one', () => {
+      const ohio: Line = ['Ohio residents.', place('unspecified', undefined, OHIO)];
+      expect(judge([HOME, ohio]).action).toBe('continue');
+      const or = place('remote', undefined, OHIO, true);
+      expect(judge([['Remote from Ohio', or], only('remote', true)]).action).toBe('continue');
+      expect(outcome(only('remote'), only('unspecified'))).toEqual(['reject', ['home_excluded']]);
+    });
+  });
   it('a badge that says remote decides nothing against what the text says', () => {
     const r = judge([
       ['Remote', { kind: 'location_badge', mode: 'remote' }],
