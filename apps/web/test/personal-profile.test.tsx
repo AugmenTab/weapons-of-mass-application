@@ -198,18 +198,30 @@ it('import asks about each disagreement and never picks for the owner', async ()
           {
             item: skill({ id: 'import-1-1', competency: 'SQL' }),
             line: 1,
+            says: [],
             status: 'new',
             existing_id: null,
             fields: [],
+            changes: [],
           },
           {
             item: skill({ id: 'import-2-1' }),
             line: 2,
+            says: ['authorship'],
             status: 'conflict',
             existing_id: 'skill-1',
-            fields: ['periods'],
+            fields: ['authorship'],
+            changes: [
+              {
+                field: 'authorship',
+                outcome: 'conflict',
+                current: 'independent',
+                found: 'agent_assisted',
+              },
+            ],
           },
         ],
+        untouched: [skill({ id: 'kept', competency: 'Fortran' })],
         unmapped: [{ line: 3, text: 'Something else' }],
       }),
     ),
@@ -223,6 +235,8 @@ it('import asks about each disagreement and never picks for the owner', async ()
   await user.type(await screen.findByLabelText('Résumé text'), 'x');
   await user.click(screen.getByRole('button', { name: 'Preview' }));
   expect(await screen.findByText(/Something else/)).toBeInTheDocument();
+  expect(screen.getByText(/Independent → Agent assisted/)).toBeInTheDocument();
+  expect(screen.getByText('Fortran')).toBeInTheDocument();
   const conflict = screen.getByLabelText(/line 2/);
   expect(conflict).toHaveValue('skip');
   await user.selectOptions(conflict, 'dispute');

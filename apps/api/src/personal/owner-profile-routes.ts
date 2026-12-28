@@ -35,7 +35,7 @@ const ImportBody = z.strictObject({
   label: Label,
   expected_version: Version,
   choices: z
-    .array(z.strictObject({ id: ItemId, action: z.enum(['add', 'dispute', 'replace']) }))
+    .array(z.strictObject({ id: ItemId, action: z.enum(['add', 'amend', 'dispute', 'replace']) }))
     .max(500),
 });
 const SourceBody = z.strictObject({ kind: z.enum(['document', 'statement']), label: Label });

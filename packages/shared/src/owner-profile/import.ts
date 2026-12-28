@@ -5,13 +5,16 @@ import { nameKey } from './rules';
 /**
  * Reads pasted résumé text into suggested facts. Plain rules, no model, and the text is only ever
  * data. Everything it suggests is unverified and private until the owner says otherwise, and every
- * line it could not place is returned so nothing disappears silently.
+ * line it could not place is returned so nothing disappears silently. Where the text does not show
+ * what belongs together, the lines are returned instead of a guess.
  */
 
 export interface ImportSuggestion {
   item: FactItem;
   /** 1-based line the suggestion was read from. */
   line: number;
+  /** The fields the text itself gives. Every other field of `item` is only a blank. */
+  says: string[];
 }
 export interface ImportPreview {
   suggestions: ImportSuggestion[];
@@ -56,7 +59,7 @@ function readRange(line: string): { period: Period; rest: string } | null {
     rest: line
       .replace(m[0], ' ')
       .replace(/\s+/g, ' ')
-      .replace(/[\s,|·•–—-]+$/, '')
+      .replace(/^[\s,|·•–—-]+|[\s,|·•–—-]+$/g, '')
       .trim(),
   };
 }
@@ -74,6 +77,8 @@ const HEADINGS: [RegExp, Heading][] = [
   ],
 ];
 const clean = (s: string) => s.replace(/^[#*•·\-\s]+/, '').trim();
+const isBullet = (s: string) => /^\s*[*•·▪‣◦-]\s/.test(s);
+const indent = (s: string) => s.length - s.trimStart().length;
 const headingOf = (line: string): Heading | null => {
   const t = clean(line).replace(/:$/, '').toLowerCase();
   return HEADINGS.find(([re]) => re.test(t))?.[1] ?? null;
@@ -81,20 +86,116 @@ const headingOf = (line: string): Heading | null => {
 
 const short = (s: string) => s.slice(0, 200).trim();
 
+/** Words a job title ends in or is built on. They tell a title from the name of a company. */
+const ROLE =
+  /\b(engineer|developer|programmer|architect|fellow|intern|apprentice|analyst|scientist|researcher|manager|director|lead|consultant|administrator|designer|technician|specialist|clerk|assistant|associate|teacher|instructor|tutor|writer|editor|officer|coordinator|cashier|driver|nurse|founder|owner|contractor|freelancer|president|chief|c[et]o)\b/i;
+/** Cuts a line at its strongest separator only: a dash first, then a bar, "at", and a comma. */
+function twoParts(text: string): [string, string] | null {
+  for (const cut of [/\s+[–—]\s+|\s+-\s+/, /\s*\|\s*/, /\s+at\s+/i]) {
+    const [a, b, ...more] = text.split(cut);
+    if (a && b) return more.length ? null : [a.trim(), b.trim()];
+  }
+  // "Inc." and the like belong to the name before them.
+  const parts = text
+    .split(/\s*,\s*(?!(?:inc|llc|ltd|corp|co|gmbh|plc)\b)/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parts.length === 2 ? [parts[0]!, parts[1]!] : null;
+}
+/**
+ * Which part is the title. The words decide when exactly one part has a role in it. `usual` is the
+ * order to fall back on: title first when they stand on one line. Null: it cannot be told.
+ */
+function jobOf(text: string, usual: boolean): { title: string; organization: string } | null {
+  const parts = twoParts(text);
+  if (!parts) return null;
+  const [a, b] = parts;
+  const [ra, rb] = [ROLE.test(a), ROLE.test(b)];
+  if (ra === rb && !usual) return null;
+  return rb && !ra ? { title: b, organization: a } : { title: a, organization: b };
+}
+
+/** What a label in a list of skills says about who did the work. Null: nothing that is known. */
+function authorOf(label: string): 'agent_assisted' | 'agent_written' | null {
+  if (/^(?:ai|agent|llm)[- ](?:assisted|aided|supported)\b/i.test(label)) return 'agent_assisted';
+  if (/^(?:ai|agent|llm)[- ](?:written|generated|built)\b/i.test(label)) return 'agent_written';
+  return null;
+}
+/** Labels that take something back from the skills after them. Those are left to the owner. */
+const HEDGE =
+  /\b(learning|basic|beginner|familiar(?:ity)?|exposure|some|limited|reading|interested)\b/i;
+
+interface Skill {
+  name: string;
+  authorship: 'unknown' | 'agent_assisted' | 'agent_written';
+}
+/**
+ * A list of skills. A label such as "AI-assisted:" holds for what follows it, until a semicolon or
+ * the next label. One in brackets holds for its own skill. `left` is what was not taken.
+ */
+function skillsIn(body: string): { skills: Skill[]; left: string[] } {
+  const skills: Skill[] = [];
+  const left: string[] = [];
+  const cut = (s: string, on: RegExp) => {
+    // Separators inside brackets belong to the skill in front of them.
+    const out = [''];
+    let depth = 0;
+    for (const c of s) {
+      if (c === '(') depth++;
+      if (c === ')') depth = Math.max(0, depth - 1);
+      if (!depth && on.test(c)) out.push('');
+      else out[out.length - 1] += c;
+    }
+    return out.map((x) => x.trim()).filter(Boolean);
+  };
+  for (const segment of cut(body.replace(/\s{3,}/g, ', '), /[;|]/)) {
+    let author: Skill['authorship'] = 'unknown';
+    let hedge = false;
+    for (const part of cut(segment, /[,•]/)) {
+      const label = /^([^:()]{1,40}):(?:\s+|$)/.exec(part);
+      if (label) {
+        author = authorOf(label[1]!.trim()) ?? 'unknown';
+        hedge = HEDGE.test(label[1]!);
+      }
+      let name = part.slice(label?.[0].length ?? 0).trim();
+      if (!name) continue;
+      const own = /\s*\((?:with )?((?:ai|agent|llm)[- ][a-z]+)\)$/i.exec(name);
+      const said = own && authorOf(own[1]!);
+      if (said) name = name.slice(0, own.index).trim();
+      if (hedge || name.length > 60) left.push(part);
+      else skills.push({ name, authorship: said || author });
+    }
+  }
+  return { skills, left };
+}
+
+const LINK = /^(?:https?:\/\/)?(?:www\.)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?$/i;
+/** "Built Larch, a tool that …": a thing with a name of its own, inside a line about a job. */
+const MADE =
+  /^(?:[Aa]rchitected|[Bb]uilt|[Cc]reated|[Dd]esigned|[Dd]eveloped|[Ll]aunched|[Ww]rote) ([A-Z][\w-]*(?: [A-Z][\w-]*){0,3}), (?:an? |the )?([^:.;]{3,200})/;
+
 export function previewImport(text: string, sourceId: string): ImportPreview {
-  const suggestions: ImportSuggestion[] = [];
+  const found: ImportSuggestion[] = [];
   const unmapped: ImportPreview['unmapped'] = [];
-  let section: Heading = 'other';
+  const count = new Map<number, number>();
+  const lines: { raw: string; line: number; start: number }[] = [];
   let offset = 0;
-  const lines = text.split('\n');
-  const push = (line: number, start: number, raw: string, body: Record<string, unknown>) =>
-    suggestions.push({
-      line,
+  text.split('\n').forEach((raw, i) => {
+    lines.push({ raw, line: i + 1, start: offset });
+    offset += raw.length + 1;
+  });
+  type Line = (typeof lines)[number];
+  const push = (from: Line, to: Line, body: Record<string, unknown>, says: string[]) => {
+    const n = (count.get(from.line) ?? 0) + 1;
+    count.set(from.line, n);
+    found.push({
+      line: from.line,
+      says,
       item: {
-        id: `import-${line}-${suggestions.filter((s) => s.line === line).length + 1}`,
+        id: `import-${from.line}-${n}`,
         state: 'stated',
         confidence: 'unverified',
-        sources: [{ source_id: sourceId, start, end: start + raw.length }],
+        sources: [{ source_id: sourceId, start: from.start, end: to.start + to.raw.length }],
         last_reviewed: null,
         private_note: null,
         approved_wording: null,
@@ -102,76 +203,224 @@ export function previewImport(text: string, sourceId: string): ImportPreview {
         ...body,
       } as FactItem,
     });
+  };
+  const leave = (l: Line, words = l.raw.trim()) => unmapped.push({ line: l.line, text: words });
+  /** The line right below, unless there is an empty one or a heading between. */
+  const below = (i: number) => {
+    const next = lines[i + 1];
+    return next && clean(next.raw) && !headingOf(next.raw) ? next : undefined;
+  };
+  const onlyDates = (l: Line | undefined) => {
+    const r = l && !isBullet(l.raw) ? readRange(clean(l.raw)) : null;
+    return r && !r.rest ? r.period : null;
+  };
 
-  lines.forEach((raw, i) => {
-    const line = i + 1;
-    const start = offset;
-    offset += raw.length + 1;
-    const body = clean(raw);
-    if (!body) return;
-    const heading = headingOf(raw);
+  let section: Heading = 'other';
+  let started = false;
+  /** The job the lines below belong to, for what was made there. */
+  let fellowship = false;
+  /** Where the text of the last bullet began, to tell its next line from a new entry. */
+  let hanging: number | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!;
+    const body = clean(l.raw);
+    if (!body) {
+      hanging = null;
+      continue;
+    }
+    const heading = headingOf(l.raw);
     if (heading) {
-      section = heading;
-      return;
+      [section, started, fellowship, hanging] = [heading, true, false, null];
+      continue;
     }
-    const at = (b: Record<string, unknown>) => push(line, start, raw, b);
-    const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.exec(body);
-    if (email) return at({ kind: 'identity', field: 'email', value: short(body) });
+    const bullet = isBullet(l.raw);
+    const goesOn: boolean =
+      !bullet && hanging !== null && (indent(l.raw) >= hanging || /^[a-z]/.test(body));
+
+    if (!started || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body)) {
+      // Contact details at the top, several to a line. A name or a slogan is left to the owner.
+      const parts = body.split(/\s*[|•·]\s*|\s{2,}/).filter(Boolean);
+      const rest: string[] = [];
+      for (const part of parts) {
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(part))
+          push(l, l, { kind: 'identity', field: 'email', value: short(part) }, ['value']);
+        else if (LINK.test(part) && (parts.length > 1 || /\//.test(part)))
+          push(
+            l,
+            l,
+            {
+              kind: 'identity',
+              field: 'link',
+              value: short(/^https?:/i.test(part) ? part : `https://${part}`),
+            },
+            ['value'],
+          );
+        else rest.push(part);
+      }
+      if (rest.length) leave(l, rest.join(' | '));
+      continue;
+    }
+
     if (section === 'skills') {
-      // A list of words says nothing about where, how long, or who did the work.
-      const names = body
-        .replace(/^[^:]{1,40}:\s*/, '')
-        .split(/[,;|•]/)
-        .map((s) => s.trim());
-      for (const n of names.filter((s) => s && s.length <= 60)) {
-        at({
-          kind: 'experience',
-          competency: n,
-          basis: 'unknown',
-          authorship: 'unknown',
-          periods: [],
-        });
+      // A line that is cut short by the page goes on below. Its label holds there too.
+      let last = l;
+      let words = body;
+      for (let next = below(i); next && !isBullet(next.raw); next = below(i)) {
+        const more = clean(next.raw);
+        if (/^[^:,;]{1,40}:/.test(more) || !(/[,;&/-]$/.test(words) || /^[a-z]/.test(more))) break;
+        words = /\w-$/.test(words) ? words + more : `${words} ${more}`;
+        last = next;
+        i++;
       }
-      return;
+      // A list of words says nothing about where or how long.
+      const { skills, left } = skillsIn(words);
+      for (const s of skills) {
+        push(
+          l,
+          last,
+          {
+            kind: 'experience',
+            competency: s.name,
+            basis: 'unknown',
+            authorship: s.authorship,
+            periods: [],
+          },
+          s.authorship === 'unknown' ? [] : ['authorship'],
+        );
+      }
+      for (const x of left) leave(l, x);
+      continue;
     }
-    const range = readRange(body);
-    if (section === 'work' && range) {
-      const [title, organization] = range.rest.split(/\s*(?:,| at | \| | - | – | — )\s*/, 2);
-      if (title && organization) {
-        return at({
-          kind: 'employment',
-          title: short(title),
-          organization: short(organization),
-          arrangement: 'unknown',
-          engineering: false,
-          employed: range.period,
-          active: null,
-          away: [],
-        });
+
+    const range: ReturnType<typeof readRange> = goesOn ? null : readRange(body);
+    if (section === 'work' && !goesOn) {
+      const dates: Period | null = range?.period ?? (bullet ? null : onlyDates(below(i)));
+      const job: ReturnType<typeof jobOf> = dates && jobOf(range ? range.rest : body, !!range);
+      if (job) {
+        const said: string | null = /\bfellow\b/i.test(job.title)
+          ? 'fellowship'
+          : /\bintern\b/i.test(job.title)
+            ? 'internship'
+            : null;
+        push(
+          l,
+          range ? l : lines[i + 1]!,
+          {
+            kind: 'employment',
+            title: short(job.title),
+            organization: short(job.organization),
+            arrangement: said ?? 'unknown',
+            engineering: false,
+            employed: dates,
+            active: null,
+            away: [],
+          },
+          said ? ['employed', 'arrangement'] : ['employed'],
+        );
+        if (!range) i++;
+        [fellowship, hanging] = [said === 'fellowship', null];
+        continue;
+      }
+      // Another entry begins that could not be read. Nothing below belongs to the one before.
+      if (dates) fellowship = false;
+    }
+
+    if ((section === 'projects' || section === 'training') && !goesOn) {
+      const next = below(i);
+      const dates: Period | null = range?.period ?? (bullet ? null : onlyDates(next));
+      const title = range ? range.rest : body;
+      const parts = title.split(/\s+[–—]\s+|\s+-\s+/);
+      // Without a date, it takes a line of its own with something said about it below.
+      const stands = !bullet && !!next && isBullet(next.raw) && !/[.;:]$/.test(body);
+      if (title && (dates || stands) && parts.length <= 2) {
+        const about = parts.length === 2 ? parts[1]!.trim() : null;
+        push(
+          l,
+          !range && dates ? next! : l,
+          {
+            kind: 'project',
+            name: short(parts[0]!),
+            description: about,
+            technologies: [],
+            basis: section === 'training' ? 'training' : 'personal_project',
+            authorship: 'unknown',
+            period: dates,
+          },
+          [...(about ? ['description'] : []), ...(dates ? ['period'] : [])],
+        );
+        if (!range && dates) i++;
+        hanging = null;
+        continue;
       }
     }
-    if ((section === 'projects' || section === 'training') && range?.rest) {
-      return at({
-        kind: 'project',
-        name: short(range.rest),
-        description: null,
-        technologies: [],
-        basis: section === 'training' ? 'training' : 'personal_project',
-        authorship: 'unknown',
-        period: range.period,
-      });
+
+    if (bullet) hanging = l.raw.search(/[*•·▪‣◦-]\s/) + 2;
+    if (section === 'work' && bullet) {
+      // Lines of a job can name something that was made there. The rest of the line stays shown.
+      const next = lines[i + 1];
+      const whole =
+        next && clean(next.raw) && !isBullet(next.raw) && indent(next.raw) >= hanging!
+          ? `${body} ${clean(next.raw)}`
+          : body;
+      const made = MADE.exec(whole);
+      if (made) {
+        push(
+          l,
+          l,
+          {
+            kind: 'project',
+            name: short(made[1]!),
+            description: made[2]!.trim(),
+            technologies: [],
+            basis: fellowship ? 'training' : 'unknown',
+            authorship: 'unknown',
+            period: null,
+          },
+          ['description'],
+        );
+      }
     }
     // Education and credentials are never guessed at: the owner enters those.
-    unmapped.push({ line, text: raw.trim() });
-  });
-  return { suggestions, unmapped };
+    leave(l);
+  }
+  return { suggestions: once(found), unmapped };
 }
+
+/** The same fact named twice in one text is one fact with two places. What says more is kept. */
+function once(all: ImportSuggestion[]): ImportSuggestion[] {
+  const out: ImportSuggestion[] = [];
+  for (const s of all) {
+    const i = out.findIndex(
+      (o) =>
+        s.item.kind === 'experience' && o.item.kind === 'experience' && sameFact(s.item, o.item),
+    );
+    const o = out[i];
+    if (!o || compareImport(s.item, [o.item], s.says, o.says).status === 'conflict') {
+      out.push(s);
+      continue;
+    }
+    const more = s.says.length > o.says.length ? s : o;
+    out[i] = {
+      ...more,
+      line: o.line,
+      item: { ...more.item, id: o.item.id, sources: [...o.item.sources, ...s.item.sources] },
+    };
+  }
+  return out;
+}
+
+const linkKey = (v: string) =>
+  v
+    .toLowerCase()
+    .replace(/^https?:\/\/(www\.)?/, '')
+    .replace(/\/+$/, '');
 
 /** What makes two facts the same fact, whatever their details. Null: never matched. */
 export function factKey(f: FactItem): string | null {
   switch (f.kind) {
     case 'identity':
-      return `identity:${f.field}${f.field === 'link' ? `:${f.value}` : ''}`;
+      return `identity:${f.field}${f.field === 'link' ? `:${linkKey(f.value)}` : ''}`;
     case 'employment':
       return `employment:${nameKey(f.organization)}:${nameKey(f.title)}`;
     case 'experience':
@@ -182,19 +431,41 @@ export function factKey(f: FactItem): string | null {
       return null;
   }
 }
+/** A skill in a list names no basis, so it is the one already there, whatever its basis. */
+function sameFact(found: FactItem, there: FactItem): boolean {
+  if (found.kind === 'experience' && there.kind === 'experience' && found.basis === 'unknown')
+    return nameKey(found.competency) === nameKey(there.competency);
+  const key = factKey(found);
+  return key !== null && key === factKey(there);
+}
 
+export interface FieldChange {
+  field: string;
+  /** `add` fills a blank, `conflict` needs a decision, `retain` is only in the draft. */
+  outcome: 'add' | 'conflict' | 'retain';
+  current: unknown;
+  found: unknown;
+}
 export interface ImportComparison {
-  status: 'new' | 'duplicate' | 'conflict';
+  /** `amend`: it is there, and the text only fills blanks. */
+  status: 'new' | 'duplicate' | 'amend' | 'conflict';
   existing_id: string | null;
   /** Fields that differ, for a conflict. */
   fields: string[];
+  changes: FieldChange[];
 }
 
 const COMPARED: Partial<Record<FactItem['kind'], readonly string[]>> = {
   identity: ['value'],
-  employment: ['employed'],
-  project: ['period'],
+  employment: ['employed', 'arrangement'],
+  experience: ['authorship'],
+  project: ['period', 'description'],
 };
+/** What the text gives when nobody wrote it down: every compared field that is not a blank. */
+const given = (item: FactItem) =>
+  (COMPARED[item.kind] ?? []).filter((f) => !blank((item as Record<string, unknown>)[f]));
+const blank = (v: unknown) =>
+  v === null || v === undefined || v === 'unknown' || (Array.isArray(v) && !v.length);
 
 /** Stored items come back with their keys in another order, so order must not matter. */
 const byValue = (v: unknown): string =>
@@ -202,19 +473,45 @@ const byValue = (v: unknown): string =>
     ? JSON.stringify(Object.entries(v).sort())
     : JSON.stringify(v);
 
-/** Compares a suggestion with what is already in the draft. Conflicts are for the owner to settle. */
-export function compareImport(item: FactItem, draft: readonly FactItem[]): ImportComparison {
-  const key = factKey(item);
-  const same = key === null ? [] : draft.filter((d) => factKey(d) === key);
-  if (!same.length) return { status: 'new', existing_id: null, fields: [] };
-  const differs = (d: FactItem) =>
-    (COMPARED[item.kind] ?? []).filter(
-      (f) =>
-        byValue((item as Record<string, unknown>)[f]) !==
-        byValue((d as Record<string, unknown>)[f]),
-    );
-  const exact = same.find((d) => !differs(d).length);
-  return exact
-    ? { status: 'duplicate', existing_id: exact.id, fields: [] }
-    : { status: 'conflict', existing_id: same[0]!.id, fields: differs(same[0]!) };
+/**
+ * Compares a suggestion with what is already in the draft, field by field. What the draft has and
+ * the text does not mention is kept. Conflicts are for the owner to settle.
+ */
+export function compareImport(
+  item: FactItem,
+  draft: readonly FactItem[],
+  says: readonly string[] = given(item),
+  known?: readonly string[],
+): ImportComparison {
+  const same = draft.filter((d) => sameFact(item, d));
+  if (!same.length) return { status: 'new', existing_id: null, fields: [], changes: [] };
+  const against = (d: FactItem) => {
+    const changes = (COMPARED[item.kind] ?? []).flatMap((field): FieldChange[] => {
+      const current = (d as Record<string, unknown>)[field];
+      const found = (item as Record<string, unknown>)[field];
+      const has = known ? known.includes(field) : !blank(current);
+      if (!says.includes(field))
+        return has ? [{ field, outcome: 'retain', current, found: null }] : [];
+      const equal =
+        item.kind === 'identity' && item.field === 'link'
+          ? linkKey(String(found)) === linkKey(String(current))
+          : byValue(found) === byValue(current);
+      return equal ? [] : [{ field, outcome: has ? 'conflict' : 'add', current, found }];
+    });
+    const status = changes.some((c) => c.outcome === 'conflict')
+      ? ('conflict' as const)
+      : changes.some((c) => c.outcome === 'add')
+        ? ('amend' as const)
+        : ('duplicate' as const);
+    return { d, changes, status };
+  };
+  const all = same.map(against);
+  const best =
+    all.find((x) => x.status === 'duplicate') ?? all.find((x) => x.status === 'amend') ?? all[0]!;
+  return {
+    status: best.status,
+    existing_id: best.d.id,
+    fields: best.changes.filter((c) => c.outcome === 'conflict').map((c) => c.field),
+    changes: best.changes,
+  };
 }

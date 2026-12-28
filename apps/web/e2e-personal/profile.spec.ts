@@ -90,3 +90,88 @@ test('03-A: import a fictional résumé twice, settle a contradiction, approve, 
   done();
   doneTab();
 });
+
+const LAID_OUT = `Robin Placeholder
+Ohio | robin@example.test | code.example/robin
+
+SKILLS
+Languages: Erlang, SQL; AI-assisted: Zig, Nim
+
+EXPERIENCE
+Alder Academy — Tools Fellow
+March 2024 - May 2024
+ • Built Larch, an AI-assisted claims auditor: a gateway and a front end.
+Example Mill, Inc. — Erlang Developer
+September 2020 - February 2024
+ • Kept the lights on.
+
+PROJECTS
+Willow — Task Runner
+ • Runs tasks.
+`;
+
+test('09-B2: a résumé over several lines is compared field by field, and only what is chosen changes', async ({
+  page,
+}) => {
+  const done = guardEgress(page);
+  await signIn(page);
+  const origin = new URL(page.url()).origin;
+  const path = '/api/owner-profile/sections/facts';
+  type View = { draft: { version: number; items: { id: string }[] } };
+  const view = async () => (await (await page.request.get(path)).json()) as View;
+  const save = async (items: unknown[]) => {
+    const data = { expected_version: (await view()).draft.version, items };
+    const r = await page.request.put(`${path}/draft`, { data, headers: { origin } });
+    expect(r.ok()).toBe(true);
+  };
+  const before = (await view()).draft.items;
+  const own = { state: 'stated', confidence: 'unverified', sources: [] };
+  await save([
+    ...before,
+    {
+      ...own,
+      id: 'my-zig',
+      kind: 'experience',
+      competency: 'Zig',
+      basis: 'personal_project',
+      authorship: 'unknown',
+      periods: [],
+    },
+    {
+      ...own,
+      id: 'my-mill',
+      kind: 'employment',
+      organization: 'Example Mill, Inc.',
+      title: 'Erlang Developer',
+      arrangement: 'salaried',
+      engineering: true,
+      employed: { start: '2020-09', end: '2024-01' },
+      active: null,
+      away: [],
+    },
+  ]);
+  await page.goto('/profile/import');
+  await page.getByLabel('Résumé text').fill(LAID_OUT);
+  await page.getByRole('button', { name: 'Preview' }).click();
+  await expect(page.getByText('Disagrees with your draft')).toHaveCount(1);
+  await expect(page.getByText('Agent assisted').first()).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'In your draft, not in this text' }),
+  ).toBeVisible();
+  await page.screenshot({ path: evidence('09b2-merge-desktop.png'), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: evidence('09b2-merge-mobile.png'), fullPage: true });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByLabel(/What to do with .*Zig/).selectOption('amend');
+  await page.getByRole('button', { name: 'Add to draft' }).click();
+  await expect(page.getByText(/1 of them into facts you already had/)).toBeVisible();
+  const after = (await view()).draft.items;
+  expect(after.find((i) => i.id === 'my-zig')).toMatchObject({
+    authorship: 'agent_assisted',
+    basis: 'personal_project',
+  });
+  // The disagreement was left alone, so that job is as it was.
+  expect(after.find((i) => i.id === 'my-mill')).toMatchObject({ employed: { end: '2024-01' } });
+  await save(before);
+  done();
+});

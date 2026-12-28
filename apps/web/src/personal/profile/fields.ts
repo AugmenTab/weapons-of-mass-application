@@ -505,6 +505,11 @@ const show = (v: unknown): string => {
 };
 
 /** Label and value of every field, for reading and for comparing two versions. */
+/** What a field is called on the form, and its value in words. */
+export const fieldLabel = (section: SectionName, kind: string, key: string): string =>
+  KINDS[section][kind]?.fields.find((f) => f.key === key)?.label ?? words(key);
+export const inWords = (v: unknown): string => show(v);
+
 export const lines = (section: SectionName, item: ProfileItem): [string, string][] => [
   ['State', words(item.state)],
   ['Confidence', words(item.confidence)],

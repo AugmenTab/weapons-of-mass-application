@@ -542,6 +542,8 @@ export async function addSource(
 export type ComparedPreview = Omit<ImportPreview, 'suggestions'> & {
   draft_version: number;
   suggestions: (ImportPreview['suggestions'][number] & ImportComparison)[];
+  /** What is in the draft and not in this text. It stays as it is. */
+  untouched: FactItem[];
 };
 
 const PREVIEW_SOURCE = '00000000-0000-4000-8000-000000000000';
@@ -552,14 +554,51 @@ export async function importPreview(
   userId: string,
   text: string,
 ): Promise<ComparedPreview> {
-  const d = await h.run((tx) => readDraft(tx, h, userId, 'facts'));
+  const { d, source } = await h.run(async (tx) => ({
+    d: await readDraft(tx, h, userId, 'facts'),
+    source: (
+      await tx
+        .select({ id: sources.id })
+        .from(sources)
+        .where(
+          and(
+            mine(sources, h, userId),
+            eq(sources.kind, 'resume'),
+            eq(sources.sha256, sha256Hex(text)),
+          ),
+        )
+    )[0],
+  }));
   const existing = (d?.items ?? []) as FactItem[];
   const p = previewImport(text, PREVIEW_SOURCE);
+  const suggestions = p.suggestions.map((s) => ({
+    ...s,
+    ...compareWithDraft(s.item, s.says, existing, source ? importedId(s.item.id, source.id) : null),
+  }));
+  const met = new Set(suggestions.map((s) => s.existing_id));
   return {
     draft_version: d?.version ?? 0,
     unmapped: p.unmapped,
-    suggestions: p.suggestions.map((s) => ({ ...s, ...compareImport(s.item, existing) })),
+    suggestions,
+    untouched: existing.filter((i) => !met.has(i.id)),
   };
+}
+
+const importedId = (id: string, sourceId: string) =>
+  id.replace('import', `r${sourceId.slice(0, 8)}`);
+/**
+ * Compares with the draft. An item that came from the same place of the same text, and that the
+ * owner has since changed into something else, is that item still: it is kept and not added again.
+ */
+function compareWithDraft(
+  item: FactItem,
+  says: readonly string[],
+  draft: readonly FactItem[],
+  id: string | null,
+): ImportComparison {
+  const c = compareImport(item, draft, says);
+  const edited = draft.find((d) => d.id === id && d.kind === item.kind);
+  return c.status === 'new' && edited ? { ...c, status: 'duplicate', existing_id: edited.id } : c;
 }
 
 export interface ImportInput {
@@ -567,12 +606,14 @@ export interface ImportInput {
   label: string;
   expected_version: number;
   /** What the owner decided for each suggestion they want, by its id in the preview. */
-  choices: { id: string; action: 'add' | 'dispute' | 'replace' }[];
+  choices: { id: string; action: 'add' | 'amend' | 'dispute' | 'replace' }[];
 }
 
 /**
  * Adds chosen suggestions to the draft. Never approves. `dispute` keeps both versions of a
- * conflicting fact, marked disputed, until the owner settles it. The same text again adds nothing.
+ * conflicting fact, marked disputed, until the owner settles it. `amend` only fills blanks, and
+ * `replace` takes the values of the text. Everything the text does not say stays as it is, with its
+ * id. The same text again adds nothing.
  */
 export async function importResume(
   h: TenantHandle,
@@ -591,7 +632,6 @@ export async function importResume(
         body: input.text,
       });
       const p = previewImport(input.text, source.id);
-      const prefix = `r${source.id.slice(0, 8)}`;
       let items = [...existing];
       let added = 0;
       let duplicates = 0;
@@ -606,13 +646,25 @@ export async function importResume(
             },
           ]);
         }
-        const item = { ...s.item, id: s.item.id.replace('import', prefix) };
-        const { status, existing_id } = compareImport(item, items);
-        if (status === 'duplicate' || items.some((x) => x.id === item.id)) {
+        let item = { ...s.item, id: importedId(s.item.id, source.id) };
+        const { status, existing_id, changes } = compareWithDraft(item, s.says, items, item.id);
+        if (status === 'duplicate') {
           duplicates++;
           continue;
         }
-        if (status === 'conflict' && c.action === 'add') {
+        // The id may be taken by something of another kind. That one is not touched.
+        for (let n = 2; items.some((x) => x.id === item.id); n++) {
+          item = { ...item, id: `${importedId(s.item.id, source.id)}-${n}` };
+        }
+        const settled = status === 'new' ? 'add' : status === 'amend' ? 'amend' : null;
+        if (settled !== null && c.action !== settled) {
+          throw new LedgerConflictError(
+            'stale_revision',
+            'Your facts changed since this preview. Preview the text again.',
+            { current_version: version },
+          );
+        }
+        if (status === 'conflict' && c.action !== 'dispute' && c.action !== 'replace') {
           throw new LedgerValidationError([
             {
               field: `choices.${i}`,
@@ -622,13 +674,16 @@ export async function importResume(
             },
           ]);
         }
-        const replace = status === 'conflict' && c.action === 'replace';
-        const dispute = status === 'conflict' && !replace;
+        const replace = c.action === 'replace' || c.action === 'amend';
+        const dispute = c.action === 'dispute';
+        const values = Object.fromEntries(
+          changes.flatMap((x) => (x.outcome === 'retain' ? [] : [[x.field, x.found]])),
+        );
         items = items.map((x) =>
           x.id !== existing_id
             ? x
             : replace
-              ? ({ ...x, ...pickDates(item), sources: [...x.sources, ...item.sources] } as FactItem)
+              ? ({ ...x, ...values, sources: withSources(x.sources, item.sources) } as FactItem)
               : { ...x, state: 'disputed' as const, disclosure: 'private' as const },
         );
         if (!replace) items.push(dispute ? { ...item, state: 'disputed' as const } : item);
@@ -650,12 +705,10 @@ export async function importResume(
   );
 }
 
-/** Only the compared fields move; the owner's own wording, notes and history stay. */
-const pickDates = (item: FactItem): Record<string, unknown> =>
-  item.kind === 'employment'
-    ? { employed: item.employed }
-    : item.kind === 'project'
-      ? { period: item.period }
-      : item.kind === 'identity'
-        ? { value: item.value }
-        : {};
+const withSources = (there: FactItem['sources'], more: FactItem['sources']) => [
+  ...there,
+  ...more.filter(
+    (m) =>
+      !there.some((t) => t.source_id === m.source_id && t.start === m.start && t.end === m.end),
+  ),
+];
