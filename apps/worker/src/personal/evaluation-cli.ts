@@ -1,0 +1,184 @@
+import { existsSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { createDb, inference, leads } from '@wma/db';
+import { appConnection, NOT_READY, personalPaths, schemaReady, stopFlagPresent } from '@wma/db/ops';
+import { codexAt } from '@wma/llm';
+import { liveClient, readOpenPostings } from './semantic';
+
+export class EvaluationError extends Error {
+  override name = 'EvaluationError';
+}
+const out = (s: string) => process.stdout.write(`${s}\n`);
+const USAGE = `usage: docker compose run --rm evaluation <command>
+  status
+  allow --no-credits --reload-off --calls N --per-day N --days N --model NAME
+  run [--most N] [--minutes N] [--lead ID]
+  resume
+  disable`;
+
+export const CODEX_URL = 'http://codex:4400';
+const list = (o: Record<string, number>) =>
+  Object.entries(o)
+    .map(([k, n]) => `${n} ${k.replaceAll('_', ' ')}`)
+    .join(', ') || 'none';
+
+function options(argv: string[]) {
+  try {
+    return parseArgs({
+      args: argv,
+      options: {
+        'no-credits': { type: 'boolean' },
+        'reload-off': { type: 'boolean' },
+        calls: { type: 'string' },
+        'per-day': { type: 'string' },
+        days: { type: 'string' },
+        model: { type: 'string' },
+        most: { type: 'string' },
+        minutes: { type: 'string' },
+        lead: { type: 'string' },
+      },
+    }).values;
+  } catch {
+    throw new EvaluationError(USAGE);
+  }
+}
+const whole = (s: string | undefined, name: string, most: number, fallback?: number) => {
+  const n = s === undefined ? fallback : Number(s);
+  if (n === undefined || !Number.isInteger(n) || n < 1 || n > most)
+    throw new EvaluationError(`--${name} has to be a whole number from 1 to ${most}`);
+  return n;
+};
+
+type State = Awaited<ReturnType<typeof inference.inferenceStatus>>;
+/** One word for where things stand, and what to do about it. */
+export function standing(s: State, stopped: boolean): [string, string] {
+  if (stopped)
+    return ['blocked', 'STOP is set. Lift it with: docker compose run --rm admin resume'];
+  if (!s.permission)
+    return s.ended === 'credits_seen'
+      ? ['blocked', 'credits were seen on the account, and the permission ended']
+      : ['offline', 'no permission. Postings with unread passages wait. See: evaluation allow'];
+  if (s.permission.used >= s.permission.max_calls)
+    return ['paused', 'every permitted call is used'];
+  if (s.permission.used_today >= s.permission.max_per_day)
+    return ['paused', 'the calls of the last 24 hours are used. It goes on later'];
+  const quota = s.paused.find((p) => p.reason === 'quota_exhausted');
+  if (quota) return ['paused', 'your plan had no usage left. When it has again: evaluation resume'];
+  return s.last_done
+    ? ['active', 'evaluation run']
+    : ['ready', 'nothing was read yet: evaluation run'];
+}
+
+export async function main(argv: string[], stopped: boolean): Promise<number> {
+  const [command, ...rest] = argv;
+  if (!['status', 'allow', 'run', 'resume', 'disable'].includes(command ?? '')) {
+    out(USAGE);
+    return 2;
+  }
+  const o = options(rest);
+  const paths = personalPaths(process.env.WMA_HOME!);
+  const at = appConnection(paths);
+  if (!at) throw new EvaluationError('there is no personal instance yet; run docker compose up -d');
+  if (!schemaReady(paths)) throw new EvaluationError(NOT_READY);
+  const db = createDb(at.url);
+  const now = () => new Date();
+  try {
+    const owner = await db.localOwner();
+    if (!owner) throw new EvaluationError('no owner yet; run docker compose up -d');
+    const h = db.forTenant(owner.tenantId);
+    const me = owner.userId;
+    if (command === 'disable') {
+      out((await inference.endPermission(h, me, 'revoked', now())) ? 'ended' : 'there was none');
+      return 0;
+    }
+    if (command === 'resume') {
+      out(`${await inference.resumeAll(h, me)} waiting operations may be tried once more`);
+      return 0;
+    }
+    if (command === 'allow') {
+      if (!o['no-credits'] || !o['reload-off'])
+        throw new EvaluationError(
+          'look at your ChatGPT account first. Then say --no-credits (the balance is zero) and --reload-off (automatic reload is off)',
+        );
+      if (!o.model) throw new EvaluationError('--model is missing');
+      const calls = whole(o.calls, 'calls', inference.MOST_CALLS);
+      await inference.givePermission(
+        h,
+        me,
+        {
+          model: o.model,
+          max_calls: calls,
+          max_per_day: whole(o['per-day'], 'per-day', calls),
+          days: whole(o.days, 'days', inference.MOST_DAYS),
+        },
+        now(),
+      );
+      out('permitted. Nothing was read yet');
+    }
+    const s = await inference.inferenceStatus(h, me, now());
+    const [word, next] = standing(s, stopped);
+    if (command !== 'run') {
+      const p = s.permission;
+      out(`state            ${word}`);
+      out(`next             ${next}`);
+      if (p)
+        out(
+          `permission       ${p.used} of ${p.max_calls} calls, ${p.used_today} of ${p.max_per_day} in 24 hours, ${p.model}, until ${p.expires_at.toISOString()}`,
+        );
+      const open = await leads.openLeads(h, me, { now });
+      let unread = 0;
+      for (const l of open) if ((await leads.unreadTexts(h, me, l.id)).length) unread++;
+      out(`postings         ${open.length} open, ${unread} with passages that nobody read`);
+      out(`calls            ${list(s.calls)}`);
+      out(`waiting          ${list(Object.fromEntries(s.paused.map((x) => [x.reason, x.count])))}`);
+      out(
+        `last reply       ${s.last_done ? `${s.last_done.at.toISOString()} ${s.last_done.model}` : 'never'}`,
+      );
+      return 0;
+    }
+    if (word === 'offline' || word === 'blocked' || !s.permission) {
+      out(`nothing was sent: ${word}. ${next}`);
+      return 1;
+    }
+    if (existsSync(paths.maintenanceFile)) {
+      out('a backup is running; nothing was sent');
+      return 1;
+    }
+    const gone = new AbortController();
+    const halted = () =>
+      stopFlagPresent() || existsSync(paths.maintenanceFile) || !schemaReady(paths);
+    // STOP also ends a call that is under way.
+    const watch = setInterval(() => halted() && gone.abort(), 500);
+    const { model } = s.permission;
+    const port = codexAt(CODEX_URL);
+    const deps = { now };
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: at.timezone }).format(now());
+    try {
+      const r = await readOpenPostings(h, me, (x) => liveClient(h, me, port, model, x, now), {
+        today,
+        deps,
+        most: whole(o.most, 'most', 500, 5),
+        until: new Date(Date.now() + whole(o.minutes, 'minutes', 600, 30) * 60_000),
+        ...(o.lead ? { only: o.lead } : {}),
+        stopped: halted,
+        signal: gone.signal,
+      });
+      const after = await inference.inferenceStatus(h, me, now());
+      const made = Object.values(after.calls).reduce((a, b) => a + b, 0);
+      const were = Object.values(s.calls).reduce((a, b) => a + b, 0);
+      out(`calls            ${made - were}`);
+      out(`postings         ${list(r.outcomes)}`);
+      out(`claims           ${r.held} of ${r.claims} confirmed`);
+      out(`evaluations      ${list(r.changes)}`);
+      r.leads.forEach((l) => out(`  ${l.id} ${l.before} > ${l.after}, ${l.facts} facts`));
+      out(
+        `ended            ${r.ended?.replaceAll('_', ' ') ?? 'every open posting was looked at'}`,
+      );
+      return r.ended === null || r.ended === 'enough_for_now' ? 0 : 1;
+    } finally {
+      clearInterval(watch);
+    }
+  } finally {
+    await db.close();
+  }
+}

@@ -35,6 +35,8 @@ export const INFERENCE_REASONS = [
   'cancelled',
   'invalid_result',
   'execution_failed',
+  /** The owner's permission allows no more calls today, in this run, or at all. */
+  'limit_reached',
   /** A worker stopped partway through this operation. */
   'interrupted',
 ] as const;

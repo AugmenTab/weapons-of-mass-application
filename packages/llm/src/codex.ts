@@ -169,27 +169,67 @@ const hitUsageLimit = (events: Record<string, unknown>[]): boolean =>
 
 const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 
+/** One run without anything that this program knows of it: what is sent, and the shape of the reply. */
+export interface WireRequest {
+  stdin: string;
+  schema: Record<string, unknown>;
+  model?: string;
+}
+export type WireOutcome =
+  { ok: true; reply: unknown; usage: LlmUsage | null } | { ok: false; reason: InferenceReason };
+
+export const wireRequest = (req: StructuredRequest, model?: string): WireRequest => ({
+  stdin: `${req.system}\n\n---\n${req.user}\n`,
+  schema: outputFormatFor(req.schema).wire,
+  ...(model ? { model } : {}),
+});
+/** The reply, checked against everything the request asked for. */
+export function fromWire(req: StructuredRequest, res: WireOutcome): CodexOutcome {
+  if (!res.ok) return res;
+  try {
+    const output = outputFormatFor(req.schema).restore(res.reply);
+    if (!req.schema.safeParse(output).success) return { ok: false, reason: 'invalid_result' };
+    return { ok: true, output, usage: res.usage };
+  } catch {
+    return { ok: false, reason: 'invalid_result' };
+  }
+}
+
 export async function executeCodex(
   req: StructuredRequest,
   opts: { run: CodexRunner; model?: string; timeoutMs: number; env: NodeJS.ProcessEnv },
 ): Promise<CodexOutcome> {
-  const format = outputFormatFor(req.schema);
+  return fromWire(req, await runWire(wireRequest(req, opts.model), { ...opts, req }));
+}
+export async function runWire(
+  wire: WireRequest,
+  opts: {
+    run: CodexRunner;
+    timeoutMs: number;
+    env: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+    /** What the child needs besides: where its sign-in is, and its only way out. */
+    also?: Record<string, string>;
+    req?: StructuredRequest;
+  },
+): Promise<WireOutcome> {
+  const { req } = opts;
   const dir = await mkdtemp(join(tmpdir(), 'wma-codex-'));
   try {
     const images: string[] = [];
-    for (const [i, img] of (req.images ?? []).entries()) {
+    for (const [i, img] of (req?.images ?? []).entries()) {
       const file = join(dir, `image-${i}.${EXT[img.mediaType]}`);
       await writeFile(file, Buffer.from(img.data, 'base64'), { mode: 0o600 });
       images.push(file);
     }
-    await writeFile(join(dir, 'schema.json'), JSON.stringify(format.wire), { mode: 0o600 });
+    await writeFile(join(dir, 'schema.json'), JSON.stringify(wire.schema), { mode: 0o600 });
     const res = await opts.run({
-      args: codexArgs(dir, opts.model, images),
-      stdin: `${req.system}\n\n---\n${req.user}\n`,
+      args: codexArgs(dir, wire.model, images),
+      stdin: wire.stdin,
       cwd: dir,
-      env: childEnvironment(opts.env),
+      env: { ...childEnvironment(opts.env), ...opts.also },
       timeoutMs: opts.timeoutMs,
-      signal: req.signal,
+      signal: opts.signal ?? req?.signal,
     });
     if (res.status === 'missing') return { ok: false, reason: 'executable_missing' };
     if (res.status !== 'exited') return { ok: false, reason: res.status };
@@ -198,9 +238,7 @@ export async function executeCodex(
     if (res.code !== 0) return { ok: false, reason: 'execution_failed' };
     try {
       const reply: unknown = JSON.parse(await readFile(join(dir, 'reply.json'), 'utf8'));
-      const output = format.restore(reply);
-      if (!req.schema.safeParse(output).success) return { ok: false, reason: 'invalid_result' };
-      return { ok: true, output, usage: readUsage(events) };
+      return { ok: true, reply, usage: readUsage(events) };
     } catch {
       return { ok: false, reason: 'invalid_result' };
     }

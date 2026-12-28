@@ -10,7 +10,8 @@
  *
  * `discover` is the one personal mode that reads outside: public job sources, for
  * the `discovery` service only. `apply` is the one that opens and sends an application form, for
- * the `applications` service only. Neither starts the API or the old worker.
+ * the `applications` service only. `read` is the one that has a model read public postings, for the
+ * `evaluation` and `codex` services only. None starts the API or the old worker.
  */
 
 export const LOCAL_CAPABILITIES = [
@@ -50,13 +51,18 @@ export type LocalCapability = (typeof LOCAL_CAPABILITIES)[number];
 export type ExternalCapability = (typeof EXTERNAL_CAPABILITIES)[number];
 export type Capability = LocalCapability | ExternalCapability;
 
-export const RUNTIME_MODES = ['record', 'discover', 'apply', 'legacy'] as const;
+export const RUNTIME_MODES = ['record', 'discover', 'apply', 'read', 'legacy'] as const;
 /** What a discovery run may do outside this machine. */
 export const DISCOVER_CAPABILITIES: readonly ExternalCapability[] = [
   'external_read',
   'lead_fetch',
   'scheduler_dispatch',
 ];
+/**
+ * What reading postings with a model may do. It has no way out of its own: only the service that
+ * runs the Codex CLI has one, and that service has nothing of the owner's but the sign-in.
+ */
+export const READ_CAPABILITIES: readonly ExternalCapability[] = ['model_call', 'cli_exec'];
 /** What sending an approved application may do. No mail, no account, no model, no terms. */
 export const APPLY_CAPABILITIES: readonly ExternalCapability[] = [
   'external_read',
@@ -147,9 +153,13 @@ export function resolveRuntime(env: Env, opts: { stopFlagPresent?: boolean } = {
   if (raw === 'record') {
     return { mode: 'record', instance: 'personal', stopped, capabilities: capabilityMap([]) };
   }
-  if (raw === 'discover' || raw === 'apply') {
+  if (raw === 'discover' || raw === 'apply' || raw === 'read') {
     if (!env.WMA_HOME) throw new RuntimeConfigError(`WMA_MODE=${raw} needs a personal WMA_HOME`);
-    const allowed = raw === 'apply' ? APPLY_CAPABILITIES : DISCOVER_CAPABILITIES;
+    const allowed = {
+      apply: APPLY_CAPABILITIES,
+      discover: DISCOVER_CAPABILITIES,
+      read: READ_CAPABILITIES,
+    }[raw];
     return {
       mode: raw,
       instance: 'personal',

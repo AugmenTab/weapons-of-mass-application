@@ -1,0 +1,225 @@
+import { and, count, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import type { InferenceReason } from '@wma/shared';
+import type { TenantHandle } from '../client';
+import { LedgerConflictError, LedgerValidationError } from '../ledger/errors';
+import {
+  inferenceCalls as calls,
+  inferenceOperations as ops,
+  inferencePermissions as perms,
+} from '../schema';
+import { withUserLock } from './locks';
+
+/**
+ * The owner's permission for live model calls, and a line for each one made. A permission is
+ * bounded in calls, in calls per day and in time, and ends for good when it is revoked, when
+ * credits are seen on the account, or when a backup is restored.
+ */
+export interface Permission {
+  id: string;
+  confirmed_at: Date;
+  model: string;
+  max_calls: number;
+  max_per_day: number;
+  expires_at: Date;
+  used: number;
+  used_today: number;
+}
+const DAY = 86_400_000;
+export const MOST_CALLS = 2000;
+export const MOST_DAYS = 14;
+
+const mine = (t: typeof calls | typeof perms | typeof ops, h: TenantHandle, userId: string) =>
+  and(eq(t.tenantId, h.tenantId), eq(t.userId, userId));
+
+/** The permission that holds now, with what was used of it. */
+export async function currentPermission(
+  h: TenantHandle,
+  userId: string,
+  now: Date,
+): Promise<Permission | null> {
+  return h.run(async (tx) => {
+    const [p] = await tx
+      .select()
+      .from(perms)
+      .where(and(mine(perms, h, userId), isNull(perms.endedAt)));
+    if (!p || p.expiresAt <= now) return null;
+    const used = async (since?: Date) =>
+      (
+        await tx
+          .select({ n: count() })
+          .from(calls)
+          .where(
+            and(
+              mine(calls, h, userId),
+              // A day's limit holds across permissions, so a new one does not start it again.
+              since ? gte(calls.startedAt, since) : eq(calls.permissionId, p.id),
+            ),
+          )
+      )[0]!.n;
+    return {
+      id: p.id,
+      confirmed_at: p.confirmedAt,
+      model: p.model,
+      max_calls: p.maxCalls,
+      max_per_day: p.maxPerDay,
+      expires_at: p.expiresAt,
+      used: await used(),
+      used_today: await used(new Date(now.getTime() - DAY)),
+    };
+  });
+}
+
+export async function givePermission(
+  h: TenantHandle,
+  userId: string,
+  input: { model: string; max_calls: number; max_per_day: number; days: number },
+  now: Date,
+): Promise<string> {
+  const whole = (n: number, most: number) => Number.isInteger(n) && n >= 1 && n <= most;
+  const bad = [
+    !whole(input.max_calls, MOST_CALLS) && 'max_calls',
+    !whole(input.max_per_day, input.max_calls) && 'max_per_day',
+    !whole(input.days, MOST_DAYS) && 'days',
+    !/^[a-z0-9][a-z0-9.-]{0,60}$/.test(input.model) && 'model',
+  ].filter((f): f is string => f !== false);
+  if (bad.length)
+    throw new LedgerValidationError(
+      bad.map((field) => ({ field, code: 'out_of_range', message: `${field} is not allowed.` })),
+    );
+  return withUserLock(h, userId, async (lh) => {
+    if (await currentPermission(lh, userId, now))
+      throw new LedgerConflictError(
+        'stale_revision',
+        'There is a permission already. End it first.',
+      );
+    await endPermission(lh, userId, 'expired', now);
+    return lh.run(async (tx) => {
+      const [row] = await tx
+        .insert(perms)
+        .values({
+          tenantId: h.tenantId,
+          userId,
+          confirmedAt: now,
+          model: input.model,
+          maxCalls: input.max_calls,
+          maxPerDay: input.max_per_day,
+          expiresAt: new Date(now.getTime() + input.days * DAY),
+        })
+        .returning();
+      return row!.id;
+    });
+  });
+}
+
+/** True when there was one to end. */
+export async function endPermission(
+  h: TenantHandle,
+  userId: string,
+  because: 'revoked' | 'expired' | 'credits_seen',
+  now: Date,
+): Promise<boolean> {
+  const rows = await h.run((tx) =>
+    tx
+      .update(perms)
+      .set({ endedAt: now, endedBecause: because })
+      .where(and(mine(perms, h, userId), isNull(perms.endedAt)))
+      .returning({ id: perms.id }),
+  );
+  return rows.length > 0;
+}
+
+/** Counts one call, before it is made. A reason when the permission allows none. */
+export async function takeCall(
+  h: TenantHandle,
+  userId: string,
+  call: { key: string; prompt: string; observation_id: string },
+  now: Date,
+): Promise<{ id: string } | { reason: InferenceReason }> {
+  return withUserLock(h, userId, async (lh) => {
+    const p = await currentPermission(lh, userId, now);
+    if (!p) return { reason: 'not_authorized' as const };
+    if (p.used >= p.max_calls || p.used_today >= p.max_per_day)
+      return { reason: 'limit_reached' as const };
+    return lh.run(async (tx) => {
+      const [row] = await tx
+        .insert(calls)
+        .values({
+          tenantId: h.tenantId,
+          userId,
+          permissionId: p.id,
+          key: call.key,
+          prompt: call.prompt,
+          observationId: call.observation_id,
+          model: p.model,
+          startedAt: now,
+        })
+        .returning();
+      return { id: row!.id };
+    });
+  });
+}
+export async function settleCall(
+  h: TenantHandle,
+  userId: string,
+  id: string,
+  r: { outcome: InferenceReason | 'done'; elapsed_ms: number },
+): Promise<void> {
+  await h.run((tx) =>
+    tx
+      .update(calls)
+      .set({ outcome: r.outcome, elapsedMs: Math.round(r.elapsed_ms) })
+      .where(and(mine(calls, h, userId), eq(calls.id, id))),
+  );
+}
+
+/** What the operator is shown: counts and codes only. */
+export async function inferenceStatus(h: TenantHandle, userId: string, now: Date) {
+  const permission = await currentPermission(h, userId, now);
+  return h.run(async (tx) => {
+    const [last] = await tx
+      .select()
+      .from(perms)
+      .where(mine(perms, h, userId))
+      .orderBy(desc(perms.confirmedAt))
+      .limit(1);
+    const byOutcome = await tx
+      .select({ outcome: sql<string>`coalesce(${calls.outcome}, 'broke_off')`, n: count() })
+      .from(calls)
+      .where(mine(calls, h, userId))
+      .groupBy(calls.outcome);
+    const [done] = await tx
+      .select({ at: calls.startedAt, model: calls.model })
+      .from(calls)
+      .where(and(mine(calls, h, userId), eq(calls.outcome, 'done')))
+      .orderBy(desc(calls.startedAt))
+      .limit(1);
+    const paused = await tx
+      .select({
+        reason: sql<string>`${ops.reason}`,
+        tried: sql<boolean>`${ops.attempts} > 0`,
+        n: count(),
+      })
+      .from(ops)
+      .where(and(mine(ops, h, userId), eq(ops.status, 'paused'), eq(ops.resumeRequested, false)))
+      .groupBy(ops.reason, sql`${ops.attempts} > 0`);
+    return {
+      permission,
+      ended: permission ? null : last ? (last.endedBecause ?? 'expired') : null,
+      calls: Object.fromEntries(byOutcome.map((r) => [r.outcome, r.n])),
+      last_done: done ?? null,
+      paused: paused.filter((p) => p.tried).map((p) => ({ reason: p.reason, count: p.n })),
+    };
+  });
+}
+
+/** The owner's word to try again everything that failed. Each gets one more attempt. */
+export async function resumeAll(h: TenantHandle, userId: string): Promise<number> {
+  const rows = await h.run((tx) =>
+    tx
+      .update(ops)
+      .set({ resumeRequested: true, updatedAt: sql`now()` })
+      .where(and(mine(ops, h, userId), eq(ops.status, 'paused'), sql`${ops.attempts} > 0`))
+      .returning({ key: ops.key }),
+  );
+  return rows.length;
+}

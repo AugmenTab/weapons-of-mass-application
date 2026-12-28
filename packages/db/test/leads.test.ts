@@ -433,7 +433,7 @@ describe('what the owner checked stands', () => {
     const v = await leads.getLead(o.handle, o.userId, l.id, deps);
     expect(v.sources[0]!.observations[0]!.extraction!.body.producer).toBe('plain-rules/1');
     const now = await judge(o, l.id);
-    expect([now.result.ruleset, now.result.action]).toEqual(['evaluation/8', 'review']);
+    expect([now.result.ruleset, now.result.action]).toEqual(['evaluation/9', 'review']);
   });
 });
 

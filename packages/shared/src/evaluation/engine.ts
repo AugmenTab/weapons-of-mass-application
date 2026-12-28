@@ -27,6 +27,7 @@ import {
 } from './extraction';
 import { blocksRole } from './decide';
 import { FORMS_READER, provenanceOf } from './forms';
+import { SEMANTIC_READER, semanticHolds, together } from './semantic';
 import { missingApprovals, type SkippedCheck } from './input';
 import { readingGaps, toCapture } from './capture';
 import { legacyPayArea, type PayArea } from './legacy-places';
@@ -56,6 +57,8 @@ export interface EvaluateInput {
   extractions: Readonly<Record<string, Extraction>>;
   /** Snapshots with facts newer than the ones above that the owner has not checked. */
   unchecked?: readonly string[];
+  /** What a model read, by snapshot. It only ever adds to what the rules read in the same text. */
+  semantic?: Readonly<Record<string, Extraction>>;
   profile: {
     as_of: string;
     items: SectionItems;
@@ -168,9 +171,10 @@ function readEvidence(r: Reader) {
   if (!x.reviewed) {
     // Drafts were left out before. From `evaluation/5` on, what is left here was read by rules.
     const byRules = since(r.ruleset, 5);
+    const byModel = x.producer === SEMANTIC_READER;
     r.add(
       'evidence',
-      byRules ? 'read_by_rules' : 'not_checked_by_owner',
+      byModel ? 'read_by_model' : byRules ? 'read_by_rules' : 'not_checked_by_owner',
       byRules ? 'note' : 'investigate',
       [],
       {
@@ -1199,12 +1203,33 @@ function checkedOnly(input: EvaluateInput, ruleset: EvaluationRuleset): Evaluate
   };
 }
 
+/**
+ * Adds what a model read to what the rules read in the same text. Runs after drafts were left out,
+ * so it never stands beside the owner's own facts, or beside a reading that does not count.
+ */
+function withSemantic(input: EvaluateInput, ruleset: EvaluationRuleset): EvaluateInput {
+  const extractions = { ...input.extractions };
+  const sources = input.sources.map((s) => ({
+    ...s,
+    observations: s.observations.map((o) => {
+      if (o.kind !== 'capture') return o;
+      const [rules, model] = [extractions[o.snapshot_id], input.semantic?.[o.snapshot_id]];
+      if (!rules || rules.reviewed || !model || !semanticHolds(o.text, model)) return o;
+      const x = together(o.text, rules, model);
+      extractions[o.snapshot_id] = x;
+      return toCapture(o, x, new Map(), ruleset);
+    }),
+  }));
+  return { ...input, extractions, sources };
+}
+
 /** `ruleset` is only given to compute a saved evaluation again. */
 export function evaluateLead(
   supplied: EvaluateInput,
   ruleset: EvaluationRuleset = EVALUATION_RULESET,
 ): EvaluationResult {
-  const input = ruleset === 'evaluation/1' ? supplied : checkedOnly(supplied, ruleset);
+  const checked = ruleset === 'evaluation/1' ? supplied : checkedOnly(supplied, ruleset);
+  const input = since(ruleset, 9) ? withSemantic(checked, ruleset) : checked;
   const strategy = strategyOf(input.lead);
   const { items, revisions } = input.profile;
   const policy = screeningPolicy(items.preferences, revisions.preferences ?? 'none');

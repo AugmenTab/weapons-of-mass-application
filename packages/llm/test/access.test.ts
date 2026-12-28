@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import * as llm from '../src';
 import { accessFrom, SNAPSHOT_MS, STATEMENT_MS, type AccessSnapshot } from '../src/access';
 
 const NOW = new Date('2026-12-21T12:00:00Z');
@@ -20,17 +19,17 @@ const billing = (s: AccessSnapshot | null, r: Parameters<typeof accessFrom>[1] =
   accessFrom(s, r, NOW).billing;
 
 describe('what an account report proves', () => {
-  it('is included use only when there is nothing to spend and nothing that buys more', () => {
+  it('has nothing to spend only when it says so and nothing buys more', () => {
     expect(accessFrom(seen(), off, NOW)).toEqual({
       login: 'chatgpt',
-      billing: 'included_only',
+      billing: 'no_credits',
       config: 'trusted',
     });
     expect(billing(seen({ hasCredits: false, unlimited: false, balance: null }))).toBe(
-      'included_only',
+      'no_credits',
     );
     expect(billing(seen({ hasCredits: false, unlimited: false, balance: '0.00' }))).toBe(
-      'included_only',
+      'no_credits',
     );
   });
 
@@ -76,9 +75,5 @@ describe('what an account report proves', () => {
     expect(accessFrom(seen(empty, null), off, NOW).login).toBe('unknown');
     const account = { account: { type: 'chatgpt', planType: 'plus' }, requiresOpenaiAuth: false };
     expect(accessFrom(seen(empty, null, { account }), off, NOW).config).toBe('overridden');
-  });
-
-  it('is not offered to the rest of the program', () => {
-    expect(Object.keys(llm)).not.toContain('accessFrom');
   });
 });

@@ -2598,3 +2598,60 @@ export const applicationEvents = pgTable(
     }),
   ],
 );
+
+/**
+ * The owner's permission to have a model read public postings: how much, how long, and what they
+ * said about their account. Only ever ended, never changed.
+ */
+export const inferencePermissions = pgTable(
+  'inference_permissions',
+  {
+    ...ownedBy(),
+    /** The owner confirmed that the account holds no credits and that automatic reload is off. */
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }).notNull(),
+    model: text('model').notNull(),
+    maxCalls: integer('max_calls').notNull(),
+    maxPerDay: integer('max_per_day').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+    endedBecause: text('ended_because'),
+  },
+  (t) => [
+    userRef(t),
+    unique('inference_permissions_tenant_id_key').on(t.tenantId, t.id),
+    uniqueIndex('inference_permissions_one_open')
+      .on(t.tenantId, t.userId)
+      .where(sql`${t.endedAt} is null`),
+    check('inference_permissions_limits_check', sql`${t.maxCalls} > 0 and ${t.maxPerDay} > 0`),
+  ],
+);
+
+/** Every call to the model, written before it is made, so that one that broke off counts too. */
+export const inferenceCalls = pgTable(
+  'inference_calls',
+  {
+    ...ownedBy(),
+    permissionId: uuid('permission_id').notNull(),
+    /** Which operation, see `inference_operations`. */
+    key: text('key').notNull(),
+    prompt: text('prompt').notNull(),
+    observationId: uuid('observation_id').notNull(),
+    model: text('model').notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    elapsedMs: integer('elapsed_ms'),
+    /** `done`, or a reason. Null while it runs, and for one that broke off. */
+    outcome: text('outcome'),
+  },
+  (t) => [
+    userRef(t),
+    index('inference_calls_when').on(t.tenantId, t.userId, t.startedAt),
+    foreignKey({
+      columns: [t.tenantId, t.permissionId],
+      foreignColumns: [inferencePermissions.tenantId, inferencePermissions.id],
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.observationId],
+      foreignColumns: [leadObservations.tenantId, leadObservations.id],
+    }),
+  ],
+);

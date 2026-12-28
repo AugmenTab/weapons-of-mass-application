@@ -1,0 +1,311 @@
+import { createHash } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import {
+  bears,
+  claimsOf,
+  confirmed,
+  passagesOf,
+  readForms,
+  readReply,
+  SEMANTIC_READER,
+  semanticHolds,
+  together,
+  uncoveredPassages,
+  type Annotation,
+  type Extraction,
+} from '../../src/evaluation';
+import { toCapture } from '../../src/evaluation/capture';
+import { evaluateLead } from '../../src/evaluation/engine';
+import { build, input, profile, why } from './post';
+
+/** Everything here is made up. Each reply is written in this file; no model is involved. */
+const text = (...lines: string[]) => ['Backend Engineer', ...lines].join('\n');
+type Entry = [string, { quote?: string; fact: object }[], string?];
+/** A reply for a text: what it says of the passages named, and nothing of the others. */
+function reply(t: string, entries: Entry[], alternatives: unknown[] = []) {
+  const passages = passagesOf(t);
+  return {
+    passages: entries.map(([words, facts, rest = 'all_cited']) => {
+      const n = passages.findIndex((p) => p.words === words) + 1;
+      if (!n) throw new Error(words);
+      return {
+        n,
+        facts: facts.map((f) => ({ quote: f.quote ?? words, fact: JSON.stringify(f.fact) })),
+        rest,
+      };
+    }),
+    alternatives,
+  };
+}
+const read = (t: string, entries: Entry[], hold = (_says: string, _words: string) => true) => {
+  const r = readReply(t, reply(t, entries))!;
+  const claims = claimsOf(t, r);
+  return {
+    r,
+    claims,
+    x: confirmed(
+      r,
+      claims,
+      claims.map((c) => hold(c.says, c.words)),
+    ),
+  };
+};
+const known = { state: 'stated', confidence: 'documented', sources: [] };
+/** An owner who takes no on-call work. */
+const OWNER = profile({
+  preferences: [
+    ...(profile().preferences as object[]),
+    { ...known, id: 'oc', kind: 'workload', what: 'on_call', limit: null, beyond: 'exclude' },
+  ],
+});
+const judge = (t: string, model?: Extraction, over: Partial<Extraction> = {}) => {
+  const made = build({ lines: ['x'] });
+  const x = { ...readForms(t), ...over };
+  const sha256 = createHash('sha256').update(t).digest('hex');
+  const supplied = { ...made.supplied, method: 'api' as const, text: t, sha256 };
+  const i = input({ lines: ['x'] }, { items: OWNER });
+  i.sources[0]!.observations = [toCapture(supplied, x, new Map())];
+  i.extractions = { [supplied.snapshot_id]: x };
+  if (model) i.semantic = { [supplied.snapshot_id]: model };
+  return evaluateLead(i);
+};
+const onCall = (value: number | null = null, obligation = 'required') => ({
+  fact: { kind: 'workload', what: 'on_call', value, obligation },
+});
+const REMOTE = 'Fully remote. Open to residents of any state.';
+const PAGER = 'Every other week the pager is yours.';
+
+describe('what a claim needs from its own words', () => {
+  const load = (what: string, value: number | null, obligation = 'required') =>
+    ({ kind: 'workload', what, value, obligation }) as unknown as Annotation;
+  const need = (needs: object, strength = 'required') =>
+    ({ kind: 'requirement', strength, needs }) as unknown as Annotation;
+  const years = (competency: string | null, months: number) =>
+    need({ test: 'experience', competency, months, wording: 'at_least' });
+  const pay = (min: string | null, max: string | null) =>
+    ({ kind: 'pay', min, max }) as unknown as Annotation;
+  it.each<[string, Annotation, boolean]>([
+    ['You carry the pager.', load('on_call', null), true],
+    ['You own what you build.', load('on_call', null), false],
+    ['There is no on-call.', load('on_call', null), false],
+    ['There is no on-call.', load('on_call', 0), true],
+    ['You are on call.', load('on_call', 0), false],
+    ['Expect 50 hours a week.', load('typical_hours', 50), true],
+    ['Expect 50 hours a week.', load('typical_hours', 5), false],
+    ['Expect 50 hours a week.', load('typical_hours', 55), false],
+    ['5+ years of Haskell', years('Haskell', 60), true],
+    ['five years of Haskell', years('Haskell', 60), true],
+    ['5+ years of Haskell', years('Haskell', 72), false],
+    ['5+ years of Haskell', years('Rust', 60), false],
+    ['Our company is 5 years old', years('Haskell', 60), false],
+    ['A degree is not required', need({ test: 'education', level: 'bachelor' }), false],
+    ['$90,000 to $145,000', pay('90000', '145000'), true],
+    ['$90k - $145k', pay('90000', '145000'), true],
+    ['$90,000 to $145,000', pay('90000', '155000'), false],
+    ['We use C++ and Go', { kind: 'technology', name: 'C++' } as Annotation, true],
+    ['We use C++ and Go', { kind: 'technology', name: 'C' } as Annotation, false],
+    [
+      'Do not use AI tools',
+      { kind: 'workflow', fact: 'ai_forbidden', value: 'yes' } as Annotation,
+      true,
+    ],
+    [
+      'We build AI tools',
+      { kind: 'workflow', fact: 'ai_forbidden', value: 'yes' } as Annotation,
+      false,
+    ],
+    [
+      'You work with great people',
+      { kind: 'workflow', fact: 'delegation_permitted', value: 'yes' } as Annotation,
+      false,
+    ],
+    ['See https://a.example', { kind: 'original_link' } as Annotation, false],
+  ])('%s', (quote, a, ok) => expect(bears(quote, a)).toBe(ok));
+});
+
+describe('a reply about a text', () => {
+  const t = text(REMOTE, PAGER, 'We like tea.');
+  it('gives facts with their places in the stored text', () => {
+    const { x } = read(t, [[PAGER, [onCall()]]]);
+    expect(x).toMatchObject({ method: 'model', producer: SEMANTIC_READER, reviewed: false });
+    const [at] = x.annotations[0]!.evidence;
+    expect(t.slice(at!.start, at!.end)).toBe(PAGER);
+    expect(semanticHolds(t, x)).toBe(true);
+  });
+  it.each<[string, unknown, string]>([
+    ['words that are not there', { quote: 'You are on call.', ...onCall() }, 'unsupported_claim'],
+    ['words of another passage', { quote: 'We like tea.', ...onCall() }, 'unsupported_claim'],
+    ['no words', { quote: ' ', ...onCall() }, 'unsupported_claim'],
+    ['words said twice', { quote: 'e', ...onCall() }, 'quote_repeated'],
+    ['a fact nobody knows', { fact: { kind: 'approve' } }, 'invalid_fact'],
+    ['a verdict', { fact: { ...onCall().fact, reviewed: true } }, 'invalid_fact'],
+    ['another number', onCall(12), 'words_do_not_say_it'],
+  ])('%s: the claim is dropped and the passage stays unread', (_n, f, why) => {
+    const { r, x } = read(t, [[PAGER, [f as { fact: object }], 'tasks']]);
+    expect(r.refused).toEqual({ [why]: 1 });
+    expect([x.annotations, x.ignored]).toEqual([[], []]);
+  });
+  it('one field given twice is refused, and so is what is no reply', () => {
+    const twice = reply(t, [[PAGER, [onCall()]]]);
+    twice.passages[0]!.facts[0]!.fact =
+      '{"kind":"workload","what":"on_call","value":null,"obligation":"optional","obligation":"required"}';
+    expect(readReply(t, twice)!.refused).toEqual({ invalid_fact: 1 });
+    for (const bad of [null, 'ok', {}, { passages: [] }, { ...twice, approved: true }])
+      expect(readReply(t, bad)).toBeNull();
+  });
+  it('a passage that does not exist, or a second word on one, counts for nothing', () => {
+    const good = reply(t, [[PAGER, [], 'tasks']]);
+    good.passages.push({ n: 99, facts: [], rest: 'tasks' }, { ...good.passages[0]! });
+    const r = readReply(t, good)!;
+    expect([r.refused, r.asides.length]).toEqual([{ no_such_passage: 1, passage_repeated: 1 }, 1]);
+  });
+  it('a lost half of "A or B" takes the other half with it', () => {
+    const line = 'Haskell or Rust.';
+    const u = text(line);
+    const skill = (c: string) => ({
+      quote: c,
+      fact: {
+        kind: 'requirement',
+        strength: 'required',
+        needs: { test: 'skill', competency: c, level: 'proficient' },
+      },
+    });
+    const both = [
+      {
+        strength: 'required',
+        members: [
+          { n: 2, fact: 1 },
+          { n: 2, fact: 2 },
+        ],
+      },
+    ];
+    const r = readReply(u, reply(u, [[line, [skill('Haskell'), skill('Rust')]]], both))!;
+    const claims = claimsOf(u, r);
+    expect(confirmed(r, claims, [true, true]).groups).toHaveLength(1);
+    expect(confirmed(r, claims, [true, false]).annotations).toEqual([]);
+    const lost = [
+      {
+        strength: 'required',
+        members: [
+          { n: 2, fact: 1 },
+          { n: 2, fact: 7 },
+        ],
+      },
+    ];
+    expect(
+      readReply(u, reply(u, [[line, [skill('Haskell'), skill('Rust')]]], lost))!.annotations.map(
+        (a) => a.id,
+      ),
+    ).toEqual(['m1']);
+  });
+});
+
+describe('what a passage set aside needs', () => {
+  const left = (t: string, x: Extraction) =>
+    uncoveredPassages(t, together(t, readForms(t), x)).map((r) => t.slice(r.start, r.end));
+  it('one that nobody mentions, or that is unclear, stays unread', () => {
+    const t = text(REMOTE, 'We like tea.', 'We dance.');
+    const { x } = read(t, [['We dance.', [], 'unclear']]);
+    expect(left(t, x)).toEqual(['We like tea.', 'We dance.']);
+  });
+  it('one with a word that often carries a condition is asked about again', () => {
+    const travel = 'Our team meets for a week of travel twice a year.';
+    const t = text(REMOTE, 'We like tea.', travel);
+    const entries: Entry[] = [
+      ['We like tea.', [], 'about_company'],
+      [travel, [], 'about_company'],
+    ];
+    const { claims, x } = read(t, entries, () => false);
+    expect(claims.map((c) => c.words)).toEqual([travel]);
+    expect(left(t, x)).toEqual([travel]);
+  });
+  it('words left over beside a fact are not covered by it', () => {
+    const line = 'Bachelor degree, and you live within 30 miles of Fargo.';
+    const t = text(REMOTE, line);
+    const degree = {
+      quote: 'Bachelor degree',
+      fact: {
+        kind: 'requirement',
+        strength: 'required',
+        needs: { test: 'education', level: 'bachelor', field: null },
+      },
+    };
+    expect(left(t, read(t, [[line, [degree]]]).x)).toEqual([
+      ', and you live within 30 miles of Fargo.',
+    ]);
+  });
+});
+
+describe('what it does to an evaluation', () => {
+  const t = text('Company: Juniper Example', REMOTE, PAGER, 'We like tea.');
+  const all: Entry[] = [
+    [PAGER, [onCall()]],
+    ['We like tea.', [], 'about_company'],
+  ];
+  it('a duty that the rules cannot read rules the job out, with its words', () => {
+    expect(judge(t).action).toBe('review');
+    const r = judge(t, read(t, all).x);
+    expect(r.action).toBe('reject');
+    const f = r.sources[0]!.findings.find((q) => q.effect === 'reject')!;
+    expect(t.slice(f.evidence[0]!.start, f.evidence[0]!.end)).toBe(PAGER);
+    expect(r.sources[0]!.findings.map((q) => q.code)).toContain('read_by_model');
+  });
+  const harmless = text(
+    'Company: Juniper Example',
+    REMOTE,
+    'Terms',
+    '- No on-call',
+    'We like tea.',
+  );
+  it('clears a job only when nothing is left unread', () => {
+    expect(judge(harmless).action).toBe('review');
+    const whole = read(harmless, [['We like tea.', [], 'about_company']]);
+    expect([judge(harmless, whole.x).action, why(judge(harmless, whole.x))]).toEqual([
+      'continue',
+      [],
+    ]);
+    expect(judge(harmless, read(harmless, [['We like tea.', [], 'unclear']]).x).action).toBe(
+      'review',
+    );
+  });
+  it('the title of another trade is not cleared because no line warns of it', () => {
+    // An accounting manager was once cleared, since none of the words looked for were there.
+    const other = 'You run the monthly close and the books of three entities.';
+    const a = ['Accounting Manager', 'Company: Juniper Example', REMOTE, other].join('\n');
+    expect(judge(a).action).not.toBe('continue');
+    const silent = read(a, []);
+    expect(judge(a, silent.x).action).not.toBe('continue');
+  });
+  it('disagreement with the rules is not settled in favour of either', () => {
+    const u = text(
+      'Location: Hybrid - Fargo, ND',
+      'You can do this job from your kitchen in any state.',
+    );
+    const line = 'You can do this job from your kitchen in any state.';
+    const place = {
+      fact: { kind: 'location', mode: 'unspecified', residence: { rule: 'anywhere_us' } },
+    };
+    expect(judge(u, read(u, [[line, [place]]]).x).action).not.toBe('continue');
+  });
+  it('changed words, a changed reading or an owner who read it leave it out', () => {
+    const { x } = read(t, all);
+    const moved = {
+      ...x,
+      annotations: x.annotations.map((a) => ({ ...a, evidence: [{ start: 0, end: 7 }] })),
+    };
+    for (const bad of [
+      moved as Extraction,
+      { ...x, producer: 'posting-model/0' },
+      { ...x, completeness: 'complete' as const },
+      { ...x, method: 'manual' as const },
+    ])
+      expect(judge(t, bad).action).toBe('review');
+    expect(judge(t, x, { reviewed: true }).action).not.toBe('reject');
+  });
+  it('a fact both found in the same words counts once', () => {
+    const u = text(REMOTE, 'Participate in our on-call rotation.');
+    const { x } = read(u, [['Participate in our on-call rotation.', [onCall()]]]);
+    const both = together(u, readForms(u), x);
+    expect(both.annotations.filter((a) => a.kind === 'workload')).toHaveLength(1);
+  });
+});

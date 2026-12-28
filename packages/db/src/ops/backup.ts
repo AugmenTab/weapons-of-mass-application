@@ -679,6 +679,10 @@ export async function restoreInto(
   // What was approved before the backup may have been sent since, and this copy cannot know.
   for (const t of ['application_authorizations', 'application_grants'])
     await sql(`update ${t} set revoked_at = now() where revoked_at is null`);
+  // A copy may hold leads whose texts were sent since, and counts its calls from an earlier day.
+  await sql(
+    `update inference_permissions set ended_at = now(), ended_because = 'restored' where ended_at is null`,
+  );
   await endAllSessions(to.url);
   const secret = newOwnerSecret();
   writePrivateFile(paths.ownerSecretFile, secret + '\n');

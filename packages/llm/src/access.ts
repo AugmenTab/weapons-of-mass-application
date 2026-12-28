@@ -3,12 +3,13 @@ import type { CodexAccess } from './client';
 
 /**
  * Works out from what Codex reports about the signed-in account whether a run could cost money.
- * Nothing calls this yet. Asking Codex means using the owner's sign-in, which no mode permits, so
- * `unverifiedAccess` stays the production answer. See docs/personal/inference.md.
  *
  * Codex has no switch that refuses credits. It does say, before a run, whether the account holds
- * any. With none, and with automatic reload off, there is nothing it could spend. Field names are
- * those of `account/read` and `account/rateLimits/read` in codex-cli 0.157.0.
+ * any. With none, and with automatic reload off, there is nothing it could spend at that moment.
+ * That is no proof: OpenAI may add promotional credits by itself. The owner accepted this rest on
+ * December 27, 2026, on the condition that it is asked before every call and that any credit stops
+ * the work. Field names are those of `account/read` and `account/rateLimits/read` in codex-cli
+ * 0.157.0.
  */
 export interface AccessSnapshot {
   /** The reply to `account/read`. */
@@ -80,7 +81,7 @@ export function accessFrom(
     spendable || stated?.automatic_reload === 'on'
       ? 'overflow_possible'
       : proven
-        ? 'included_only'
+        ? 'no_credits'
         : 'unknown';
   return { login, billing, config };
 }

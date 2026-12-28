@@ -1,87 +1,170 @@
-import { leads, operationStore, verification, type TenantHandle } from '@wma/db';
-import { readLead, type StructuredLlm } from '@wma/llm';
-import { InferenceDeniedError, type InferenceReport } from '@wma/shared';
+import {
+  inference,
+  leads,
+  operationStore,
+  verification,
+  type leads as Leads,
+  type TenantHandle,
+} from '@wma/db';
+import { createLiveClient, readPosting, type CodexPort, type StructuredLlm } from '@wma/llm';
+import type { InferenceReason } from '@wma/shared';
 
 /**
- * Has a model propose facts for the postings that rules could not read in full. No command calls
- * this: no mode permits a model, and the gate refuses live calls anyway, so it runs in tests only.
- * What comes back is kept as an unchecked draft. It never clears, rejects or verifies anything.
- *
- * The model is sent one posting at a time and nothing else: no profile, rules, history or notes.
+ * Has Codex read the postings that rules could not read in full, and evaluates each again with what
+ * it found. What it reads are facts with their words. The owner's rules are applied here, on this
+ * machine, and Codex never sees them.
  */
 export interface SemanticRun {
-  /** Processes started. A reply that was kept from an earlier run starts none. */
-  calls: number;
-  elapsed_ms: number;
-  /** How many texts ended which way. Codes only. */
+  /** Texts looked at, and what became of them. Codes only. */
   outcomes: Record<string, number>;
-  /** Why the rest was left for later, or null when every text was looked at. */
+  /** What an evaluation said before and after, such as `review > reject`. */
+  changes: Record<string, number>;
+  leads: { id: string; before: string; after: string; facts: number }[];
+  claims: number;
+  held: number;
+  /** Why the rest was left for later, or null when every open posting was looked at. */
   ended: string | null;
 }
 
 /** Longer than any posting seen. More is not sent. */
 const MAX_TEXT = 40_000;
-/** What went wrong with one reply. Anything else would go wrong with the next text too. */
-const THIS_TEXT_ONLY = new Set<string>(['invalid_result', 'unsupported_claim']);
 
-export async function proposeFacts(
+/** The client for one text: its calls are counted against the owner's permission and tied to it. */
+export function liveClient(
   h: TenantHandle,
   userId: string,
-  llm: StructuredLlm,
-  leadIds: string[],
-  options: { most?: number; stopped?: () => boolean; signal?: AbortSignal } = {},
-): Promise<SemanticRun> {
-  const run: SemanticRun = { calls: 0, elapsed_ms: 0, outcomes: {}, ended: null };
-  const add = (code: string) => (run.outcomes[code] = (run.outcomes[code] ?? 0) + 1);
-  const operations = operationStore(h, userId);
-  let report: InferenceReport | null = null;
-  const counted: StructuredLlm = {
-    model: llm.model,
-    async generateStructured(request) {
-      report = null;
-      try {
-        const r = await llm.generateStructured({ ...request, signal: options.signal });
-        run.calls += r.calls ?? 1;
-        run.elapsed_ms += r.elapsed_ms ?? 0;
-        return r;
-      } catch (e) {
-        if (e instanceof InferenceDeniedError) {
-          report = e.report;
-          run.calls += e.report.calls;
-          // The report counts all attempts, so time is only added for one made just now.
-          if (e.report.calls && e.report.attempts === 1) run.elapsed_ms += e.report.elapsed_ms;
-        }
-        throw e;
-      }
+  port: CodexPort,
+  model: string,
+  observationId: string,
+  now: () => Date,
+): StructuredLlm {
+  let call: string | null = null;
+  return createLiveClient(
+    port,
+    {
+      async statement() {
+        const p = await inference.currentPermission(h, userId, now());
+        // It names the model too, so another permission does not carry a client over.
+        return p && p.model === model ? { automatic_reload: 'off', said_at: p.confirmed_at } : null;
+      },
+      async take(key, prompt) {
+        const r = await inference.takeCall(
+          h,
+          userId,
+          { key, prompt, observation_id: observationId },
+          now(),
+        );
+        if ('reason' in r) return r.reason;
+        call = r.id;
+        return null;
+      },
+      async settle({ reason, elapsed_ms }) {
+        if (call)
+          await inference.settleCall(h, userId, call, { outcome: reason ?? 'done', elapsed_ms });
+        call = null;
+      },
+      async credits() {
+        await inference.endPermission(h, userId, 'credits_seen', now());
+      },
     },
+    { model, now },
+  );
+}
+
+export async function readOpenPostings(
+  h: TenantHandle,
+  userId: string,
+  client: (observationId: string) => StructuredLlm,
+  options: {
+    today: string;
+    deps: Leads.LeadDeps;
+    /** At most this many postings, and no new one after this moment. */
+    most: number;
+    until?: Date;
+    only?: string;
+    stopped?: () => boolean;
+    signal?: AbortSignal;
+  },
+): Promise<SemanticRun> {
+  const run: SemanticRun = {
+    outcomes: {},
+    changes: {},
+    leads: [],
+    claims: 0,
+    held: 0,
+    ended: null,
   };
-  for (const leadId of leadIds) {
-    for (const t of await leads.unreadTexts(h, userId, leadId)) {
+  const add = (to: Record<string, number>, code: string) => (to[code] = (to[code] ?? 0) + 1);
+  const { deps, today } = options;
+  const operations = operationStore(h, userId);
+  let read = 0;
+  const open = await leads.openLeads(h, userId, deps);
+  if (options.only && !open.some((l) => l.id === options.only))
+    return { ...run, ended: 'not_open' };
+  for (const lead of open) {
+    if (options.only && lead.id !== options.only) continue;
+    const texts = await leads.unreadTexts(h, userId, lead.id);
+    if (!texts.length) continue;
+    for (const t of texts) await leads.readByRules(h, userId, t.basis.observation_id);
+    // Rules or a profile that changed since may have settled it. Then nothing is sent.
+    const before = await leads.evaluate(h, userId, lead.id, today, deps);
+    if (before.effective.action !== 'review') {
+      add(run.outcomes, 'settled_by_rules');
+      continue;
+    }
+    let facts = 0;
+    let kept = false;
+    for (const t of texts) {
       if (options.stopped?.() || options.signal?.aborted) return { ...run, ended: 'stopped' };
-      if (run.calls >= (options.most ?? 20)) return { ...run, ended: 'enough_for_now' };
+      if (read >= options.most) return { ...run, ended: 'enough_for_now' };
+      if (options.until && deps.now() >= options.until) return { ...run, ended: 'out_of_time' };
       if (t.text.length > MAX_TEXT) {
-        add('too_long');
+        add(run.outcomes, 'too_long');
         continue;
       }
-      const read = await readLead(counted, t.text, operations);
-      if (!read.ok) {
-        const r = report as InferenceReport | null;
-        // It failed before and waits for the owner. That says nothing about the next text.
-        if (r && r.calls === 0 && r.attempts > 0) {
-          add('waiting');
-          continue;
-        }
-        add(read.reason);
-        if (THIS_TEXT_ONLY.has(read.reason)) continue;
-        return { ...run, ended: read.reason };
+      read++;
+      const llm = client(t.basis.observation_id);
+      let waits = false;
+      const watched: StructuredLlm = {
+        model: llm.model,
+        generateStructured: async (req) => {
+          try {
+            return await llm.generateStructured(req);
+          } catch (e) {
+            const r = (e as { report?: { calls: number; attempts: number } }).report;
+            // It failed before and waits for the owner. That says nothing about the next text.
+            waits = r !== undefined && r.calls === 0 && r.attempts > 0;
+            throw e;
+          }
+        },
+      };
+      const got = await readPosting(watched, t.text, { operations, signal: options.signal });
+      if (!got.ok) {
+        add(run.outcomes, waits ? 'waiting' : got.reason);
+        const here: InferenceReason[] = ['invalid_result'];
+        if (waits || here.includes(got.reason)) continue;
+        // Anything else would go wrong with the next text too.
+        return { ...run, ended: got.reason };
       }
+      run.claims += got.claims;
+      run.held += got.held;
+      for (const [k, n] of Object.entries(got.refused))
+        run.outcomes[`refused.${k}`] = (run.outcomes[`refused.${k}`] ?? 0) + n;
       try {
-        add(await leads.saveProposal(h, userId, t.basis, read.extraction));
+        const saved = await leads.saveSemantic(h, userId, t.basis, got.extraction);
+        add(run.outcomes, saved);
+        kept ||= saved === 'saved';
+        facts += got.extraction.annotations.length;
       } catch (e) {
         if (!(e instanceof verification.SupersededError)) throw e;
-        add('text_changed');
+        add(run.outcomes, 'text_changed');
       }
     }
+    if (!kept) continue;
+    const after = await leads.evaluate(h, userId, lead.id, today, deps);
+    const [b, a] = [before.effective.action, after.effective.action];
+    add(run.changes, `${b} > ${a}`);
+    run.leads.push({ id: lead.id, before: b, after: a, facts });
   }
   return run;
 }

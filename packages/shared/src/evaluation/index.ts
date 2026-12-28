@@ -10,6 +10,7 @@ export {
   type FormsReader,
   type Provenance,
 } from './forms';
+export * from './semantic';
 export * from './pilot';
 export type * from './requirements';
 export * from './result';
