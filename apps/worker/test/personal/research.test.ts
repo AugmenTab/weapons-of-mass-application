@@ -18,7 +18,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 function reader(
   pages: Record<string, () => Response>,
-  over: { stopped?: boolean; requests?: number } = {},
+  over: { stopped?: boolean; requests?: number; lookup?: (h: string) => string[] } = {},
 ) {
   const sent: string[] = [];
   const waits: number[] = [];
@@ -37,6 +37,7 @@ function reader(
         clock += ms;
       },
       stopped: () => over.stopped ?? false,
+      lookup: async (h) => (over.lookup ?? (() => ['93.184.216.34']))(h),
     },
     { requests: over.requests ?? 20, gap_ms: 1000 },
   );
@@ -54,6 +55,14 @@ describe('robots.txt', () => {
     ['/a/b.pdf', false],
     ['/a/b.pdf?x', true],
   ])('%s: %s', (path, may) => expect(robotsAllow(FILE, path)).toBe(may));
+  it('is quick with a pattern made to be slow, and takes an empty name for nobody', () => {
+    const slow = `User-agent: *\nDisallow: /${'*a'.repeat(40)}b`;
+    expect(robotsAllow(slow, `/${'a'.repeat(5000)}`)).toBe(true);
+    expect(robotsAllow(slow, `/${'a'.repeat(5000)}b`)).toBe(false);
+    expect(robotsAllow('User-agent:\nAllow: /\n\nUser-agent: *\nDisallow: /', '/x')).toBe(false);
+    expect(robotsAllow('User-agent: *\nDisallow: /a*b$', '/ab')).toBe(false);
+    expect(robotsAllow('User-agent: *\nDisallow: /ab*b$', '/ab')).toBe(true);
+  });
   it('puts rules for this reader before those for everybody', () => {
     const named = 'User-agent: *\nDisallow:\n\nUser-agent: woma-personal-reader\nDisallow: /';
     expect(robotsAllow(named, '/about')).toBe(false);
@@ -70,6 +79,48 @@ describe('collecting a page', () => {
     expect(r.waits).toEqual([1000]);
     await r.read(PAGE);
     expect(r.sent.filter((u) => u === ROBOTS)).toHaveLength(1);
+  });
+  it('asks nothing of a name that leads inside, by whatever way it got there', async () => {
+    const inner = 'https://inner.example/admin';
+    for (const ip of [
+      '10.0.0.5',
+      '127.0.0.1',
+      '169.254.1.1',
+      '100.64.0.1',
+      '::1',
+      'fd00::1',
+      '::ffff:10.0.0.5',
+      '2002:a00:5::',
+    ]) {
+      const r = reader(
+        { [PAGE]: () => to(inner) },
+        { lookup: (h) => (h.startsWith('inner') ? ['93.184.216.34', ip] : ['93.184.216.34']) },
+      );
+      expect(await r.read(PAGE)).toMatchObject({ ok: false, failure: 'refused' });
+      expect(r.sent.some((u) => u.includes('inner'))).toBe(false);
+    }
+    const open = reader({ [PAGE]: () => html() }, { lookup: () => ['2606:2800:220:1::1'] });
+    expect((await open.read(PAGE)).ok).toBe(true);
+    const nowhere = reader({ [PAGE]: () => html() }, { lookup: () => [] });
+    expect((await nowhere.read(PAGE)).ok).toBe(false);
+    expect(nowhere.sent).toEqual([]);
+  });
+  it('follows rules that moved, and reads nothing when they cannot be found', async () => {
+    const www = 'https://www.hazel.example/robots.txt';
+    const page = { [PAGE]: () => html(), [ROBOTS]: () => to(www) };
+    const shut = () => new Response('User-agent: *\nDisallow: /');
+    expect(await reader({ ...page, [www]: shut }).read(PAGE)).toMatchObject({ failure: 'robots' });
+    expect((await reader(page).read(PAGE)).ok).toBe(true);
+    const round = reader({ [PAGE]: () => html(), [ROBOTS]: () => to(ROBOTS) });
+    expect(await round.read(PAGE)).toMatchObject({ failure: 'robots' });
+  });
+  it('takes a broken redirect for a failure, and keeps no key from an address', async () => {
+    expect(await reader({ [PAGE]: () => to('https://') }).read(PAGE)).toMatchObject({
+      failure: 'unavailable',
+    });
+    const long = 'https://hazel.example/y?access_token=Zm9vYmFyYmF6cXV4MTIzNDU2';
+    const got = await reader({ [PAGE]: () => to(long), [long]: () => html() }).read(PAGE);
+    expect(got).toMatchObject({ ok: true, final_url: 'https://hazel.example/y' });
   });
   it('masks what looks like a key, as every text that is kept', async () => {
     const key = 'Zm9vYmFyYmF6cXV4MTIzNDU2';

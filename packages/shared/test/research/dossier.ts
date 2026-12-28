@@ -74,7 +74,7 @@ export const dossier = (statements: Statement[] = [say(), NO_SALE], over = {}): 
   sources: [
     source('s1', 'employer', 'about', 'https://juniper.example/about'),
     source('s2', 'employer', 'privacy', 'https://juniper.example/privacy'),
-    source('s3', 'reference_work', 'encyclopedia', 'https://works.example.org/juniper'),
+    source('s3', 'reference_work', 'encyclopedia', 'https://works.example/juniper'),
     source('s4', 'press', 'article', 'https://news.example.org/juniper'),
   ],
   statements,

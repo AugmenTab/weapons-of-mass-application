@@ -177,7 +177,8 @@ describe('the five results', () => {
       standard(),
       'Labs',
     );
-    expect([other.result, codes(other.noted)]).toEqual(['adequate', ['denied', 'other_division']]);
+    // It shows nothing about this unit, and does not clear it either.
+    expect([other.result, codes(other.reasons)]).toEqual(['ambiguous', ['other_division']]);
   });
 });
 
@@ -209,6 +210,21 @@ describe('insufficient: finding nothing is no result by itself', () => {
       'not_covered:record',
     ]);
     expect(missing(dossier([say()]))).toEqual(['not_covered:personal_data']);
+  });
+  it('when two pages come from one publisher', () => {
+    const d = dossier();
+    d.sources[2] = { ...d.sources[2]!, final_url: 'https://en.works.example/juniper' };
+    d.sources[3] = { ...d.sources[3]!, final_url: 'https://de.works.example/juniper' };
+    expect(missing(d)).toEqual(['few_independent_pages']);
+    d.sources[2] = { ...d.sources[2]!, final_url: 'https://www.first.co.uk/juniper' };
+    d.sources[3] = { ...d.sources[3]!, final_url: 'https://www.second.co.uk/juniper' };
+    expect(go(d).result).toBe('adequate');
+  });
+  it('when what is stated is over, or hardly matters', () => {
+    for (const over of [{ period: 'discontinued' }, { weight: 'minor' }] as const)
+      expect(missing(dossier([say(over), NO_SALE]))).toEqual(['not_covered:business']);
+    const minor = dossier([say(), { ...NO_SALE, weight: 'minor' }]);
+    expect(go(minor).result).toBe('adequate');
   });
   it('when nobody else shows who the employer is', () => {
     const d = dossier();

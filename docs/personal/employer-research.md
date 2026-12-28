@@ -32,6 +32,7 @@ An empty search, a failed page, a search result, or a word that did not occur ar
 - A page from which the reader quoted words that are not there does not count.
 - Who the employer is has to be shown by somebody else's page that names it and names or links to its domain.
 - If a source names a parent, the parent has to be looked at too.
+- A page counts for whoever runs the site it ends on. Two pages of one site are one publisher.
 - Investors, partners and customers are neither the employer nor independent.
 - Being regulated, answering a subpoena, a rule that keeps certain customers out, and one customer among many are noted and are no connection.
 
@@ -63,7 +64,7 @@ In the settings ([discovery.md](discovery.md#settings)), for one employer:
 
 `publisher` is `employer`, `parent`, `interested`, `government`, `reference_work`, `press` or `civil_society`. A page on the employer's own domains is by the employer, and no other is. Up to 24 pages.
 
-The collector asks for `robots.txt` first and keeps to it, waits between requests, follows at most four redirects, signs in nowhere and works around no refusal. It opens only public `https` addresses and no job board. Addresses of people and anything that looks like a key are masked before a page is stored.
+The collector asks for `robots.txt` first and keeps to it, waits between requests, follows at most four redirects, signs in nowhere and works around no refusal. It opens only `https` addresses that lead to the public internet, and no job board. Addresses of people and anything that looks like a key are masked before a page is stored.
 
 ## A standard
 
@@ -92,7 +93,7 @@ The collector asks for `robots.txt` first and keeps to it, waits between request
 - `counts` are activities the principle is about, and `shown_at` how large a part they have to be. `by_itself` lists connections that show it whatever the job is; for any other than its own activity or purpose you are asked whether the job takes part.
 - `asks` are always your call. `watches` only where the employer lives by it.
 - `always_asks` are connections worth a question even when small or past, such as a gift. Left out, all of them are.
-- `needs` say what has to be known. `statement`: the pages have to say it. `reading`: these kinds of page have to have been read in full, and may be silent.
+- `needs` say what has to be known. `statement`: the pages have to say it, as it is today. `reading`: these kinds of page have to have been read in full, and may be silent.
 
 ## Limits
 

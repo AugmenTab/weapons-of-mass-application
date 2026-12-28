@@ -109,6 +109,65 @@ describe('having a model describe an employer', () => {
       expect(r).toMatchObject({ held: 0 });
     }
   });
+  it('lets nothing in a claim that was not confirmed make it matter less', async () => {
+    const small = {
+      connection: 'incidental_customer',
+      entity: 'subsidiary',
+      division: 'Shops',
+      period: 'historical',
+    };
+    const r = await go(model(reply([claim(small)]), () => 'no'));
+    expect(r.ok && r.dossier.statements).toMatchObject([
+      { connection: 'own_activity', entity: 'employer', division: null, period: 'unresolved' },
+    ]);
+    const held = await go(model(reply([claim(small)])));
+    expect(held.ok && held.dossier.statements).toMatchObject([small]);
+  });
+  it('does not count a page as read when there was no room for what it says', async () => {
+    const lines = Array.from({ length: 3 }, (_, p) =>
+      Array.from({ length: 110 }, (_, i) => `Hazel tool ${p} number ${i} is sold.`),
+    );
+    const far = 'x'.repeat(54_000);
+    const texts = Object.fromEntries(
+      lines.map((l, i) => [`s${i + 1}`, `${l.join(' ')}\n\n${far}`]),
+    );
+    const sources = ['s1', 's2', 's3'].map((id) => ({ ...source('s1', 'employer'), id }));
+    let n = 0;
+    const llm: StructuredLlm = {
+      model: 'm-1',
+      generateStructured: async (req) => {
+        if (!req.prompt.startsWith('employer-read'))
+          return {
+            output: { answers: req.user.split('\n').map((_, i) => ({ n: i + 1, holds: 'yes' })) },
+            usage: null,
+          };
+        const page = /<page id="(s\d)"/.exec(req.user)![1]!;
+        const own = lines[Number(page[1]) - 1]!;
+        n++;
+        return {
+          output: reply(
+            own.map((quote) => claim({ page, quote })),
+            { identity: [] },
+          ),
+          usage: null,
+        };
+      },
+    };
+    const r = await readEmployer(llm, { ...COLLECTED, sources }, texts);
+    expect(n).toBe(3);
+    expect(r.ok && r.dossier.statements).toHaveLength(300);
+    expect(r.ok && r.dossier.sources.map((s) => s.ok && s.read_in_full)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
+  it('takes no words from the list of links below a page', async () => {
+    const quote = '[Links to: hazel.example';
+    const texts = { ...TEXTS, s2: `A page about spoons.\n\n${quote}, spoons.example]` };
+    const r = await go(model(reply([], { identity: [{ page: 's2', quote }] })), COLLECTED, texts);
+    expect(r.ok && r.dossier.identity).toEqual([]);
+  });
   it('does not count a page as read when words were made up about it', async () => {
     const made = [claim(), claim({ quote: 'Hazel makes rockets.' })];
     const r = await go(model(reply(made)));

@@ -1,5 +1,6 @@
+import { lookup } from 'node:dns/promises';
 import { existsSync } from 'node:fs';
-import { createDb, discovery } from '@wma/db';
+import { createDb, discovery, verification } from '@wma/db';
 import {
   appConnection,
   inCompose,
@@ -66,21 +67,32 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
     if (command === 'research') {
       const due = await dueEmployers(handle, owner.userId, settings.employers, new Date());
       if (!due.length) out('nothing to collect: no employer has pages set up that are due');
+      let bad = false;
       for (const e of due) {
         const r = await gatherEmployer(handle, owner.userId, e, {
           fetch,
+          lookup: async (name) => (await lookup(name, { all: true })).map((a) => a.address),
           now: () => new Date(),
           sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
           stopped: stoppedNow,
+        }).catch((x: unknown) => {
+          // One employer that cannot be kept does not hold up the others.
+          if (x instanceof verification.DossierError) return x;
+          throw x;
         });
+        if (r instanceof Error) {
+          bad = true;
+          out(`${e.name}: nothing was kept, ${r.message}`);
+          continue;
+        }
         if (r.stopped) {
           out('stopped; nothing was kept for this employer');
           return 1;
         }
-        const bad = Object.entries(r.failed).map(([k, n]) => `, ${n} ${k.replaceAll('_', ' ')}`);
-        out(`${e.name}: ${r.read} pages${bad.join('')}`);
+        const not = Object.entries(r.failed).map(([k, n]) => `, ${n} ${k.replaceAll('_', ' ')}`);
+        out(`${e.name}: ${r.read} pages${not.join('')}`);
       }
-      return 0;
+      return bad ? 1 : 0;
     }
     const zone = settings.timezone ?? at.timezone;
     const r = await runDiscovery(

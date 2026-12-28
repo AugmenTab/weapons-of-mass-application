@@ -99,6 +99,11 @@ describe('employer research in a decision', () => {
     expect(go(research(), rest).outcome).toBe('verified');
     const doubted = [...rest, rec('identity', 'press', { organization_id: ORG, says: 'doubtful' })];
     expect(go(research(), doubted).outcome).toBe('review');
+    // The page that was read first decides how old it is, and none is read before its time.
+    const aged = dossier();
+    aged.sources[2] = { ...aged.sources[2]!, retrieved_at: '2026-06-01T10:00:00.000Z' };
+    expect(go(research(aged), rest).outcome).toBe('review');
+    expect(go(research(dossier(undefined, { as_of: '2026-12-24' })), rest).outcome).toBe('review');
     const other = dossier();
     other.employer.domain = 'other.example';
     expect(go(research(other), rest).outcome).toBe('review');

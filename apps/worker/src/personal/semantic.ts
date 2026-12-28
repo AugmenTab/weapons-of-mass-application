@@ -26,6 +26,27 @@ export interface SemanticRun {
   ended: string | null;
 }
 
+/** A client that also says whether a failure was an old one: then nothing was asked this time. */
+export function watched(llm: StructuredLlm): { llm: StructuredLlm; waits: () => boolean } {
+  let waits = false;
+  return {
+    waits: () => waits,
+    llm: {
+      model: llm.model,
+      generateStructured: async (req) => {
+        try {
+          return await llm.generateStructured(req);
+        } catch (e) {
+          const r = (e as { report?: { calls: number; attempts: number } }).report;
+          // It failed before and waits for the owner. That says nothing about the next text.
+          waits = r !== undefined && r.calls === 0 && r.attempts > 0;
+          throw e;
+        }
+      },
+    },
+  };
+}
+
 /** Longer than any posting seen. More is not sent. */
 const MAX_TEXT = 40_000;
 
@@ -119,26 +140,12 @@ export async function readOpenPostings(
         continue;
       }
       read++;
-      const llm = client(t.basis.observation_id);
-      let waits = false;
-      const watched: StructuredLlm = {
-        model: llm.model,
-        generateStructured: async (req) => {
-          try {
-            return await llm.generateStructured(req);
-          } catch (e) {
-            const r = (e as { report?: { calls: number; attempts: number } }).report;
-            // It failed before and waits for the owner. That says nothing about the next text.
-            waits = r !== undefined && r.calls === 0 && r.attempts > 0;
-            throw e;
-          }
-        },
-      };
-      const got = await readPosting(watched, t.text, { operations, signal: options.signal });
+      const { llm, waits } = watched(client(t.basis.observation_id));
+      const got = await readPosting(llm, t.text, { operations, signal: options.signal });
       if (!got.ok) {
-        add(run.outcomes, waits ? 'waiting' : got.reason);
+        add(run.outcomes, waits() ? 'waiting' : got.reason);
         const here: InferenceReason[] = ['invalid_result'];
-        if (waits || here.includes(got.reason)) continue;
+        if (waits() || here.includes(got.reason)) continue;
         // Anything else would go wrong with the next text too.
         return { ...run, ended: got.reason };
       }

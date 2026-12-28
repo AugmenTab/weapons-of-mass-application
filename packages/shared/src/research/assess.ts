@@ -41,7 +41,22 @@ export interface Assessment {
 
 const addDays = (day: string, n: number) =>
   new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-const host = (url: string) => new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+/**
+ * Who puts a page up, by its site: two languages of one encyclopedia are one publisher. Endings such
+ * as `co.uk` are guessed by their form. A wrong guess only makes two publishers one.
+ */
+const publisherOf = (url: string) => {
+  const parts = new URL(url).hostname.toLowerCase().split('.');
+  const shared = /^(?:ac|co|com|edu|go|gob|gouv|gov|govt|ne|net|or|org)$/;
+  const n = parts.length > 2 && parts.at(-1)!.length === 2 && shared.test(parts.at(-2)!) ? 3 : 2;
+  return parts.slice(-n).join('.');
+};
+/** First day that pages are too old, going by the one that was read first. */
+export const staleFrom = (d: Dossier, s: Standard): string =>
+  addDays(
+    [d.as_of, ...d.sources.map((x) => x.retrieved_at.slice(0, 10))].sort()[0]!,
+    s.max_age_days,
+  );
 
 /** Whether somebody else's page shows who this is: it names the employer and its own domain. */
 export function identified(d: Dossier): boolean {
@@ -78,8 +93,7 @@ export function assess(
     else to.push({ code, subject, statements });
   };
   const read = d.sources.flatMap((s) => (s.ok && s.read_in_full ? [s] : []));
-  const seen = [d.as_of, ...d.sources.map((s) => s.retrieved_at.slice(0, 10))].sort()[0]!;
-  const until = addDays(seen, standard.max_age_days);
+  const until = staleFrom(d, standard);
   const done = (result: ResearchResult): Assessment => ({
     category: principle.category,
     result,
@@ -111,13 +125,6 @@ export function assess(
       say(noted, 'denied', s.subject, [i]);
       return;
     }
-    if (
-      s.division !== null &&
-      division !== null &&
-      nameKey(s.division) !== nameKey(division) &&
-      s.entity === 'employer'
-    )
-      return say(noted, 'other_division', s.subject, [i]);
     const stance = principle.rules.find((r) => r.relation === s.connection)?.stance;
     if (
       s.connection === 'regulation' ||
@@ -136,30 +143,33 @@ export function assess(
         ? 'about_another_entity'
         : s.says === 'unclear'
           ? 'unclear_words'
-          : s.standing === 'alleged'
-            ? 'not_settled'
-            : s.period !== 'current'
-              ? 'not_current'
-              : s.weight !== 'central' &&
-                  !(s.weight === 'material' && (asks || rule.shown_at === 'material'))
-                ? 'extent_unclear'
-                : // Its own word, or a record somebody else keeps. An investor's praise is neither.
-                  from.publisher !== 'employer' && !INDEPENDENT.includes(from.publisher)
-                  ? 'needs_independent_evidence'
-                  : asks
-                    ? 'field_asks'
-                    : stance !== 'exclude'
-                      ? stance
-                        ? 'your_rule_asks'
-                        : 'no_rule_for_relation'
-                      : s.division !== null && division === null
-                        ? 'division_unknown'
-                        : s.connection !== 'own_activity' &&
-                            s.connection !== 'institutional_purpose' &&
-                            !rule.by_itself.includes(s.connection)
-                          ? // The same question the recorded checks ask: does this job take part?
-                            'role_contribution'
-                          : null;
+          : // It shows nothing about this job, and clears nothing either.
+            s.division !== null && division !== null && nameKey(s.division) !== nameKey(division)
+            ? 'other_division'
+            : s.standing === 'alleged'
+              ? 'not_settled'
+              : s.period !== 'current'
+                ? 'not_current'
+                : s.weight !== 'central' &&
+                    !(s.weight === 'material' && (asks || rule.shown_at === 'material'))
+                  ? 'extent_unclear'
+                  : // Its own word, or a record somebody else keeps. An investor's praise is neither.
+                    from.publisher !== 'employer' && !INDEPENDENT.includes(from.publisher)
+                    ? 'needs_independent_evidence'
+                    : asks
+                      ? 'field_asks'
+                      : stance !== 'exclude'
+                        ? stance
+                          ? 'your_rule_asks'
+                          : 'no_rule_for_relation'
+                        : s.division !== null && division === null
+                          ? 'division_unknown'
+                          : s.connection !== 'own_activity' &&
+                              s.connection !== 'institutional_purpose' &&
+                              !rule.by_itself.includes(s.connection)
+                            ? // The same question the recorded checks ask: does this job take part?
+                              'role_contribution'
+                            : null;
     if (doubt) say(reasons, doubt, s.subject, [i]);
     else strong.push(i);
   });
@@ -167,7 +177,7 @@ export function assess(
   // What was read.
   const ownPages = read.filter((s) => s.publisher === 'employer');
   const others = new Set(
-    read.filter((s) => INDEPENDENT.includes(s.publisher)).map((s) => host(s.final_url)),
+    read.filter((s) => INDEPENDENT.includes(s.publisher)).map((s) => publisherOf(s.final_url)),
   );
   if (ownPages.length < standard.employer_pages) say(missing, 'few_employer_pages', null);
   if (others.size < standard.independent_publishers) say(missing, 'few_independent_pages', null);
@@ -187,6 +197,10 @@ export function assess(
         s.subject === n.subject &&
         s.entity === 'employer' &&
         s.says !== 'unclear' &&
+        // What is over does not say how it is today, and a side matter not what it does or is for.
+        // One customer among many is a side matter too, but it does say who the customers are.
+        s.period === 'current' &&
+        (s.weight !== 'minor' || !['business', 'purpose'].includes(s.subject)) &&
         (n.from === 'anyone' || (n.from === 'employer') === (from.publisher === 'employer')) &&
         (n.from !== 'independent' || INDEPENDENT.includes(from.publisher))
       );
@@ -217,7 +231,7 @@ export function assess(
         strong
           .filter((k) => at(k).field === at(j).field && at(k).connection === at(j).connection)
           .filter((k) => INDEPENDENT.includes(by(k).publisher))
-          .map((k) => host(by(k).final_url)),
+          .map((k) => publisherOf(by(k).final_url)),
       ).size >= 2;
     const settled = strong.filter(
       (j) => !denied.some((i) => denies(i, j) && !(by(i).publisher === 'employer' && told(j))),

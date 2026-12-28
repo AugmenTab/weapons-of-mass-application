@@ -1,5 +1,13 @@
 import { InferenceDeniedError, type InferenceReason } from '@wma/shared';
-import { Connection, Field, Look, Statement, Subject, type Dossier } from '@wma/shared/research';
+import {
+  Connection,
+  Field,
+  Look,
+  Statement,
+  Subject,
+  spoken,
+  type Dossier,
+} from '@wma/shared/research';
 import { z } from 'zod';
 import type { OperationStore, StructuredLlm, StructuredRequest } from './types';
 
@@ -7,7 +15,7 @@ import type { OperationStore, StructuredLlm, StructuredRequest } from './types';
  * Has a model describe an employer from its stored public pages, behind the inference gate. It is
  * sent those pages and the neutral questions below: no principle, no profile, and not why anybody
  * asks. A second call is asked about every claim of the first. What it does not confirm is kept as
- * unclear, because a doubt about an employer must not disappear by being doubted.
+ * unclear and at its widest, because a doubt about an employer must not disappear by being doubted.
  */
 
 export const EMPLOYER_READER = 'employer-read/1';
@@ -17,6 +25,8 @@ export const EMPLOYER_CHECK_PROMPT = 'employer-check/1';
 const PER_CALL = 60_000;
 /** More than this is not read, and the pages that were left out do not count as read. */
 const MOST_CALLS = 6;
+/** As many as a dossier holds. */
+const MOST_STATEMENTS = 300;
 
 const Said = Statement.omit({ source: true }).extend({ page: z.string().max(5) });
 export const EmployerReply = z.strictObject({
@@ -143,7 +153,7 @@ export async function readEmployer(
     let refused = 0;
     let parent = collected.employer.parent;
     const once = (page: string, quote: string) => {
-      const text = texts[page] ?? '';
+      const text = spoken(texts[page] ?? '');
       const at = text.indexOf(quote);
       return at >= 0 && text.indexOf(quote, at + 1) < 0;
     };
@@ -180,6 +190,8 @@ export async function readEmployer(
         if (!had || RANK.indexOf(l.result) < RANK.indexOf(had.result)) looks.set(l.subject, l);
       }
     }
+    // What there is no room for was not read, and neither was its page.
+    for (const s of out.statements.splice(MOST_STATEMENTS)) cut.add(s.source);
     let held = 0;
     if (out.statements.length) {
       const checked = await ask({
@@ -204,7 +216,17 @@ export async function readEmployer(
           held++;
           return s;
         }
-        return { ...s, says: 'unclear', weight: 'unclear' };
+        // How it is connected, whom it is about and when are as doubtful as the rest. Kept, any of
+        // them could turn it into something that does not matter.
+        return {
+          ...s,
+          says: 'unclear',
+          weight: 'unclear',
+          connection: 'own_activity',
+          entity: 'employer',
+          division: null,
+          period: 'unresolved',
+        };
       });
     }
     return {
@@ -214,7 +236,7 @@ export async function readEmployer(
         employer: { ...collected.employer, parent },
         reader: EMPLOYER_READER,
         identity: out.identity.slice(0, 10),
-        statements: out.statements.slice(0, 300),
+        statements: out.statements,
         looks: [...looks.values()],
         sources: collected.sources.map((s) =>
           s.ok ? { ...s, read_in_full: pages.some((p) => p.id === s.id) && !cut.has(s.id) } : s,

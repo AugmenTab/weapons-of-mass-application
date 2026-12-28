@@ -2,6 +2,7 @@ import { text } from 'node:stream/consumers';
 import { leads, operationStore, verification, type TenantHandle } from '@wma/db';
 import { readEmployer, type StructuredLlm } from '@wma/llm';
 import { Standard } from '@wma/shared/research';
+import { watched } from '../semantic';
 
 /** What the owner does with employer research. Reading and comparing decide nothing. */
 
@@ -117,17 +118,19 @@ export async function readEmployers(
   const outcomes: Record<string, number> = {};
   const operations = operationStore(h, me);
   let read = 0;
+  let tried = 0;
   for (const d of await verification.unreadDossiers(h, me)) {
     if (o.stopped() || o.signal.aborted) return { read, outcomes, ended: 'stopped' };
-    if (read >= o.most) return { read, outcomes, ended: 'enough_for_now' };
+    if (tried >= o.most) return { read, outcomes, ended: 'enough_for_now' };
     if (o.now() >= o.until) return { read, outcomes, ended: 'out_of_time' };
-    const got = await readEmployer(client(d.id), d.dossier, d.texts, {
-      operations,
-      signal: o.signal,
-    });
+    tried++;
+    const { llm, waits } = watched(client(d.id));
+    const got = await readEmployer(llm, d.dossier, d.texts, { operations, signal: o.signal });
     if (!got.ok) {
-      add(outcomes, got.reason);
-      if (got.reason === 'invalid_result') continue;
+      add(outcomes, waits() ? 'waiting' : got.reason);
+      // It failed before and waits for the owner: nothing was asked, and the next one may do.
+      if (waits()) tried--;
+      if (waits() || got.reason === 'invalid_result') continue;
       // Anything else would go wrong with the next employer too.
       return { read, outcomes, ended: got.reason };
     }

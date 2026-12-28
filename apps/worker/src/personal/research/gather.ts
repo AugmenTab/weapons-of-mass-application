@@ -1,5 +1,5 @@
 import { verification, type TenantHandle } from '@wma/db';
-import { DOSSIER_SCHEMA, type Source } from '@wma/shared/research';
+import { DOSSIER_SCHEMA, ownedBy, type Source } from '@wma/shared/research';
 import type { Employer } from '../settings';
 import { collector, type CollectDeps } from './collect';
 
@@ -34,7 +34,9 @@ export async function gatherEmployer(
       kind: p.kind,
       retrieved_at: r.retrieved_at,
     };
-    if (r.ok) {
+    // The owner said whose page it is. One that leads to another's site is not that page any more.
+    const away = r.ok && ownedBy(e, r.final_url) !== (p.publisher === 'employer');
+    if (r.ok && !away) {
       texts[id] = r.text;
       sources.push({
         ok: true,
@@ -44,10 +46,12 @@ export async function gatherEmployer(
         read_in_full: false,
         names_domain: false,
       });
-    } else if (r.failure === 'stopped') return { read: 0, failed, saved: false, stopped: true };
+    } else if (!r.ok && r.failure === 'stopped')
+      return { read: 0, failed, saved: false, stopped: true };
     else {
-      failed[r.failure] = (failed[r.failure] ?? 0) + 1;
-      sources.push({ ok: false, ...about, failure: r.failure });
+      const failure = r.ok ? 'moved_elsewhere' : r.failure;
+      failed[failure] = (failed[failure] ?? 0) + 1;
+      sources.push({ ok: false, ...about, failure });
     }
   }
   const { saved } = await verification.saveDossier(

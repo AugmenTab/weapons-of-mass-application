@@ -29,6 +29,10 @@ const PAGES: Record<string, string> = {
   'https://hazel.example/about': `<main><p>${TOOLS}</p><p>${MORE}</p></main>`,
   'https://news.example.org/hazel': `<p>Hazel Example is a maker of tools.</p><p>${MORE} Since 1990.</p><a href="https://hazel.example/">Site</a>`,
 };
+const MOVED: Record<string, string> = {
+  'https://hazel.example/brand': 'https://news.example.org/hazel',
+  'https://news.example.org/brand': 'https://hazel.example/about',
+};
 const HAZEL = Employer.parse({
   name: 'Hazel Example',
   domain: 'hazel.example',
@@ -39,16 +43,19 @@ const HAZEL = Employer.parse({
     { url: 'https://news.example.org/hazel', publisher: 'press', kind: 'article' },
   ],
 });
-const gather = (stopped = () => false) =>
-  gatherEmployer(o.handle, o.userId, HAZEL, {
+const gather = (stopped = () => false, employer = HAZEL) =>
+  gatherEmployer(o.handle, o.userId, employer, {
     fetch: (async (url: string) =>
-      PAGES[url]
-        ? new Response(`<html><body>${PAGES[url]}</body></html>`, {
-            headers: { 'content-type': 'text/html' },
-          })
-        : new Response('', { status: 404 })) as unknown as typeof fetch,
+      MOVED[url]
+        ? new Response(null, { status: 302, headers: { location: MOVED[url] } })
+        : PAGES[url]
+          ? new Response(`<html><body>${PAGES[url]}</body></html>`, {
+              headers: { 'content-type': 'text/html' },
+            })
+          : new Response('', { status: 404 })) as unknown as typeof fetch,
     now,
     sleep: async () => undefined,
+    lookup: async () => ['93.184.216.34'],
     stopped,
   });
 const statement = {
@@ -167,6 +174,36 @@ describe('researching an employer', () => {
     expect((await go(spent)).ended).toBe('quota_exhausted');
     expect(await unread()).toBe(1);
     expect((await status()).employers).toMatchObject([{ reader: 'collected/1' }]);
+  });
+  it('counts no page for somebody whose site it does not end on, and keeps the rest', async () => {
+    const research = [
+      { url: 'https://hazel.example/brand', publisher: 'employer', kind: 'about' },
+      { url: 'https://news.example.org/brand', publisher: 'press', kind: 'article' },
+      { url: 'https://hazel.example/about', publisher: 'employer', kind: 'about' },
+    ];
+    expect(await gather(undefined, { ...HAZEL, research } as Employer)).toMatchObject({
+      read: 1,
+      failed: { moved_elsewhere: 2 },
+      saved: true,
+    });
+  });
+  it('asks about no more employers than it was told to, also when a reply is no use', async () => {
+    await gather();
+    await gather(undefined, {
+      ...HAZEL,
+      name: 'Birch Example',
+      domain: 'birch.example',
+      research: [HAZEL.research[2]!],
+    });
+    expect(await unread()).toBe(2);
+    await allow();
+    const c = codex({ ok: true, reply: { nothing: true }, usage: null });
+    expect(await go(c, { most: 1 })).toMatchObject({ read: 0, ended: 'enough_for_now' });
+    const before = c.sent.length;
+    // The one that failed waits for the owner, and does not hold up the next.
+    expect((await go(codex(), { most: 1 })).outcomes).toMatchObject({ waiting: 1, read: 1 });
+    expect(before).toBeGreaterThan(0);
+    expect(await unread()).toBe(1);
   });
   it('keeps nothing of a run that was stopped, and asks again only after a month', async () => {
     expect(await gather(() => true)).toMatchObject({ saved: false, stopped: true });

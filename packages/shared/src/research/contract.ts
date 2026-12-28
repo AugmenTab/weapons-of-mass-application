@@ -293,8 +293,18 @@ export function hollow(
   return out;
 }
 
+/** What a page says itself, without the list of links that was put below it. */
+export const spoken = (text: string): string => {
+  const at = text.lastIndexOf(`\n\n${LINKS}`);
+  return at < 0 ? text : text.slice(0, at);
+};
+
 const host = (url: string) => new URL(url).hostname.toLowerCase().replace(/^www\./, '');
 const under = (h: string, domain: string) => h === domain || h.endsWith(`.${domain}`);
+
+/** Whether an address is on a domain that the employer runs. */
+export const ownedBy = (e: Pick<Dossier['employer'], 'domain' | 'other_domains'>, url: string) =>
+  [e.domain, ...e.other_domains].some((o) => under(host(url), o));
 
 /**
  * Whether a dossier is what its sources say: every source has its stored words, every quotation
@@ -310,11 +320,11 @@ export function faultsOf(
   for (const s of d.sources) {
     if (ids.has(s.id)) out.push({ where: s.id, code: 'duplicate_source' });
     ids.add(s.id);
-    const own = [s.url, s.final_url].some((u) =>
-      [d.employer.domain, ...d.employer.other_domains].some((o) => under(host(u), o)),
-    );
+    // Where a page ended up decides too: one that leads away is somebody else's.
+    const mine = (u: string) => ownedBy(d.employer, u);
+    const own = s.ok ? mine(s.url) || mine(s.final_url) : mine(s.url);
     if (own && s.publisher !== 'employer') out.push({ where: s.id, code: 'publisher_is_employer' });
-    if (!own && s.publisher === 'employer')
+    if (s.publisher === 'employer' && !(mine(s.url) && (!s.ok || mine(s.final_url))))
       out.push({ where: s.id, code: 'publisher_is_not_employer' });
     if (!s.ok) continue;
     const text = texts.get(s.id);
@@ -331,7 +341,7 @@ export function faultsOf(
       out.push({ where, code: 'unknown_source' });
       continue;
     }
-    const text = texts.get(q.source) ?? '';
+    const text = spoken(texts.get(q.source) ?? '');
     const at = text.indexOf(q.quote);
     if (at < 0) out.push({ where, code: 'quote_not_found' });
     else if (text.indexOf(q.quote, at + 1) >= 0) out.push({ where, code: 'quote_not_unique' });

@@ -1,5 +1,6 @@
 import { redact } from '@wma/shared/verification';
 import { createHash } from 'node:crypto';
+import { BlockList, isIP } from 'node:net';
 import { assertExternalCapability } from '@wma/shared';
 import { onSharedBoard } from '@wma/shared/verification';
 import { researchText } from './words';
@@ -37,7 +38,31 @@ export interface CollectDeps {
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
   stopped: () => boolean;
+  /** Every address a name leads to. */
+  lookup: (host: string) => Promise<string[]>;
 }
+
+const INSIDE = new BlockList();
+for (const [net, bits] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['224.0.0.0', 3],
+] as const)
+  INSIDE.addSubnet(net, bits, 'ipv4');
+const OUTSIDE = new BlockList();
+OUTSIDE.addSubnet('2000::', 3, 'ipv6');
+/** Only addresses of the public internet. IPv6 forms that carry an IPv4 address are left out. */
+const outside = (ip: string) =>
+  isIP(ip) === 4
+    ? !INSIDE.check(ip, 'ipv4')
+    : isIP(ip) === 6 && OUTSIDE.check(ip, 'ipv6') && !/^2002:|^2001:0{0,4}:/i.test(ip);
 
 const isPublic = (host: string) =>
   /^(?=.*[a-z])(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+$/i.test(host) &&
@@ -60,15 +85,24 @@ export function robotsAllow(robots: string, path: string): boolean {
       if (value) groups.at(-1)?.rules.push({ allow: key === 'allow', path: value });
     }
   }
-  const named = groups.filter((g) => g.agents.some((a) => a !== '*' && AGENT.includes(a)));
+  const named = groups.filter((g) => g.agents.some((a) => a === AGENT));
   const rules = (named.length ? named : groups.filter((g) => g.agents.includes('*'))).flatMap(
     (g) => g.rules,
   );
   const fits = (rule: string) => {
     const end = rule.endsWith('$');
     const parts = (end ? rule.slice(0, -1) : rule).split('*');
-    const source = parts.map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*');
-    return new RegExp(`^${source}${end ? '$' : ''}`).test(path);
+    if (!path.startsWith(parts[0]!)) return false;
+    // Piece by piece from the left: a pattern made to be slow stays quick.
+    let at = parts[0]!.length;
+    if (parts.length === 1) return !end || at === path.length;
+    for (const p of parts.slice(1, -1)) {
+      const next = path.indexOf(p, at);
+      if (next < 0) return false;
+      at = next + p.length;
+    }
+    const tail = parts.at(-1)!;
+    return end ? path.length - tail.length >= at && path.endsWith(tail) : path.includes(tail, at);
   };
   const best = rules
     .filter((r) => fits(r.path))
@@ -82,6 +116,7 @@ export const tidy = (words: string) =>
     .split(/\n{2,}/)
     .map((p) =>
       p
+        .replaceAll('\0', '')
         .replace(/\s+/g, ' ')
         // Nobody's address is part of what an employer does.
         .replace(/[\w.+-]+@(?:[\w-]+\.)+[a-z]{2,}/gi, '[address]')
@@ -90,9 +125,29 @@ export const tidy = (words: string) =>
     .filter(Boolean)
     .join('\n\n');
 
+const moved = (r: Response) => r.status >= 300 && r.status < 400;
+const next = (r: Response, at: string): string | null => {
+  const to = r.headers.get('location');
+  return to && URL.canParse(to, at) ? new URL(to, at).href : null;
+};
+/** Only names that can be looked up in public. Job boards and their forms are not research. */
+const fine = (url: string) => {
+  const u = new URL(url);
+  const plain = u.protocol === 'https:' && !u.username && !u.password && !u.port;
+  return plain && isPublic(u.hostname) && !onSharedBoard(url);
+};
+/** An address to keep. One that carries a key is kept without what follows the path. */
+const kept = (url: string) => {
+  const u = new URL(url);
+  const bare = `https://${u.host}${u.pathname}`;
+  const clean = (x: string) => redact(x).text === x;
+  return clean(url) ? url : clean(bare) ? bare : `https://${u.host}/`;
+};
+
 export function collector(d: CollectDeps, budget: { requests: number; gap_ms: number }) {
   const robots = new Map<string, string | null>();
   const last = new Map<string, number>();
+  const inside = new Map<string, boolean>();
   let left = budget.requests;
 
   async function get(url: string): Promise<Response | Failure> {
@@ -100,7 +155,13 @@ export function collector(d: CollectDeps, budget: { requests: number; gap_ms: nu
     if (left <= 0) return 'over_budget';
     assertExternalCapability('external_read');
     left--;
-    const { host } = new URL(url);
+    const { host, hostname } = new URL(url);
+    if (!inside.has(hostname)) {
+      const found = await d.lookup(hostname).catch(() => null);
+      if (!found?.length) return 'unavailable';
+      inside.set(hostname, !found.every(outside));
+    }
+    if (inside.get(hostname)) return 'refused';
     const wait = (last.get(host) ?? -Infinity) + budget.gap_ms - d.now().getTime();
     if (wait > 0) await d.sleep(wait);
     last.set(host, d.now().getTime());
@@ -126,10 +187,18 @@ export function collector(d: CollectDeps, budget: { requests: number; gap_ms: nu
   }
   async function allowed(u: URL): Promise<true | Failure> {
     if (!robots.has(u.origin)) {
-      const r = await get(`${u.origin}/robots.txt`);
-      if (r === 'stopped' || r === 'over_budget') return r;
+      let at = `${u.origin}/robots.txt`;
+      let r = await get(at);
+      // The rules may have moved, most often to the same name with `www.`
+      for (let hop = 0; hop <= HOPS && typeof r !== 'string' && moved(r); hop++) {
+        const to = next(r, at);
+        if (!to || !fine(to)) break;
+        r = await get((at = to));
+      }
+      if (r === 'stopped' || r === 'over_budget' || r === 'refused') return r;
       // No such file means no rules. One that cannot be read leaves them unknown, so nothing is read.
-      if (typeof r === 'string' || r.status >= 500 || r.status === 429) robots.set(u.origin, null);
+      if (typeof r === 'string' || r.status >= 500 || r.status === 429 || moved(r))
+        robots.set(u.origin, null);
       else if (r.status !== 200) robots.set(u.origin, '');
       else robots.set(u.origin, await words(r).catch(() => null));
     }
@@ -142,24 +211,21 @@ export function collector(d: CollectDeps, budget: { requests: number; gap_ms: nu
     const failed = (failure: Failure): Read => ({
       ok: false,
       url,
-      final_url: at,
+      final_url: kept(at),
       retrieved_at: d.now().toISOString(),
       failure,
     });
     for (let hop = 0; hop <= HOPS; hop++) {
       const u = new URL(at);
-      // Only names that can be looked up in public. Job boards and their forms are not research.
-      if (u.protocol !== 'https:' || u.username || u.password || u.port || !isPublic(u.hostname))
-        return failed('refused');
-      if (onSharedBoard(at)) return failed('refused');
+      if (!fine(at)) return failed('refused');
       const may = await allowed(u);
       if (may !== true) return failed(may);
       const res = await get(at);
       if (typeof res === 'string') return failed(res);
-      if (res.status >= 300 && res.status < 400) {
-        const to = res.headers.get('location');
+      if (moved(res)) {
+        const to = next(res, at);
         if (!to) return failed('unavailable');
-        at = new URL(to, at).href;
+        at = to;
         continue;
       }
       if (res.status === 404 || res.status === 410) return failed('not_found');
@@ -182,7 +248,7 @@ export function collector(d: CollectDeps, budget: { requests: number; gap_ms: nu
       return {
         ok: true,
         url,
-        final_url: at,
+        final_url: kept(at),
         retrieved_at: d.now().toISOString(),
         text,
         sha256: createHash('sha256').update(text).digest('hex'),

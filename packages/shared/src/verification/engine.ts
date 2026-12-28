@@ -2,7 +2,14 @@ import { createHash } from 'node:crypto';
 import type { Effective, EvaluationResult } from '../evaluation';
 import type { PrincipleItem, SectionItems } from '../owner-profile/contract';
 import { nameKey } from '../owner-profile/rules';
-import { assess, identified, type Assessment, type Dossier, type Standard } from '../research';
+import {
+  assess,
+  identified,
+  staleFrom,
+  type Assessment,
+  type Dossier,
+  type Standard,
+} from '../research';
 import type { SourceRole } from '../screening/vocabulary';
 import {
   boardAddress,
@@ -787,11 +794,12 @@ function verifySource(
     studied &&
     studied.dossier.employer.domain === org.domain &&
     input.research!.standard.readers.includes(studied.dossier.reader) &&
-    input.as_of < addDays(studied.dossier.as_of, input.research!.standard.max_age_days) &&
+    input.as_of >= studied.dossier.as_of &&
+    input.as_of < staleFrom(studied.dossier, input.research!.standard) &&
     identified(studied.dossier)
   ) {
     // Nobody recorded anything about who this is. Somebody else's page names it and its domain.
-    v.expiries.push(addDays(studied.dossier.as_of, input.research!.standard.max_age_days));
+    v.expiries.push(staleFrom(studied.dossier, input.research!.standard));
     states.identity = 'verified';
     add('identity', 'research_identity', 'note');
   } else if (!simple('identity', identity, 'confirmed') && identity.value) {
