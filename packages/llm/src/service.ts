@@ -162,8 +162,9 @@ export function codexService(options: {
   });
 }
 
+const ACCOUNT_TRIES = 3;
 /** The other end: asks a service at this address. */
-export function codexAt(url: string): CodexPort {
+export function codexAt(url: string, pause = 3_000): CodexPort {
   const post = async (path: string, sent: unknown, signal?: AbortSignal) => {
     const wait = AbortSignal.timeout(RUN_MS + 30_000);
     const res = await fetch(new URL(path, url), {
@@ -175,9 +176,19 @@ export function codexAt(url: string): CodexPort {
     return (await res.json()) as unknown;
   };
   return {
+    // One answer that got lost would end a whole pass. Without a full one nothing is sent, as before.
     async account() {
-      const r = (await post('/account', {})) as (AccessSnapshot & { taken_at: string }) | null;
-      return r && { ...r, taken_at: new Date(r.taken_at) };
+      for (let left = ACCOUNT_TRIES - 1; ; left--) {
+        const r = await post('/account', {}).then(
+          (v) => v as (AccessSnapshot & { taken_at: string }) | null,
+          (e: unknown) => {
+            if (!left) throw e;
+            return null;
+          },
+        );
+        if ((r?.account && r.limits) || !left) return r && { ...r, taken_at: new Date(r.taken_at) };
+        await new Promise((done) => setTimeout(done, pause));
+      }
     },
     async run(req, signal) {
       try {

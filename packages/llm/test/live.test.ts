@@ -203,7 +203,20 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       taken_at: expect.any(Date) as Date,
     });
     cli('process.exit(1);');
-    expect(await codexAt(url).account()).toBeNull();
+    expect(await codexAt(url, 1).account()).toBeNull();
+  });
+
+  it('asks for the account again when an answer was lost, and not for ever', async () => {
+    const half = { ...seen(), limits: null };
+    const answers = [half, null, seen()];
+    let asked = 0;
+    const flaky = codexService({ also: {}, account: async () => answers[asked++] ?? half });
+    const at = `http://127.0.0.1:${await listening(flaky)}`;
+    expect((await codexAt(at, 1).account())?.limits).toBeTruthy();
+    expect(asked).toBe(3);
+    expect((await codexAt(at, 1).account())?.limits).toBeNull();
+    expect(asked).toBe(6);
+    flaky.close();
   });
 
   it('refuses other questions, other fields, a flag for a model, and everything under STOP', async () => {
