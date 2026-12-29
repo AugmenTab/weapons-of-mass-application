@@ -1,7 +1,8 @@
-import { establishes, overlooked } from './grounds';
-import { independentEvidence, type Evidence } from './independent';
+import { establishes } from './grounds';
+import { independentEvidence, toLookInto, type Evidence } from './independent';
 import { around, findQuote, passages, type Found } from './passages';
 import type { ExclusionPolicy } from './policy';
+import { needless } from './questions';
 import { Assessment, ProposedExclusion, type Ground, type Recommendation } from './shape';
 
 /**
@@ -16,8 +17,10 @@ export interface Checked {
   established: Ground[];
   /** Exact sentences establishing a ground independently of the model. */
   independent: Evidence[];
-  /** Retain the original questions for audit. Only actionable ones go in kept. */
+  /** Every question as the model asked it. Only those the owner has to answer stay in `kept`. */
   originalQuestions: Assessment['owner_questions'];
+  /** The questions that do not reach the owner, and why. */
+  suppressed: { question: string; because: string }[];
   refused: { ground: string; because: string }[];
   /** Why the final recommendation is another one, or what should be looked at. */
   notes: string[];
@@ -29,6 +32,7 @@ export interface Checked {
   permits: 'nothing';
 }
 
+const NOT_THERE = 'the quoted words are not in the posting';
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -90,7 +94,7 @@ export function checkAssessment(
       x.ground === 'employer_not_named';
     const because =
       found.includes('missing') || !said.length
-        ? 'the quoted words are not in the posting'
+        ? NOT_THERE
         : x.speaks_of !== 'this_job' && !(about && x.speaks_of === 'employer_or_product')
           ? 'by its own account the words are not about this job'
           : x.force !== 'required' && !about
@@ -114,8 +118,20 @@ export function checkAssessment(
   };
   // The weakest thing that can be said of it without a ground to exclude it.
   const open = (): Recommendation => (a.match === 'poor_match' ? 'deprioritize' : 'investigate');
+  // A reader who points at the ground with the wrong words, or doubts it, takes nothing away from
+  // what the posting says. One who says that it is about others, or optional, or that an exception
+  // applies contradicts it. Then it is looked into.
+  const excepted = (g: Ground) =>
+    !!a.exclusions?.some(
+      (x) =>
+        x.ground === g &&
+        (x.exception === 'applies' ||
+          x.force === 'optional_or_preferred' ||
+          x.speaks_of === 'other_jobs_or_people' ||
+          x.speaks_of === 'hiring_process'),
+    );
   const independent = independentEvidence(all, policy).filter(
-    (e) => !established.includes(e.ground) && !refused.some((r) => r.ground === e.ground),
+    (e) => !established.includes(e.ground) && !excepted(e.ground),
   );
   for (const e of independent) {
     established.push(e.ground);
@@ -126,15 +142,19 @@ export function checkAssessment(
   } else {
     if (final === 'reject')
       change(open(), 'no exclusion is established, so the opening is not ruled out');
-    const missed = overlooked(all, policy);
+    const missed = toLookInto(all, policy);
     if (missed.length && final !== null)
       change(
         final === 'pursue' ? 'investigate' : final,
         `the posting may state a firm exclusion that was not named: ${missed.map((m) => `${m.ground} (“${m.words.slice(0, 160)}”)`).join(', ')}`,
       );
+    // It was thought to be ruled out, on words that are there. That is settled before ranking.
     if (
-      final !== null &&
-      refused.some((r) => r.ground === 'conduct' || r.ground === 'must_learn_refused')
+      (recommendation === 'reject' || recommendation === 'pursue') &&
+      refused.some(
+        (r) =>
+          (r.ground === 'conduct' || r.ground === 'must_learn_refused') && r.because !== NOT_THERE,
+      )
     )
       change('investigate', 'confirm the possible exclusion before ranking');
     if (final === 'pursue') {
@@ -171,21 +191,16 @@ export function checkAssessment(
     change('investigate', 'check whether the gaps actually outweigh the fit');
   if (final === null) notes.push('no recommendation');
   const originalQuestions = a.owner_questions ?? [];
+  const suppressed: Checked['suppressed'] = [];
   if (a.owner_questions)
     a.owner_questions = originalQuestions.filter(({ question }) => {
-      if (final === 'reject' || !final) return false;
-      if (
-        /\bif\b/i.test(question) &&
-        /\binterview\b/i.test(question) &&
-        /\b(?:travel|attend|in.person)\b/i.test(question)
-      ) {
-        notes.push('research the actual interview location before asking about travel');
-        return false;
-      }
-      return true;
+      const because = final === 'reject' ? 'the opening is ruled out' : needless(question, policy);
+      if (because) suppressed.push({ question, because });
+      return !because;
     });
   return {
     originalQuestions,
+    suppressed,
     independent,
     recommendation,
     final,

@@ -12,6 +12,7 @@
     "./evaluation/capture": "./src/evaluation/capture.ts",
     "./verification": "./src/verification/index.ts",
     "./verification/engine": "./src/verification/engine.ts",
+    "./assessment": "./src/assessment/index.ts",
     "./application": "./src/application/index.ts",
     "./research": "./src/research/index.ts"
   },

@@ -363,18 +363,42 @@ describe('what a quote is worth', () => {
   it('has to be there', () =>
     expect(
       judge(posting, [{ ground: 'on_call_required', quote: 'On-call duty is required' }]),
-    ).toMatchObject({ final: 'investigate', quotes: { posting: { missing: 1 } } }));
+    ).toMatchObject({
+      refused: [{ ground: 'on_call_required' }],
+      quotes: { posting: { missing: 1 } },
+    }));
   it('does not help against what the model says of it itself', () => {
+    // The words need the reader here: by themselves they state no duty.
+    const loose = 'Senior Engineer\nThe rotation includes shared on-call shifts.';
+    const quote = 'The rotation includes shared on-call shifts.';
+    expect(judge(loose, [{ ground: 'on_call_required', quote }]).final).toBe('reject');
     for (const more of [
       { speaks_of: 'other_jobs_or_people' },
       { force: 'optional_or_preferred' },
       { exception: 'applies' },
     ])
-      expect(
-        judge(posting, [
-          { ground: 'on_call_required', quote: 'You will share on-call duty.', more },
-        ]).final,
-      ).toBe('investigate');
+      expect(judge(loose, [{ ground: 'on_call_required', quote, more }]).final).toBe('investigate');
+  });
+  it('is not needed for what the posting says plainly, and a doubt takes nothing away', () => {
+    const quote = 'You will share on-call duty.';
+    for (const [q, more] of [
+      ['On-call duty is required', {}],
+      ['Stack: Go.', {}],
+      [quote, { force: 'unclear' }],
+    ] as const)
+      expect(judge(posting, [{ ground: 'on_call_required', quote: q, more }])).toMatchObject({
+        final: 'reject',
+        independent: [{ ground: 'on_call_required', words: quote }],
+      });
+    // A reader who says that it is about others, or optional, contradicts it: then it is looked into.
+    for (const more of [{ speaks_of: 'other_jobs_or_people' }, { force: 'optional_or_preferred' }])
+      expect(judge(posting, [{ ground: 'on_call_required', quote, more }]).final).toBe(
+        'investigate',
+      );
+    // So does an exception of the policy that the reader saw.
+    expect(
+      judge(posting, [{ ground: 'on_call_required', quote, more: { exception: 'applies' } }]).final,
+    ).toBe('investigate');
   });
   it('one ground that holds is enough beside one that does not', () => {
     const r = judge(posting, [
@@ -430,6 +454,10 @@ describe('independent policy checks', () => {
   it.each([
     ['Location: Brazil - Remote\nWorkplace type: Remote', 'residence_excluded'],
     ['Location: Mumbai, Maharashtra', 'office_elsewhere'],
+    [
+      'Location: Mumbai, Maharashtra\nWe bring distributed Python to every developer.',
+      'office_elsewhere',
+    ],
     ['Location: Boston\nWorkplace type: Hybrid', 'office_elsewhere'],
     [
       'The ideal candidate\n- Has 7 or more years of software engineering experience',
@@ -554,4 +582,315 @@ describe('independent policy checks', () => {
     );
     expect(result.final).toBe('investigate');
   });
+});
+
+describe('what the posting says by itself', () => {
+  const run = (s: string) => judge(s, [], { recommendation: 'pursue', match: 'strong_match' });
+  const must = (line: string) => `Requirements\n- ${line}`;
+  it.each([
+    ['Location: Boston (Hybrid)', 'office_elsewhere'],
+    ['Location: Hybrid - Chicago, IL', 'office_elsewhere'],
+    ['Location: Boston, MA\nWorkplace type: In-office', 'office_elsewhere'],
+    ['Location: Boston, MA\nWe work from our office three days a week.', 'office_elsewhere'],
+    // The accepted cities are meant exactly, and not their state.
+    ['Location: Columbus, OH\nWorkplace type: Hybrid', 'office_elsewhere'],
+    ['Location: Remote (Canada)', 'residence_excluded'],
+    ['Location: Europe\nWorkplace type: Remote', 'residence_excluded'],
+    ['Location: Remote\nYou must reside in California.', 'residence_excluded'],
+    [
+      'Location: Remote - US\nCandidates must be located in New York or California only.',
+      'residence_excluded',
+    ],
+    [must('7+ years building backend systems'), 'experience_shortfall'],
+    [must('10+ years of industry experience in software engineering'), 'experience_shortfall'],
+    [must('Minimum 8 years of experience in software development'), 'experience_shortfall'],
+    [must('8+ years of experience as a backend or full-stack engineer'), 'experience_shortfall'],
+    [must('8+ years building software in Go, Java, or similar languages'), 'experience_shortfall'],
+    [
+      must('8+ years of software engineering experience\n- A degree in CS or equivalent'),
+      'experience_shortfall',
+    ],
+    // An anecdote about years and "instead" is no other way to qualify.
+    [
+      'He chose 4 digits instead of 6, over 60 years ago.\n' +
+        must('7+ years of software engineering experience'),
+      'experience_shortfall',
+    ],
+    ['Participate in the on-call rotation.', 'on_call_required'],
+    ['- Participating in on-call rotations and responding to incidents', 'on_call_required'],
+    ['Every engineer participates in on-call rotations.', 'on_call_required'],
+    ['Join the on-call rotation once you have ramped up', 'on_call_required'],
+    ['On-call participation is mandatory.', 'on_call_required'],
+    ['Pay: $60K - $80K', 'base_pay_too_low'],
+    ['Base salary: $60,000 - $80,000\nOTE: $150,000', 'base_pay_too_low'],
+    ['This role requires working 60+ hours per week.', 'too_many_hours'],
+    ['You will need to learn Go.', 'must_learn_refused'],
+    [must('Willingness to learn Go'), 'must_learn_refused'],
+    [must('Proficiency in Python or Ruby and eagerness to learn Go'), 'must_learn_refused'],
+    [must('Strong in Java, Python, or Ruby; must learn Go early on'), 'must_learn_refused'],
+    ['The use of AI tools to write code is prohibited.\nStack: Java.', 'ai_forbidden_in_work'],
+  ])('rejects %s', (posting, ground) => {
+    const r = run(posting);
+    expect(r).toMatchObject({ final: 'reject', established: [ground] });
+    expect(posting).toContain(r.independent[0]!.words);
+  });
+
+  it.each([
+    // Place
+    'Location: Boston\nWorkplace type: Hybrid\nWe are open to fully remote candidates in the US.',
+    'Location: Boston\nWorkplace type: Hybrid\nEmployees outside the area work from their homes.',
+    'Location: Boston\nWorkplace type: Hybrid\nAvailable Locations: Chicago; Dayton',
+    'Location: Boston\nOther locations: Remote; Toronto; New York\nWorkplace type: Hybrid',
+    'Location: Ohio\nWorkplace type: Hybrid',
+    'Location: Distributed; Hybrid',
+    'Location: In-Office',
+    'Location: Boston\nThe final interview is on-site.',
+    'Location: Remote, Americas',
+    'Location: Canada - Remote\nCandidates in the US are welcome.',
+    'Location: Remote, APAC\nWe hire globally: you can work from anywhere.',
+    // On-call duty
+    'You will not join the on-call rotation.',
+    'You will join the on-call product team, which builds software for doctors.',
+    'Join the team that builds our on-call and incident tooling.',
+    'Refining project plans and improving on-call rotations.',
+    'Past roles: actively participated in the on-call rotation.',
+    'Experience operating systems in production, including some on-call responsibility',
+    'Exposure to operations (root cause analysis, on-call rotations)',
+    'Our SRE team will participate in the on-call rotation.',
+    'In other roles you will participate in the on-call rotation.',
+    'Some teams participate in an on-call rotation.',
+    'Example duties of a past role\n- Participate in the on-call rotation',
+    'Engineers in Dublin join the on-call rotation. US engineers have no on-call duty.',
+    // Years
+    must('3-7 years of software engineering experience'),
+    must('10+ years of professional software engineering experience as a guideline'),
+    must('8+ years of professional work experience'),
+    must('8+ years of coding experience in any language'),
+    must('8+ years of experience leading sales teams'),
+    must('8+ years of software engineering experience; we happily consider less'),
+    must('7+ years of software engineering experience, or 4+ years with a PhD'),
+    must(
+      '7+ years of software engineering experience\n- 3+ years of engineering experience with a degree',
+    ),
+    'Our founders have 20+ years of software engineering experience.',
+    'About our CTO\n- 8+ years of software engineering experience',
+    'What would make you stand out\n- 8+ years of software engineering experience',
+    // Pay and hours
+    'Base salary: $45K - $60K per half-year',
+    'Base salary: from $70,000',
+    'Location: Toronto; Remote - US\nPay: $60K - $80K',
+    'We expect 60 hours per week from the servers.',
+    'We work 40 hours per week.',
+    // Learning
+    must('Willingness to learn Go-to-market basics'),
+    must('Willingness to learn. Go beyond the call of duty.'),
+    must('Eager to learn, React to customer feedback'),
+    must('Eager to learn React to feedback'),
+    must('Help customers learn React'),
+    must('Passion for helping others learn React'),
+    must('Willingness to learn Rust, Go or Elm'),
+    must('Experience with Haskell or a willingness to learn Go'),
+    must('Know Python or be willing to learn Go'),
+    must('A willingness to learn Go is a plus'),
+    must('Willingness to work in Go'),
+    'Our customers learn Go with us.',
+    'You will interview in Go and must be keen on Go trivia.',
+    // AI
+    'You must not use AI tools with customer data.\nStack: Java.',
+    'Interviews: the use of AI tools is prohibited.\nStack: Java.',
+    // Notices, visits and places that are left out say nothing about where one has to live.
+    ...[
+      'We are unable to hire in Alaska, Hawaii, or Puerto Rico.',
+      'We cannot employ people residing in Delaware or Mississippi.',
+      'Colorado residents only: base salary range $140,000 - $175,000.',
+      'For candidates based in Los Angeles, California, we are required to consider qualified applicants with arrest records.',
+      'Applicants in California are required to be told how we use personal information.',
+      'You will need to overlap with colleagues based in Germany for two hours.',
+      'You need to work with engineers based in India.',
+      'Travel required to our offices located in Chicago, Illinois twice a year.',
+      'Employees located in New York are required to work from the office twice a week.',
+      'We are unable to sponsor visas for candidates in Canada or India.',
+      'You must live in the continental United States (excludes Hawaii and Alaska).',
+    ].map((x) => `Location: Remote - US\n${x}`),
+    // An office only for those who live near it, or no office at all
+    ...[
+      'Employees within 50 miles of Boston come to the office 3 days per week.',
+      'Boston hires work from our office two days a week. Others are remote.',
+      'Boston employees come into the office two days a week. Everyone else works from home.',
+    ].map((x) => `Location: Boston, MA\n${x}`),
+    ...[
+      'This is a telecommute position.',
+      'We have remote team members throughout the US and UK.',
+      'You will work across teams in a distributed company.',
+      'Outside the area? You can telework full time.',
+      'We are a small company; where you work is up to you.',
+    ].map((x) => `Location: Boston\nWorkplace type: Hybrid\n${x}`),
+    'Location: Albuquerque, New Mexico',
+    'Location: Melbourne, FL',
+    'Location: UK or US',
+    'Location: London, UK\nWe hire in the US as well as the UK, and everyone works from home.',
+    'Location: Canada\nWorkplace type: Remote\nWe employ people in the US and Canada.',
+    // Pay: another band, another person, another kind of money
+    'Base salary, Tier 3 locations: $62,000 - $78,000\nTier 1 locations: $120,000 - $150,000 plus equity',
+    'Salary range: $70,000 - 125,000',
+    'Pay range: $70K-130K',
+    'Compensation: $50,000 sign-on and a competitive base salary',
+    'Our drivers earn a base salary of $62,000.',
+    'The base salary range for our support team is $50,000 - $60,000.',
+    // Years: another way in, another level, another person, agents
+    must('7+ years of software engineering experience, or a portfolio that shows the same skill'),
+    must('8+ years of software engineering experience or a proven track record of shipping'),
+    must('8+ years of software engineering experience\nAlternatively, 4 years at a startup.'),
+    must('Between 3 and 7 years of software engineering experience'),
+    'Level L5: 8+ years of software engineering experience\nLevel L4: 4+ years of software engineering experience',
+    must('Learn from staff engineers with 12+ years of software engineering experience'),
+    must('You will report to Jane, who has 15 years of software engineering experience'),
+    'Modernize a platform with 12 years of software development behind it',
+    ...['Pluses', 'Even better', 'It would be great if you have', 'You might also have'].map(
+      (x) => `${x}\n- 8+ years of software engineering experience`,
+    ),
+    `${must('8+ years of software engineering experience')}\nMost of our code is written by agents.`,
+    // On-call duty: of others, or by choice
+    'Work with the SREs who share the on-call rotation.',
+    'Engineers based in Europe cover on-call.',
+    'Hospitals use our app to share on-call shifts.',
+    'Engineers who choose to join the on-call rotation receive $500 a week.',
+    'Engineers are encouraged to join the on-call rotation.',
+    'After your first year you can join the on-call rotation.',
+    'Join the on-call rotation.\nOn-call is entirely up to you.',
+    'Participate in the on-call rotation.\nThis position is exempt from on-call.',
+    // AI: rules about hiring, data and the product
+    'Please do not use AI to answer the questions below.',
+    'The use of ChatGPT during live coding sessions is not permitted.',
+    'Use of AI tools that train on our code is prohibited.',
+    'Use of unapproved AI tools is prohibited.',
+    'We do not allow AI to merge code by itself.',
+    'Many banks prohibit AI coding tools. We encourage them.',
+    // By hand
+    'You will replace hand-written Java code with generated code.',
+    'You will write specs and tests yourself and let agents write the code.',
+    'You will write code in Python that replaces work now done by hand.',
+    // Hours of others and of other periods
+    'Full-time employees work 80 hours per two-week pay period.',
+    'Brokers work 60-hour weeks; we want to end that.',
+    'Our software automates work that required 60 hours a week.',
+    // Learning by others, or as a benefit
+    must('Mentor juniors who must learn Go'),
+    'Skills you can gain\n- Learn React from our frontend guild',
+    must('Able to pick up React tickets and hand them to agents'),
+    must('Eager to learn Go and/or Haskell'),
+  ])('does not reject %s', (posting) => {
+    const r = run(posting);
+    expect(r.independent).toEqual([]);
+    expect(r.final).not.toBe('reject');
+  });
+});
+
+describe('governments abroad', () => {
+  const rules = { ...policy, conduct: [{ id: 'abroad', terms: ['foreign government'] }] };
+  const run = (posting: string, proposed: boolean, recommendation = 'reject') =>
+    checkAssessment(
+      {
+        recommendation,
+        match: 'reasonable_match',
+        explanation: 'Because.',
+        exclusions: proposed
+          ? [
+              {
+                ground: 'conduct',
+                posting_quotes: [posting.split('\n')[0]],
+                force: 'required',
+                speaks_of: 'this_job',
+                exception: 'none',
+                otherwise: null,
+                why: 'Direct work.',
+              },
+            ]
+          : [],
+      },
+      { posting, background: BACKGROUND },
+      rules,
+    ).final;
+  it.each([
+    'Our team partners with ministries in Kenya and Peru to run their tax systems.',
+    'You will embed with the Government of Kenya to deploy the platform.',
+    'We deliver software to foreign ministries of health.',
+    'This role supports our contracts with the UK Ministry of Defence.',
+    'Forward Deployed Engineer - Japan Government',
+  ])('is a relationship: %s', (s) => {
+    expect(run(s, true)).toBe('reject');
+    // Seen by the program alone it is looked into, neither pursued nor thrown away.
+    expect(run(s, false, 'pursue')).toBe('investigate');
+  });
+  it.each([
+    'Our customers include governments and banks in 40 countries.',
+    'We comply with the regulations of governments in many countries.',
+    'You previously worked with governments in several countries.',
+    'Experience working with foreign governments.',
+    'Our staff live in 12 countries.',
+    'You will work directly with state and local governments.',
+    'The platform is used by foreign governments.',
+    'We work with the Government of Kenya.\nYou support the American side as a US contractor.',
+  ])('is only a circumstance: %s', (s) => {
+    expect(run(s, true)).toBe('investigate');
+    expect(run(s, false, 'pursue')).toBe('pursue');
+  });
+  it('does not lift a weak opening because of a mention that proves nothing', () =>
+    expect(run('Our customers include foreign governments.', true, 'deprioritize')).toBe(
+      'investigate',
+    ));
+});
+
+describe('questions for the owner', () => {
+  const ask = (question: string, posting = 'Developer') =>
+    checkAssessment(
+      {
+        recommendation: 'pursue',
+        match: 'strong_match',
+        explanation: 'Because.',
+        exclusions: [],
+        owner_questions: [{ question, why: 'Because.' }],
+      },
+      { posting, background: BACKGROUND },
+      policy,
+    );
+  it.each([
+    'Are you willing to learn Go if the role requires it?',
+    'Would you write TypeScript by hand?',
+    'Do you accept on-call duty?',
+    'Are you willing to relocate to Seattle?',
+    'What salary do you expect?',
+    'How many years of professional software engineering experience do you have?',
+    'Would you travel to an in-person interview?',
+    'Does the company allow AI agents?',
+  ])('does not pass on %s', (q) => {
+    const r = ask(q);
+    expect(r.kept.owner_questions).toEqual([]);
+    // It stays on record, with the reason.
+    expect(r.originalQuestions).toHaveLength(1);
+    expect(r.suppressed).toEqual([{ question: q, because: expect.any(String) }]);
+  });
+  it.each([
+    'Have you led a team before?',
+    'Would you accept a contract role paying $90 per hour rather than a base salary?',
+    'Are you willing to travel to on-site customer visits 25% of the time?',
+    'Are you open to an optional on-call program?',
+    'Has the company contacted you before?',
+    'Do you have at least three years of professional backend development experience on AWS?',
+    'Do you hold an active security clearance?',
+    'Have you run load tests, or written for developers, beyond what is recorded?',
+    'How many years of professional software development with Kafka do you have?',
+    'Do you have a personal connection to this employer?',
+    'How much travel to customers would you accept?',
+    'Would you be willing to learn Kubernetes?',
+  ])('passes on %s', (q) => {
+    expect(ask(q).kept.owner_questions).toHaveLength(1);
+    expect(ask(q).suppressed).toEqual([]);
+  });
+  it('asks nothing about an opening that is ruled out', () =>
+    expect(ask('Have you led a team before?', 'You will share on-call duty.')).toMatchObject({
+      final: 'reject',
+      kept: { owner_questions: [] },
+      suppressed: [{ because: 'the opening is ruled out' }],
+    }));
 });

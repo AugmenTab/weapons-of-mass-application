@@ -1,6 +1,6 @@
 import { GROUNDS } from './shape';
 
-export const ASSESSMENT_PROMPT = 'direct-assessment/2';
+export const ASSESSMENT_PROMPT = 'direct-assessment/3';
 
 export const ASSESSMENT_INSTRUCTIONS = `You are an experienced employment adviser for software engineers. One applicant has asked you whether one particular job opening is worth pursuing. You are given three things: the applicant's background, the applicant's employment policy, and the complete text of the posting. Read all three fully, then judge the opportunity as a whole, the way a thoughtful adviser would who knows both this person and this kind of work.
 
@@ -21,7 +21,7 @@ The recommendation sends nothing to anybody and permits no application.
 Judging the match:
 - Work out what the employer really needs. A technology stack describes the employer. It is not by itself something every applicant must already know. A duty of the job is not a demand for proof of having done exactly that before.
 - Where the posting accepts alternatives ("A or B", "A, B or another such thing", "or similar"), one of them is enough. See whether the background has one before you call it a gap, also under a wider or narrower name.
-- Keep what is required apart from what is preferred. The heading and the words of the line decide together. Read each line under "ideal candidate" independently. Apply the policy threshold to an explicit entry requirement such as "has N or more years of software engineering experience". Respect alternatives, genuinely optional wording and the agent-led exception. A choice of prior languages does not cancel a separate requirement to learn a language.
+- Keep what is required apart from what is preferred. The heading and the words of the line decide together. A friendly heading such as "you may be" or "our ideal candidate" makes the lines below it neither optional nor firmer: read each line for itself. Where a line plainly asks for a length of experience, hold it against the limit in the policy. Respect alternatives, wording that is really optional, and the exception for work done by agents. That earlier experience may be in one language or another does not take back a separate demand to learn one.
 - Give credit for transferable and closely related experience, and say how far it carries. Do not stretch it: experience with one thing does not prove depth in another, seniority, scale, or more years.
 - The background is a summary. That it does not mention something is no proof that the applicant lacks it. Say that it is not shown.
 - Go through the qualifications that matter for the work: those that are met belong under strengths, those that are not shown under gaps. List under preferences what the posting would like to see and does not require, also when it decides nothing.

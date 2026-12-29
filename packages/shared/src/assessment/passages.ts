@@ -14,6 +14,7 @@ const BULLET = /^\s*(?:[-*•·–—▪◦‣]|\d+[.)])\s+/;
 const isHeading = (line: string) =>
   !BULLET.test(line) &&
   line.length <= 80 &&
+  !/^(?:at least )?\d/i.test(line) &&
   !/[.!?;,]$/.test(line) &&
   (/:$/.test(line) || (line.split(/\s+/).length <= 7 && !/:\s/.test(line)));
 
