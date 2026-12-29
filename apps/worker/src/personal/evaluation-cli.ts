@@ -267,6 +267,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
           port,
           client: (x) => liveClient(h, me, port, permitted, x, now, build, mayCall),
           settings,
+          timezone: at.timezone,
           discovery: readSettings(paths.configDir),
           now,
           until: new Date(Date.now() + whole(o.minutes, 'minutes', 80, 40) * 60_000),
@@ -274,7 +275,13 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
           signal: gone.signal,
           scheduled: process.env[TURN_ENV] !== undefined,
         });
-        out(r.pass ? `pass ${r.pass}: ${r.status}` : 'another pass is still going');
+        out(
+          r.pass
+            ? `pass ${r.pass}: ${r.status}`
+            : r.status === 'resting'
+              ? 'the batch of this night is done; the next starts by itself'
+              : 'another pass is still going',
+        );
         for (const x of r.steps)
           out(`  ${x.step}: ${x.status}, ${list(x.counts)}${x.detail ? ` (${x.detail})` : ''}`);
         (await use.report()).forEach(out);

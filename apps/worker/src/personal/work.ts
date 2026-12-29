@@ -31,13 +31,14 @@ import { postingUrl } from '../discovery/alerts';
 import { readEmployers } from './research/commands';
 import { watched } from './semantic';
 import type { Settings } from './settings';
-import { pointsOf, worthReading, type WorkSettings } from './work-settings';
+import { batchTimes, pointsOf, worthReading, type WorkSettings } from './work-settings';
 
 /**
  * One pass of the unattended work: looks for postings on LinkedIn and Indeed, reads them, holds
  * every open posting against the owner's background and policy, and finds out about employers. Each
  * step is kept by itself, so that one that fails costs nothing but itself, and a pass that is cut
- * off goes on in the next. It opens no page and sends nothing: Codex searches, and only `chatgpt.com`
+ * off goes on in the next. There is one batch a night: one search of each site, and then all that is
+ * waiting. When nothing is left the clock starts no pass until the next night. It opens no page and sends nothing: Codex searches, and only `chatgpt.com`
  * is reached. Whatever it concludes is advice, and permits no application.
  */
 export interface WorkDeps {
@@ -47,6 +48,8 @@ export interface WorkDeps {
   /** A client for one call, counted against the permission. */
   client: (about: inference.CallAbout) => StructuredLlm;
   settings: WorkSettings;
+  /** Whose night it is. */
+  timezone: string;
   discovery: Settings;
   now: () => Date;
   /** No new step after this moment. */
@@ -58,7 +61,7 @@ export interface WorkDeps {
 }
 export interface WorkResult {
   pass: string | null;
-  status: 'finished' | 'partial' | 'stopped' | 'running';
+  status: 'finished' | 'partial' | 'stopped' | 'running' | 'resting';
   steps: work.Step[];
 }
 
@@ -68,6 +71,8 @@ const MAX_TEXT = 120_000;
 const DAY = 86_400_000;
 /** A posting that counts is looked at again after so many days, since it may have closed. */
 const AGAIN_DAYS = 5;
+/** So many passes may end with something still to be tried again. Then the batch is over. */
+const BATCH_TRIES = 3;
 const ROUND = { read: 4, assess: 8, employers: 1 };
 /** One posting or search that goes wrong says nothing about the next. Anything else does. */
 const ALONE: ReadonlySet<InferenceReason> = new Set([
@@ -165,12 +170,20 @@ class Ended extends Error {
 export async function runWork(d: WorkDeps): Promise<WorkResult> {
   const { handle: h, userId, settings, now } = d;
   const steps = new Map<string, work.Step>();
+  const { start, next } = batchTimes(now(), settings.search_at, d.timezone);
+  const since = async (name: string) => {
+    const last = await work.lastDone(h, userId, name);
+    return last !== null && last >= start;
+  };
+  if (d.scheduled && (await since('batch'))) return { pass: null, status: 'resting', steps: [] };
   const pass = await work.startPass(h, userId, d.scheduled, now());
   if (!pass) return { pass: null, status: 'running', steps: [] };
   const operations = operationStore(h, userId);
   const options = { operations, signal: d.signal };
   const day = now().toISOString().slice(0, 10);
   let broken = 0;
+  /** Something of this batch is to be tried again. */
+  let unsettled = false;
 
   const step = (name: string) => {
     if (!steps.has(name)) steps.set(name, { step: name, status: 'ok', detail: null, counts: {} });
@@ -187,7 +200,10 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
   };
   /** Counts a call that gave nothing. Ends the pass when the next one would give nothing either. */
   const missed = async (name: string, reason: InferenceReason, waits: boolean) => {
-    if (waits) return add(name, 'waiting');
+    if (waits) {
+      unsettled = true;
+      return add(name, 'waiting');
+    }
     add(name, reason);
     if (d.signal.aborted) throw new Ended('stopped');
     if (!ALONE.has(reason) || ++broken >= 5) throw new Ended(reason);
@@ -204,8 +220,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
 
   const search = async (site: JobSite) => {
     const name = `search ${site}`;
-    const last = await work.lastDone(h, userId, name);
-    if (last && now().getTime() - last.getTime() < settings.search_every_hours * 3_600_000) return;
+    if (await since(name)) return;
     const slot = now().toISOString().slice(0, 13);
     // Only a search that got to its end counts as done, also when the machine goes off in between.
     step(name).status = 'waiting';
@@ -238,6 +253,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     }
     // Some answers are enough to wait for the next turn. That none had a posting is said.
     step(name).status = answered ? 'ok' : 'failed';
+    if (!answered) unsettled = true;
     if (!postings) step(name).detail ??= NOTHING;
     await save();
   };
@@ -365,7 +381,10 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
           for (const f of list) await f.settle();
         }
         await discovery.finishRun(h, userId, claim.run, 'finished', { now });
-      } else add('read', 'to_be_saved', found.length);
+      } else {
+        unsettled = true;
+        add('read', 'to_be_saved', found.length);
+      }
     }
     await save();
     if (end) throw end;
@@ -509,6 +528,8 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
   try {
     go();
     await plan();
+    step('batch').status = 'waiting';
+    step('batch').detail = start.toISOString();
     await inference.retryPassing(h, userId, PROMPTS, now());
     for (const site of Object.keys(JOB_SITES) as JobSite[]) await search(site);
     boards = await work.onBoards(h, userId);
@@ -519,9 +540,21 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     );
     for (let more = true; more;) {
       await plan();
-      const did = [await read(), await assess(), await research()];
-      more = did.some(Boolean);
+      const did = [await read(), await assess()];
+      // Employers come last: they change no recommendation, and the list is ready without them.
+      if (did.some(Boolean)) continue;
+      step('postings').status = 'ok';
+      more = await research();
     }
+    const before = (await work.latestPasses(h, userId)).filter(
+      (p) =>
+        p.id !== pass &&
+        p.steps.some(
+          (s) => s.step === 'batch' && s.detail === start.toISOString() && s.counts.to_try_again,
+        ),
+    ).length;
+    if (unsettled && before + 1 < BATCH_TRIES) add('batch', 'to_try_again');
+    else step('batch').status = 'ok';
   } catch (e) {
     if (!(e instanceof Ended)) {
       await work.notePass(h, userId, pass, [...steps.values()], { status: 'failed', at: now() });
@@ -542,15 +575,10 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     [...steps.values()].some((s) => s.status === 'failed' || s.detail === NOTHING)
   )
     status = 'partial';
-  const last = await Promise.all(
-    Object.keys(JOB_SITES).map((s) => work.lastDone(h, userId, `search ${s}`)),
-  );
-  const next = Math.min(
-    ...last.map((l) =>
-      l ? l.getTime() + settings.search_every_hours * 3_600_000 : now().getTime(),
-    ),
-  );
-  step('next search').detail = new Date(next).toISOString();
+  const searched = await Promise.all(Object.keys(JOB_SITES).map((s) => since(`search ${s}`)));
+  // A site that gave nothing is asked again with the next pass, unless this batch is over.
+  const over = searched.every(Boolean) || steps.get('batch')?.status === 'ok';
+  step('next search').detail = (over ? next : now()).toISOString();
   await work.notePass(h, userId, pass, [...steps.values()], { status, at: now() });
   return { pass, status, steps: [...steps.values()] };
 }

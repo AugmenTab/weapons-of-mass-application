@@ -12,7 +12,7 @@ import {
   titleKey,
   type WorkDeps,
 } from '../../src/personal/work';
-import { WorkSettings, worthReading } from '../../src/personal/work-settings';
+import { batchTimes, WorkSettings, worthReading } from '../../src/personal/work-settings';
 import { setupEnv, type TestEnv, type TestTenant } from '../helpers';
 
 /** Made up from end to end: the sites, the postings, the owner and every reply of the model. */
@@ -40,7 +40,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+/** The batch began an hour ago, so that a test decides when the next one does. */
+const search_at = new Date(Date.now() - 3_600_000).toISOString().slice(11, 16);
 const settings = WorkSettings.parse({
+  search_at,
   schema: 'woma.work/1',
   background: `Engineer in Oregon. ${'Five years of Haskell and PostgreSQL. '.repeat(5)}`,
   policy: `[pay] At least 90,000. ${'Remote work comes first. '.repeat(6)}`,
@@ -59,7 +62,6 @@ const settings = WorkSettings.parse({
   searches: [{ name: 'functional', words: ['haskell remote'] }],
   titles: ['engineer'],
   other_titles: ['sales engineer'],
-  search_every_hours: 8,
 });
 
 const listing = (over: Partial<Listing> = {}): Listing => ({
@@ -170,6 +172,7 @@ const go = (c: { port: CodexPort }, scheduled = false, over: Partial<WorkDeps> =
     port: c.port,
     client: (about) => liveClient(o.handle, o.userId, c.port, 'm-1', about, now, 'build-1'),
     settings,
+    timezone: 'UTC',
     discovery: Settings.parse({}),
     now,
     until: new Date(clock.getTime() + 3_600_000),
@@ -210,9 +213,55 @@ describe('a pass', () => {
     const again = codex({ linkedin: [page(LI)], indeed: [] });
     await go(again);
     expect(again.asked).toEqual([]); // both answered, and one had nothing
-    later(8);
+    later(24);
     await go(again);
     expect(again.asked.slice(0, 2)).toEqual(['search linkedin', 'search indeed']);
+  });
+
+  it('does one batch a night by the clock, and then rests until the next', async () => {
+    const c = codex({ linkedin: [page(LI)], indeed: [page(IN)] });
+    const cut = await go(c, true, { until: clock });
+    expect(cut.steps.find((s) => s.step === 'batch')).toBeUndefined();
+    const r = await go(c, true);
+    const { start, next } = batchTimes(clock, search_at, 'UTC');
+    expect(r.steps.find((s) => s.step === 'batch')).toMatchObject({
+      status: 'ok',
+      detail: start.toISOString(),
+    });
+    expect(r.steps.at(-1)!.detail).toBe(next.toISOString());
+    // The employer comes after every posting was read and assessed.
+    expect(c.asked.lastIndexOf('assess')).toBeLessThan(c.asked.indexOf('employer'));
+    const asked = c.asked.length;
+    later(22);
+    expect(await go(c, true)).toMatchObject({ pass: null, status: 'resting' });
+    expect(c.asked).toHaveLength(asked);
+    later(1);
+    expect((await go(c, true)).pass).toBeTruthy();
+    expect(c.asked.slice(asked)).toContain('search linkedin');
+  });
+
+  it('goes on with a batch that was cut off, without searching again', async () => {
+    let calls = 0;
+    const c = codex({ linkedin: [page(LI)], indeed: [page(IN)] });
+    const run = c.port.run;
+    c.port.run = async (r) => (calls++, run(r));
+    await go(c, true, { stopped: () => calls >= 2 });
+    expect(c.asked).toEqual(['search linkedin', 'search indeed']);
+    later(1 / 6);
+    const r = await go(c, true);
+    expect(c.asked.filter((x) => x.startsWith('search'))).toHaveLength(2);
+    expect(r.steps.find((s) => s.step === 'batch')?.status).toBe('ok');
+    expect(await seen()).toMatchObject([{ state: 'ranked' }]);
+  });
+
+  it('ends a batch that a site keeps failing after three tries', async () => {
+    const c = codex({ linkedin: 'timeout', indeed: [] });
+    const ends = [];
+    for (let i = 0; i < 4; i++) {
+      ends.push((await go(c, true)).status);
+      later(1 / 6);
+    }
+    expect(ends).toEqual(['partial', 'partial', 'partial', 'resting']);
   });
 
   it('knows the same opening on two sites, and keeps both addresses', async () => {
@@ -382,10 +431,36 @@ describe('a pass', () => {
       },
       { now },
     );
+    later(24);
     expect(await work.startPass(o.handle, o.userId, true, now())).toBeTruthy();
     expect((await go(codex({}))).pass).toBeNull(); // by hand, while the clock is at it
     expect((await go(codex({}), true)).pass).toBeTruthy();
     expect((await seen())[0]).toMatchObject({ lead_id: id, state: 'ranked' });
+  });
+});
+
+describe('the start of a batch', () => {
+  const zone = 'America/Chicago';
+  const times = (now: string, at = '00:00') => {
+    const t = batchTimes(new Date(now), at, zone);
+    return [t.start.toISOString(), t.next.toISOString()];
+  };
+  it('is at that time of the owner, also when the clocks change', () => {
+    expect(times('2026-12-29T19:00:00Z')).toEqual([
+      '2026-12-29T06:00:00.000Z',
+      '2026-12-30T06:00:00.000Z',
+    ]);
+    expect(times('2026-12-30T06:00:00Z')[0]).toBe('2026-12-30T06:00:00.000Z');
+    expect(times('2026-12-30T05:59:59.500Z')[0]).toBe('2026-12-29T06:00:00.000Z');
+    expect(times('2027-03-14T18:00:00Z')).toEqual([
+      '2027-03-14T06:00:00.000Z',
+      '2027-03-15T05:00:00.000Z',
+    ]);
+    expect(times('2026-11-01T18:00:00Z')).toEqual([
+      '2026-11-01T05:00:00.000Z',
+      '2026-11-02T06:00:00.000Z',
+    ]);
+    expect(times('2026-12-29T19:00:00Z', '22:30')[0]).toBe('2026-12-29T04:30:00.000Z');
   });
 });
 

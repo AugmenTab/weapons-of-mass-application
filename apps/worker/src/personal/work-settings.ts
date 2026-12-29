@@ -31,7 +31,11 @@ export const WorkSettings = z.strictObject({
     .array(z.strictObject({ words: z.string().min(1), points: z.number().int().min(-50).max(50) }))
     .max(60)
     .default([]),
-  search_every_hours: z.number().int().min(1).max(168).default(8),
+  /** When the batch of a night starts, by the owner's clock. */
+  search_at: z
+    .string()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+    .default('00:00'),
   /** Rests while more than this much of a window of the plan is used, so that some is left. */
   most_of_plan: z.number().int().min(10).max(100).default(80),
 });
@@ -53,6 +57,46 @@ export function readWorkSettings(configDir: string): WorkSettings | null {
   // Fields only: a message may not carry what is written there.
   const where = r.error.issues.map((i) => i.path.join('.') || 'file');
   throw new WorkSettingsError(`config/work.json: check ${[...new Set(where)].join(', ')}`);
+}
+
+/** How far the clock of a zone is ahead of UTC at that moment. */
+const ahead = (t: number, zone: string): number => {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      second: 'numeric',
+    })
+      .formatToParts(t)
+      .map((x) => [x.type, Number(x.value)]),
+  );
+  const wall = Date.UTC(p.year!, p.month! - 1, p.day!, p.hour!, p.minute!, p.second!);
+  return wall - Math.floor(t / 1000) * 1000;
+};
+/** The last time the clock of the zone showed `at`, and the next. A day of 23 or 25 hours counts too. */
+export function batchTimes(now: Date, at: string, zone: string): { start: Date; next: Date } {
+  const [hour, minute] = at.split(':').map(Number) as [number, number];
+  const here = new Date(now.getTime() + ahead(now.getTime(), zone));
+  const times = [-1, 0, 1].map((days) => {
+    const wall = Date.UTC(
+      here.getUTCFullYear(),
+      here.getUTCMonth(),
+      here.getUTCDate() + days,
+      hour,
+      minute,
+    );
+    const guess = wall - ahead(wall, zone);
+    return wall - ahead(guess, zone);
+  });
+  return {
+    start: new Date(Math.max(...times.filter((t) => t <= now.getTime()))),
+    next: new Date(Math.min(...times.filter((t) => t > now.getTime()))),
+  };
 }
 
 const plain = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}+#.]+/gu, ' ')} `;

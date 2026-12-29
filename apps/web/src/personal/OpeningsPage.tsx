@@ -118,7 +118,7 @@ const nextStep = (o: Opening): string =>
         ? 'Open the posting and apply. WoMA applies by itself only when the opening is verified and your standing permission covers it.'
         : 'Read what is uncertain, then decide.';
 
-function One({ o }: { o: Opening }) {
+function One({ o, fresh }: { o: Opening; fresh: boolean }) {
   const k = o.body?.kept;
   return (
     <li className="card">
@@ -132,6 +132,7 @@ function One({ o }: { o: Opening }) {
         )}
       </h3>
       <p className="muted">
+        {fresh && <strong>New · </strong>}
         {SITE[o.source.replace(/-eu$/, '')] ?? o.source}
         {o.score !== null && ` · rank ${o.score}`}
         {k?.match && ` · ${words(k.match)}`}
@@ -202,6 +203,7 @@ export function OpeningsPage() {
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('pursue');
   const [most, setMost] = useState(40);
+  const [onlyNew, setOnlyNew] = useState(false);
   useEffect(() => {
     request<Work>('GET', '/api/work').then(setData, (e) => setError(errorMessage(e)));
   }, []);
@@ -227,9 +229,15 @@ export function OpeningsPage() {
   const nextSearch = data.passes
     .flatMap((p) => p.steps.find((s) => s.step === 'next search')?.detail ?? [])
     .at(0);
+  // Its detail is when the batch began.
+  const batch = data.passes.flatMap((p) => p.steps.find((s) => s.step === 'batch') ?? []).at(0);
+  const ready = last?.steps.some((s) => s.step === 'postings');
+  const isNew = (o: Opening) =>
+    !!batch?.detail && !!o.assessed_at && new Date(o.assessed_at) >= new Date(batch.detail);
+  const shown = groups[tab].filter((o) => !onlyNew || isNew(o));
   const failed = [
     ...(last?.steps ?? [])
-      .filter((s) => s.status !== 'ok')
+      .filter((s) => s.status !== 'ok' && s.step !== 'batch')
       .map((s) => `${s.step}: ${s.detail ?? words(s.status)}`),
     ...(data.runs.find((r) => r.sources.length > 2)?.sources ?? [])
       .filter((s) => s.status !== 'ok')
@@ -247,10 +255,26 @@ export function OpeningsPage() {
               ? `${at(last.started_at)}, ${last.status}${last.scheduled ? ', started by the schedule' : ', started by hand'}`
               : 'none yet'}
           </dd>
-          <dt>Next look</dt>
-          <dd>{data.next.search ? at(data.next.search) : 'the search schedule is off'}</dd>
-          <dt>Next search of the sites</dt>
-          <dd>{nextSearch ? at(nextSearch) : 'when this pass is over'}</dd>
+          {batch?.detail && (
+            <>
+              <dt>Batch of {at(batch.detail)}</dt>
+              <dd>
+                {batch.status === 'ok'
+                  ? 'done'
+                  : ready
+                    ? 'every posting is read and assessed; employers are still being looked up'
+                    : 'still reading and assessing'}
+              </dd>
+            </>
+          )}
+          <dt>Next batch</dt>
+          <dd>
+            {!data.next.search
+              ? 'the search schedule is off'
+              : nextSearch
+                ? at(nextSearch)
+                : 'when this pass is over'}
+          </dd>
           {Object.entries(data.sites).map(([s, c]) => (
             <div key={s} style={{ display: 'contents' }}>
               <dt>{SITE[s] ?? s}</dt>
@@ -293,13 +317,17 @@ export function OpeningsPage() {
           </button>
         ))}
       </div>
-      {!groups[tab].length && <p>None.</p>}
+      <label>
+        <input type="checkbox" checked={onlyNew} onChange={(e) => setOnlyNew(e.target.checked)} />{' '}
+        Only new in the last batch ({groups[tab].filter(isNew).length})
+      </label>
+      {!shown.length && <p>None.</p>}
       <ul className="stack" style={{ listStyle: 'none', padding: 0 }}>
-        {groups[tab].slice(0, most).map((o) => (
-          <One key={o.lead_id} o={o} />
+        {shown.slice(0, most).map((o) => (
+          <One key={o.lead_id} o={o} fresh={isNew(o)} />
         ))}
       </ul>
-      {groups[tab].length > most && (
+      {shown.length > most && (
         <button type="button" onClick={() => setMost(most + 40)}>
           Show more
         </button>
