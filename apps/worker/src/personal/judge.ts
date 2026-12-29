@@ -101,7 +101,8 @@ class Judge {
   ) {
     this.deps = { now: d.now };
     this.today = d.now().toISOString().slice(0, 10);
-    this.employers = [...d.settings.employers, ...(d.found ?? [])];
+    // Only the owner's word says whose a board or a domain is. What a search found is for reading.
+    this.employers = d.settings.employers;
     const pages = this.employers.flatMap((e) => [
       ...e.pages,
       ...d.settings.references.map((r) => filled(r.url, e, true)),

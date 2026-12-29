@@ -4,7 +4,14 @@ import type { CodexPort, Listing, SeenPage } from '@wma/llm';
 import { setStopProbe } from '@wma/shared';
 import { liveClient } from '../../src/personal/semantic';
 import { Settings } from '../../src/personal/settings';
-import { ageOf, boardFits, identify, runWork, titleKey } from '../../src/personal/work';
+import {
+  ageOf,
+  boardFits,
+  identify,
+  runWork,
+  titleKey,
+  type WorkDeps,
+} from '../../src/personal/work';
 import { WorkSettings, worthReading } from '../../src/personal/work-settings';
 import { setupEnv, type TestEnv, type TestTenant } from '../helpers';
 
@@ -156,7 +163,7 @@ function codex(w: World) {
   };
   return { port, asked, sent };
 }
-const go = (c: { port: CodexPort }, scheduled = false) =>
+const go = (c: { port: CodexPort }, scheduled = false, over: Partial<WorkDeps> = {}) =>
   runWork({
     handle: o.handle,
     userId: o.userId,
@@ -169,6 +176,7 @@ const go = (c: { port: CodexPort }, scheduled = false) =>
     stopped: () => false,
     signal: new AbortController().signal,
     scheduled,
+    ...over,
   });
 const seen = () => work.openings(o.handle, o.userId);
 const later = (hours: number) => (clock = new Date(clock.getTime() + hours * 3_600_000));
@@ -201,7 +209,10 @@ describe('a pass', () => {
     later(1);
     const again = codex({ linkedin: [page(LI)], indeed: [] });
     await go(again);
-    expect(again.asked).toEqual(['search indeed']);
+    expect(again.asked).toEqual([]); // both answered, and one had nothing
+    later(8);
+    await go(again);
+    expect(again.asked.slice(0, 2)).toEqual(['search linkedin', 'search indeed']);
   });
 
   it('knows the same opening on two sites, and keeps both addresses', async () => {
@@ -268,9 +279,57 @@ describe('a pass', () => {
     });
   });
 
+  it('asks once more about one that was closed at the first look', async () => {
+    const read = (state: 'open' | 'closed') => () => ({
+      listing: listing({ state }),
+      pages: [page(LI)],
+    });
+    await go(codex({ linkedin: [page(LI)], read: read('closed') }));
+    later(1);
+    const soon = codex({ read: read('open') });
+    await go(soon);
+    expect(soon.asked).not.toContain('read');
+    later(48);
+    await go(codex({ read: read('open') }));
+    expect(await seen()).toMatchObject([{ state: 'ranked', gone: false }]);
+  });
+
+  it('goes past what waits, and tries it again by itself', async () => {
+    const other = LI.replace('7001', '7002');
+    const failing = { linkedin: [page(LI), page(other)], read: () => 'timeout' as const };
+    await go(codex(failing));
+    // Every ten minutes it is there again. That must not put the second try off.
+    for (let i = 0; i < 4; i++) {
+      later(1 / 6);
+      expect((await go(codex(failing))).status).not.toBe('running');
+    }
+    later(12);
+    await go(codex({ linkedin: [page(LI)] }));
+    expect((await seen()).length).toBeGreaterThan(0);
+  });
+
+  it('does not count a search as done that broke off', async () => {
+    let stop = false;
+    const c = codex({ linkedin: [page(LI)] });
+    const run = c.port.run;
+    c.port.run = async (r) => {
+      stop = true;
+      return run(r);
+    };
+    const two = { ...settings, searches: [...settings.searches, { name: 'b', words: ['ocaml'] }] };
+    await go(c, false, { settings: two, stopped: () => stop });
+    expect(c.asked).toEqual(['search linkedin']);
+    const next = codex({ linkedin: [page(LI)] });
+    await go(next, false, { settings: two });
+    expect(next.asked.filter((x) => x === 'search linkedin')).toHaveLength(1);
+  });
+
   it('never rejects on the word of the model alone', async () => {
     await go(codex({ linkedin: [page(LI)], recommend: 'reject' }));
-    expect((await seen())[0]).toMatchObject({ state: 'ranked', recommendation: 'investigate' });
+    const [doubted] = await seen();
+    expect(doubted).toMatchObject({ state: 'ranked', recommendation: 'investigate' });
+    // It stays in view, below what nothing speaks against.
+    expect(doubted!.score).toBeLessThan(200);
   });
 
   it('rules out what its own words rule out', async () => {
@@ -301,7 +360,25 @@ describe('a pass', () => {
           channel: 'direct',
         },
         source: { role: 'unknown', url: 'https://jobs.lever.co/oak/1' },
+        text: 'Data Engineer\nCompany: Oak\nReferred by Jane.',
+      },
+      { now },
+    );
+    // A text the owner pasted may hold more than the posting, and stays here.
+    const pasted = codex({});
+    await go(pasted);
+    expect(pasted.asked).not.toContain('assess');
+    expect((await seen())[0]).toMatchObject({ lead_id: id, state: 'waiting' });
+    const [source] = (await leads.getLead(o.handle, o.userId, id, { now })).sources;
+    await leads.observe(
+      o.handle,
+      o.userId,
+      source!.id,
+      {
+        request_key: 'b2',
+        method: 'api',
         text: 'Data Engineer\nCompany: Oak\nRemote.',
+        observed_at: now().toISOString(),
       },
       { now },
     );

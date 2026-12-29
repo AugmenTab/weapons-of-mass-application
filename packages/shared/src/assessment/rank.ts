@@ -23,5 +23,10 @@ export function rankOf(c: Checked): number {
     Math.min(shown, 4) -
     Math.min(must, 5) * 5 -
     Math.min(uncertainties.length, 5);
-  return step + Math.max(0, Math.min(99, rest));
+  // Not ruled out, since the grounds do not hold or were not named. It still comes after the others.
+  const doubt =
+    c.final === 'reject'
+      ? 0
+      : (c.recommendation === 'reject' ? 100 : 0) + (c.independent.length ? 40 : 0);
+  return Math.max(0, step + Math.max(0, Math.min(99, rest)) - doubt);
 }

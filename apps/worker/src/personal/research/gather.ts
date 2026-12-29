@@ -97,8 +97,8 @@ export async function dueEmployers(
 }
 
 /**
- * Employers whose pages a search found, in the shape of those the owner set up. Whose board it is
- * has to be shown by a page of theirs, exactly as for the others. The owner's own entries win.
+ * Employers whose pages a search found, in the shape of those the owner set up. They are read
+ * and shown, and verify nothing until the owner sets them up. The owner's own entries win.
  */
 export async function foundEmployers(
   h: TenantHandle,
@@ -120,7 +120,7 @@ export async function foundEmployers(
       pages: [...new Set(pages)].slice(0, 5),
       research: found.pages.slice(0, 14),
     });
-    // Without a board that can be read there is nothing to verify, and its pages still say who it is.
+    // Without a board that can be read, its pages still say who it is.
     const kept = e.success ? e.data : researchOnly(r.name, r.domain, found);
     if (!kept) continue;
     domains.add(r.domain);

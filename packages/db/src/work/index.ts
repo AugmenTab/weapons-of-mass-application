@@ -3,8 +3,9 @@
  * where the pages of an employer are, and the passes themselves. Leads and their texts go through
  * `discovery` and `leads`. Nothing here reads the network or permits an application.
  */
-import { and, asc, desc, eq, inArray, isNotNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, lte, or, sql } from 'drizzle-orm';
 import { sameJobKey } from '@wma/shared';
+import { rankOf } from '@wma/shared/assessment';
 import type { TenantHandle, Tx } from '../client';
 import { employmentPostings } from '../ledger/identity';
 import {
@@ -76,14 +77,32 @@ export async function keepFound(
           .update(webListings)
           .set({ lastSeenAt: now })
           .where(and(mine(webListings, h, userId), eq(webListings.key, j.key)));
+        // The owner may read more kinds of titles by now.
+        if (!skip)
+          await tx
+            .update(webListings)
+            .set({ state: 'found', nextAt: now })
+            .where(
+              and(
+                mine(webListings, h, userId),
+                eq(webListings.key, j.key),
+                eq(webListings.state, 'passed_over'),
+              ),
+            );
       }
     }
   });
   return n;
 }
 
+const TRIES = 3;
+/** In `tries` of one that is closed: it was said once, and is asked once more. */
+const CLOSED_ONCE = 1;
 export type WebListing = typeof webListings.$inferSelect;
-/** Postings to be read now: those never read, then those worth another look because they may close. */
+/**
+ * Postings to be read now: those never read, those worth another look because they may close, and
+ * those said to be closed at the first look, once more.
+ */
 export async function dueListings(
   h: TenantHandle,
   userId: string,
@@ -96,14 +115,16 @@ export async function dueListings(
       .where(
         and(
           mine(webListings, h, userId),
-          inArray(webListings.state, ['found', 'read']),
+          or(
+            inArray(webListings.state, ['found', 'read']),
+            and(eq(webListings.state, 'closed'), eq(webListings.tries, CLOSED_ONCE)),
+          ),
           lte(webListings.nextAt, now),
         ),
       )
       .orderBy(asc(webListings.state), desc(webListings.firstSeenAt), asc(webListings.key)),
   );
 }
-const TRIES = 3;
 export async function settleListing(
   h: TenantHandle,
   userId: string,
@@ -135,8 +156,13 @@ export async function settleListing(
         state: r.state,
         listing: r.listing,
         readAt: now,
-        tries: 0,
-        ...(r.state === 'read' ? { sameAs: r.same_as, nextAt: r.again } : {}),
+        ...(r.state === 'read'
+          ? { tries: 0, sameAs: r.same_as, nextAt: r.again }
+          : {
+              // One that was open before is believed. The first look may have been wrong.
+              tries: sql`case when ${webListings.state} = 'found' then ${CLOSED_ONCE} else 0 end`,
+              nextAt: new Date(now.getTime() + 48 * HOUR),
+            }),
       })
       .where(here);
   });
@@ -296,9 +322,20 @@ async function byRules(tx: Tx, h: TenantHandle, userId: string) {
   return new Map(rows.map((r) => [r.lead_id, r]));
 }
 
+type Rules = Awaited<ReturnType<typeof byRules>>;
+/** Another lead of the same posting is the one to look at. Of two that name each other, one stays. */
+function repeats(rules: Rules, leadId: string): boolean {
+  const d = rules.get(leadId)?.duplicate;
+  if (d?.kind !== 'other_lead') return false;
+  return !(rules.get(d.reference)?.duplicate?.reference === leadId && leadId < d.reference);
+}
+
 const isClosed = (w: { state: string }) => w.state === 'closed';
 
-/** Open postings whose newest text has no assessment by this prompt and this background and policy. */
+/**
+ * Open postings whose newest text has no assessment by this prompt and this background and policy.
+ * Only texts that a board or a search gave: a pasted one may hold more than a public posting.
+ */
 export async function toAssess(
   h: TenantHandle,
   userId: string,
@@ -328,11 +365,13 @@ export async function toAssess(
     return (await newestTexts(tx, h, userId))
       .filter(
         (t) =>
+          (t.method === 'api' || t.method === 'search') &&
           t.state !== 'missing' &&
           !(t.method === 'search' && web.filter((w) => w.same === t.key).every(isClosed)) &&
           !current.has(t.observation_id) &&
           rules.get(t.lead_id)?.action !== 'reject' &&
-          !rules.get(t.lead_id)?.duplicate,
+          rules.get(t.lead_id)?.duplicate?.kind !== 'submitted' &&
+          !repeats(rules, t.lead_id),
       )
       .map((t) => ({
         lead_id: t.lead_id,
@@ -586,7 +625,7 @@ export async function openings(h: TenantHandle, userId: string): Promise<Opening
       const state =
         sent || r?.duplicate?.kind === 'submitted'
           ? 'applied'
-          : r?.duplicate
+          : repeats(rules, t.lead_id)
             ? 'repeat'
             : a?.recommendation === 'reject' || (!a && r?.action === 'reject')
               ? 'excluded'
@@ -606,7 +645,8 @@ export async function openings(h: TenantHandle, userId: string): Promise<Opening
         gone: t.state === 'missing' || (t.method === 'search' && seen.every(isClosed)),
         state,
         recommendation: a?.recommendation ?? null,
-        score: a?.score ?? null,
+        // By today's order, also for what was assessed under an earlier one.
+        score: a ? rankOf(a.body as Parameters<typeof rankOf>[0]) : null,
         assessed_at: a?.createdAt.toISOString() ?? null,
         body: a?.body ?? null,
       };

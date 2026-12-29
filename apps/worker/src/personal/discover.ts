@@ -53,7 +53,7 @@ export interface DiscoverDeps {
   pages: typeof fetch;
   sleep: (ms: number) => Promise<void>;
   settings: Settings;
-  /** Employers that a search found. Nothing about them is the owner's word: pages have to show it. */
+  /** Employers that a search found. Their boards are read, and none of it verifies a posting. */
   found?: Employer[];
   now: () => Date;
   /** Boards read in one run. The others are first in line for the next one. */

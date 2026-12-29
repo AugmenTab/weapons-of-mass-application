@@ -269,7 +269,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
           settings,
           discovery: readSettings(paths.configDir),
           now,
-          until: new Date(Date.now() + whole(o.minutes, 'minutes', 600, 40) * 60_000),
+          until: new Date(Date.now() + whole(o.minutes, 'minutes', 80, 40) * 60_000),
           stopped: halted,
           signal: gone.signal,
           scheduled: process.env[TURN_ENV] !== undefined,

@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { discovery, inference, operationStore, work, type TenantHandle } from '@wma/db';
 import {
   assessPosting,
+  EMPLOYER_CHECK_PROMPT,
+  EMPLOYER_READ_PROMPT,
   EMPLOYER_SOURCES_PROMPT,
   findEmployerSources,
   JOB_SEARCH_PROMPT,
@@ -60,6 +62,7 @@ export interface WorkResult {
   steps: work.Step[];
 }
 
+const NOTHING = 'no posting came back';
 /** Longer than any posting seen. */
 const MAX_TEXT = 120_000;
 const DAY = 86_400_000;
@@ -77,6 +80,8 @@ const PROMPTS = [
   JOB_SEARCH_PROMPT,
   LISTING_READ_PROMPT,
   EMPLOYER_SOURCES_PROMPT,
+  EMPLOYER_READ_PROMPT,
+  EMPLOYER_CHECK_PROMPT,
   ASSESSMENT_PROMPT,
 ];
 
@@ -202,13 +207,15 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     const last = await work.lastDone(h, userId, name);
     if (last && now().getTime() - last.getTime() < settings.search_every_hours * 3_600_000) return;
     const slot = now().toISOString().slice(0, 13);
-    let good = 0;
+    // Only a search that got to its end counts as done, also when the machine goes off in between.
+    step(name).status = 'waiting';
+    let answered = 0;
+    let postings = 0;
     for (const s of settings.searches) {
       go();
       const { llm, waits } = watched(d.client({ subject: `${name} ${s.name}` }));
       const r = await searchJobs(llm, site, s.words, slot, options);
       if (!r.ok) {
-        step(name).status = 'failed';
         step(name).detail = `${s.name}: ${r.reason.replaceAll('_', ' ')}`;
         await missed(name, r.reason, waits());
         continue;
@@ -216,7 +223,8 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
       broken = 0;
       add(name, 'searches');
       add(name, 'results', r.pages);
-      if (r.jobs.length) good++;
+      answered++;
+      postings += r.jobs.length;
       const kept = await work.keepFound(
         h,
         userId,
@@ -228,13 +236,15 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
       d.say?.(`${name} ${s.name}: ${r.jobs.length} postings, ${kept.new} new`);
       await save();
     }
-    // Some of it is enough to wait for the next turn. Nothing at all is said, and tried again.
-    step(name).status = good ? 'ok' : 'failed';
-    if (!good) step(name).detail ??= 'no posting came back';
+    // Some answers are enough to wait for the next turn. That none had a posting is said.
+    step(name).status = answered ? 'ok' : 'failed';
+    if (!postings) step(name).detail ??= NOTHING;
     await save();
   };
 
   let boards: Awaited<ReturnType<typeof work.onBoards>> = [];
+  /** Looked at in this pass. What waits is not asked about again and again. */
+  const looked = new Set<string>();
   /** Postings that are worth it so far. */
   let counting = new Set<string>();
   /** The words of a reading differ every time. Only these say that the posting itself did. */
@@ -247,7 +257,10 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
       pointsOf(settings, l.title, l.snippet) - ageOf(l.key, newest);
     const due = all
       // A second look is for those that still count. What was never read comes first.
-      .filter((l) => !l.readAt || (l.sameAs !== null && counting.has(l.sameAs)))
+      .filter((l) => !looked.has(l.key))
+      .filter(
+        (l) => !l.readAt || l.state === 'closed' || (l.sameAs !== null && counting.has(l.sameAs)),
+      )
       .sort((a, b) => Number(!!a.readAt) - Number(!!b.readAt) || points(b) - points(a))
       .slice(0, ROUND.read);
     if (!due.length) return false;
@@ -258,6 +271,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     for (const w of due) {
       try {
         go();
+        looked.add(w.key);
         const { llm, waits } = watched(d.client({ subject: `listing ${w.key}` }));
         const r = await readListing(llm, w, day, options);
         if (!r.ok) {
@@ -303,7 +317,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
             now(),
           );
         known.read.push({ key: w.key, same_as: same.key, listing: l });
-        const unchanged = w.readAt !== null && facts(w.listing as Listing | null) === facts(l);
+        const unchanged = w.state === 'read' && facts(w.listing as Listing | null) === facts(l);
         if (before || same.here || unchanged) {
           await settle();
           add('read', before ? 'applied_before' : unchanged ? 'still_open' : 'known_already');
@@ -435,7 +449,8 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     const key = partyKey(name);
     const own = d.discovery.employers.find((e) => partyKey(e.name) === key);
     if (!key || own?.research.length) return;
-    const posting = [p.url, p.label].filter(Boolean).join(' ');
+    // The title is the posting's own. A label may have words of the owner in it.
+    const posting = [p.url, p.text.split('\n')[0]!.slice(0, 200)].filter(Boolean).join(' ');
     if (
       await work.wantEmployer(
         h,
@@ -450,9 +465,12 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
   const research = async (): Promise<boolean> => {
     go();
     const due = (await work.employers(h, userId))
-      .filter((e) => e.state === 'wanted' && e.nextAt <= now())
+      .filter(
+        (e) => e.state === 'wanted' && e.nextAt <= now() && !looked.has(`employer ${e.nameKey}`),
+      )
       .slice(0, ROUND.employers);
     for (const e of due) {
+      looked.add(`employer ${e.nameKey}`);
       const { llm, waits } = watched(d.client({ subject: `employer ${e.nameKey}` }));
       const r = await findEmployerSources(llm, e, options);
       if (!r.ok) {
@@ -519,7 +537,10 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
         counts: {},
       });
   }
-  if (status === 'finished' && [...steps.values()].some((s) => s.status === 'failed'))
+  if (
+    status === 'finished' &&
+    [...steps.values()].some((s) => s.status === 'failed' || s.detail === NOTHING)
+  )
     status = 'partial';
   const last = await Promise.all(
     Object.keys(JOB_SITES).map((s) => work.lastDone(h, userId, `search ${s}`)),

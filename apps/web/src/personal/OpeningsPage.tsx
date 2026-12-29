@@ -78,13 +78,14 @@ const TABS = {
   waiting: 'Not assessed yet',
   applied: 'Applied',
   gone: 'Closed',
+  repeat: 'Repeats',
 } as const;
 type Tab = keyof typeof TABS;
-const tabOf = (o: Opening): Tab | null =>
+const tabOf = (o: Opening): Tab =>
   o.state === 'applied'
     ? 'applied'
     : o.state === 'repeat'
-      ? null
+      ? 'repeat'
       : o.gone
         ? 'gone'
         : o.state === 'excluded'

@@ -150,7 +150,10 @@ export function gatedClient(options: LlmClientOptions, host: GateHost): Structur
       issues?: ReplyIssue[],
     ): Promise<never> => {
       const next: OperationRecord = { ...prior, ...over, status: 'paused', reason };
-      await store.write(key, req.prompt, next);
+      // Asking again about one that waits already says nothing new, and must not make it look recent.
+      const waits =
+        prior.status === 'paused' && prior.reason === reason && !Object.keys(over).length;
+      if (!waits) await store.write(key, req.prompt, next);
       throw new InferenceDeniedError(reason, {
         calls,
         attempts: next.attempts,

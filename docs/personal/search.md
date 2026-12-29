@@ -33,7 +33,7 @@ What leaves this machine: the searches from `work.json` and names of employers g
 
 What fails is tried again by itself: timeouts a few times, a used-up plan when it has room. A pass that breaks off, also with the machine, loses nothing that was saved. A posting worth it is looked at again after five days, since it may have closed.
 
-An exclusion needs words of the posting that establish it, checked by fixed rules. The model alone excludes nothing. What it doubts stays on the page.
+An exclusion needs words of the posting that establish it, checked by fixed rules. The model alone excludes nothing. For a posting read through a search those words come from that reading and not from a copy, so look at the page before you rely on one; it stays listed under *Excluded*. A posting that is said to be closed at the first look is asked about once more after two days. A text you pasted yourself is not sent. What it doubts stays on the page.
 
 ## `work.json`
 
@@ -51,4 +51,4 @@ The file stays in the volume `config`. It is in no backup, so keep your copy.
 
 ## Employers
 
-For each posting worth it, the employer is looked up once: its own site, its job board, and pages by others. The discovery service then collects those pages, keeping to their `robots.txt`, and Codex says what they state, with their words ([employer-research.md](employer-research.md)). Unfinished research never hides an opening.
+For each posting worth it, the employer is looked up once: its own site, its job board, and pages by others. The discovery service then collects those pages, keeping to their `robots.txt`, and Codex says what they state, with their words ([employer-research.md](employer-research.md)). Unfinished research never hides an opening. What a search found about an employer verifies nothing: whose site or board it is stays your word, in the settings of [discovery.md](discovery.md).

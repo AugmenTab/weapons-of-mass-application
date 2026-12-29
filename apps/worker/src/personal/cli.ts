@@ -10,7 +10,6 @@ import {
   stopFlagPresent,
 } from '@wma/db/ops';
 import { publicHttp, runDiscovery } from './discover';
-import { onlyOutside } from './research/collect';
 import { dueEmployers, foundEmployers, gatherEmployer } from './research/gather';
 import { dueSlot, readSettings, SettingsError } from './settings';
 
@@ -113,7 +112,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
         settings,
         found,
         http: publicHttp(),
-        pages: onlyOutside(fetch, addresses),
+        pages: fetch,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         now: () => new Date(),
         copiedAlerts: inCompose(),
