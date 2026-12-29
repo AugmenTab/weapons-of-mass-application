@@ -223,6 +223,9 @@ export function OpeningsPage() {
     );
   if (!data) return <Loading />;
   const last = data.passes[0];
+  const nextSearch = data.passes
+    .flatMap((p) => p.steps.find((s) => s.step === 'next search')?.detail ?? [])
+    .at(0);
   const failed = [
     ...(last?.steps ?? [])
       .filter((s) => s.status !== 'ok')
@@ -246,7 +249,7 @@ export function OpeningsPage() {
           <dt>Next look</dt>
           <dd>{data.next.search ? at(data.next.search) : 'the search schedule is off'}</dd>
           <dt>Next search of the sites</dt>
-          <dd>{at(last?.steps.find((s) => s.step === 'next search')?.detail ?? null)}</dd>
+          <dd>{nextSearch ? at(nextSearch) : 'when this pass is over'}</dd>
           {Object.entries(data.sites).map(([s, c]) => (
             <div key={s} style={{ display: 'contents' }}>
               <dt>{SITE[s] ?? s}</dt>

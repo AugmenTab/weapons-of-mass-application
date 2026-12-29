@@ -23,7 +23,7 @@ check 'the image has the CLI that was checked' 'codex-cli 0.157.0' "$(dc exec -T
 check 'without a permission nothing is sent, and it says why' '~^nothing was sent: offline' "$(said run)"
 check 'the state says so too, and what waits' '~state offline .*postings [0-9]+ open, [1-9][0-9]* with passages that nobody read calls none' "$(said status)"
 check 'a permission needs both confirmations' '~look at your ChatGPT account first' "$(piped evaluation allow --calls 4 --per-day 4 --days 1 --model m-1 </dev/null | tr '\n' ' ')"
-check 'and is bounded' '~--calls has to be a whole number' "$(piped evaluation allow --no-credits --reload-off --calls 99999 --per-day 4 --days 1 --model m-1 </dev/null | tr '\n' ' ')"
+check 'and is bounded' '~--calls has to be a whole number' "$(piped evaluation allow --no-credits --reload-off --calls 9999999 --per-day 4 --days 1 --model m-1 </dev/null | tr '\n' ' ')"
 check 'given, it is ready and has used nothing' '~state ready .*0 of 40 calls' "$(said "${PERMIT[@]}")"
 check 'the real CLI, not signed in, runs nothing' '~^calls 0 .*ended billing unverified' "$(said run)"
 
