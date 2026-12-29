@@ -1,0 +1,54 @@
+# Searching LinkedIn and Indeed
+
+With the schedule `search` on, WoMA looks for openings on LinkedIn and Indeed, reads them, holds every open posting against your background and policy, and finds out about the employers. Nobody has to start it. The page **Openings** shows the result, best first.
+
+It submits nothing. What it concludes is advice. An application by itself still needs a verified opening and your standing permission, see [applying.md](applying.md).
+
+## Start it
+
+Run these in `deploy/personal`.
+
+| | |
+|---|---|
+| 1. `docker compose run --rm codex login` | Signs in with your ChatGPT plan, see [inference.md](inference.md) |
+| 2. `docker compose run --rm evaluation allow …` | Permits the calls. It ends by itself when your word on the account is older than 30 days: `evaluation confirm --no-credits --reload-off` gives it again |
+| 3. `docker compose run --rm -T admin set-work-settings < work.json` | What it goes by, see below. `admin work-settings` copies it out |
+| 4. `docker compose run --rm admin schedule search on` | Starts it, now and every ten minutes |
+
+`docker compose run --rm evaluation report` prints the same as the page. `evaluation work --minutes 10` runs one pass by hand.
+
+## How it reaches the two sites
+
+Both sites forbid programs of this kind to read their pages, and let search engines do it. So WoMA opens no page of theirs. It has Codex use its web search, limited to that one site, and takes the addresses from the results that the program itself reports. An address that only the model names is dropped. A posting is read the same way, and so its words are close to the page and no exact copy. The page says so at each one.
+
+When the same posting is on the employer's own board at Greenhouse, Lever or Ashby, it counts as that one, and the daily run replaces the words with the original. One that is on both sites, or here already, or that you applied to, is not shown twice.
+
+What leaves this machine: the searches from `work.json` and names of employers go to the web search. Your background, your policy and the posting go to Codex for the assessment, in a call that has no search. Name, contact details, history and principles beyond that text are never sent.
+
+## A pass
+
+1. Looks at the account. More than `most_of_plan` percent used: it rests, and goes on when the plan has room again.
+2. Searches both sites, if the last search is older than `search_every_hours`. One site that fails does not stop the other.
+3. In turns: reads new postings, assesses open ones, looks up one employer. Then again, for 40 minutes at most.
+
+What fails is tried again by itself: timeouts a few times, a used-up plan when it has room. A pass that breaks off, also with the machine, loses nothing that was saved. A posting worth it is looked at again after five days, since it may have closed.
+
+An exclusion needs words of the posting that establish it, checked by fixed rules. The model alone excludes nothing. What it doubts stays on the page.
+
+## `work.json`
+
+| Field | |
+|---|---|
+| `background`, `policy` | Texts that go to Codex with each posting |
+| `exclusions` | The part of the policy that is checked by rules (`packages/shared/src/assessment/policy.ts`) |
+| `searches` | `name` and `words`: each is one search on both sites. No private words here |
+| `titles`, `other_titles` | A title needs one of the first and none of the second to be read |
+| `first` | Words with points. What has more is read and assessed first |
+| `search_every_hours` | 8 |
+| `most_of_plan` | 80 |
+
+The file stays in the volume `config`. It is in no backup, so keep your copy.
+
+## Employers
+
+For each posting worth it, the employer is looked up once: its own site, its job board, and pages by others. The discovery service then collects those pages, keeping to their `robots.txt`, and Codex says what they state, with their words ([employer-research.md](employer-research.md)). Unfinished research never hides an opening.

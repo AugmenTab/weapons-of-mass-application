@@ -5,10 +5,11 @@ import { getUserById } from '@wma/db';
 import { capabilityView } from '@wma/shared';
 import type { PersonalEnv } from './app';
 
-/** The two schedules of the Compose stack and its stop, as the owner set them. */
+/** The schedules of the Compose stack and its stop, as the owner set them. */
 export interface Automation {
   stop: boolean;
   discovery: boolean;
+  search: boolean;
   applications: boolean;
 }
 

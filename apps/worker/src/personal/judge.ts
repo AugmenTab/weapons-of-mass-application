@@ -91,6 +91,7 @@ export const filled = (s: string, e: Employer, encode = false) =>
 
 class Judge {
   readonly today: string;
+  readonly employers: Employer[];
   readonly reader: verification.SourceReader;
   readonly deps: { now: () => Date };
   constructor(
@@ -100,7 +101,8 @@ class Judge {
   ) {
     this.deps = { now: d.now };
     this.today = d.now().toISOString().slice(0, 10);
-    const pages = d.settings.employers.flatMap((e) => [
+    this.employers = [...d.settings.employers, ...(d.found ?? [])];
+    const pages = this.employers.flatMap((e) => [
       ...e.pages,
       ...d.settings.references.map((r) => filled(r.url, e, true)),
     ]);
@@ -253,11 +255,11 @@ class Judge {
    * what is in the way of that, if anything.
    */
   async prepare(lead: Lead, p: Posting, basis: verification.Basis): Promise<string[]> {
-    const { handle: h, userId, settings } = this.d;
+    const { handle: h, userId } = this.d;
     const source = lead.sources.find((s) => s.id === p.source_id)!;
     const look = source.observations.find((o) => o.id === basis.observation_id)!;
     const facts = look.extraction?.body.annotations ?? [];
-    const e = settings.employers.find(
+    const e = this.employers.find(
       (x) => p.board && x.boards.some((b) => discovery.boardKey(b) === p.board),
     );
     if (!p.board || !e) return ['employer_not_set_up'];

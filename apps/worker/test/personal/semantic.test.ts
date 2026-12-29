@@ -669,7 +669,7 @@ describe('the permission', () => {
   });
 
   it('is bounded, one at a time, and cannot be widened afterwards', async () => {
-    await expect(allow(5000)).rejects.toThrow();
+    await expect(allow(inference.MOST_CALLS + 1)).rejects.toThrow();
     await expect(allow(5, 6)).rejects.toThrow();
     await allow(5);
     await expect(allow(9)).rejects.toThrow('already');

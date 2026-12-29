@@ -10,12 +10,14 @@ import {
   stopFlagPresent,
 } from '@wma/db/ops';
 import { publicHttp, runDiscovery } from './discover';
-import { dueEmployers, gatherEmployer } from './research/gather';
+import { onlyOutside } from './research/collect';
+import { dueEmployers, foundEmployers, gatherEmployer } from './research/gather';
 import { dueSlot, readSettings, SettingsError } from './settings';
 
 export class DiscoverError extends Error {
   override name = 'DiscoverError';
 }
+const addresses = async (name: string) => (await lookup(name, { all: true })).map((a) => a.address);
 const out = (s: string) => process.stdout.write(`${s}\n`);
 const line = (s: { source: string; status: string; counts: discovery.Counts }) =>
   `  ${s.source}: ${s.status}${Object.entries(s.counts)
@@ -64,14 +66,22 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
     }
     const stoppedNow = () =>
       stopFlagPresent() || existsSync(paths.maintenanceFile) || !schemaReady(paths);
-    if (command === 'research') {
-      const due = await dueEmployers(handle, owner.userId, settings.employers, new Date());
-      if (!due.length) out('nothing to collect: no employer has pages set up that are due');
+    // What was found out about employers by itself stands beside those in the settings.
+    const found = await foundEmployers(handle, owner.userId, settings.employers);
+    const collect = async (most: number): Promise<number> => {
+      const due = await dueEmployers(
+        handle,
+        owner.userId,
+        [...settings.employers, ...found],
+        new Date(),
+      );
+      if (!due.length && command === 'research')
+        out('nothing to collect: no employer has pages set up that are due');
       let bad = false;
-      for (const e of due) {
+      for (const e of due.slice(0, most)) {
         const r = await gatherEmployer(handle, owner.userId, e, {
           fetch,
-          lookup: async (name) => (await lookup(name, { all: true })).map((a) => a.address),
+          lookup: addresses,
           now: () => new Date(),
           sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
           stopped: stoppedNow,
@@ -93,15 +103,17 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
         out(`${e.name}: ${r.read} pages${not.join('')}`);
       }
       return bad ? 1 : 0;
-    }
+    };
+    if (command === 'research') return await collect(Infinity);
     const zone = settings.timezone ?? at.timezone;
     const r = await runDiscovery(
       {
         handle,
         userId: owner.userId,
         settings,
+        found,
         http: publicHttp(),
-        pages: fetch,
+        pages: onlyOutside(fetch, addresses),
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         now: () => new Date(),
         copiedAlerts: inCompose(),
@@ -117,6 +129,8 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
     } as Record<string, string>;
     out(r.run ? `run ${r.run}: ${r.status}` : (said[r.status] ?? r.status));
     r.sources.forEach((s) => out(line(s)));
+    // The clock asks every quarter of an hour. That is enough for a few employers each time.
+    if (command === 'due' && r.status !== 'running' && !stoppedNow()) await collect(4);
     return r.status === 'given_up' ? 1 : 0;
   } finally {
     await db.close();

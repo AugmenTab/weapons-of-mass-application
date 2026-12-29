@@ -10,7 +10,7 @@ import {
   type ReplyIssue,
 } from '@wma/shared';
 import { outputFormatFor } from './schema';
-import type { LlmUsage, StructuredRequest } from './types';
+import type { LlmUsage, SeenPage, StructuredRequest } from './types';
 
 /**
  * Runs one structured request through the local `codex` executable, isolated from the owner's
@@ -107,7 +107,12 @@ export function childEnvironment(env: NodeJS.ProcessEnv): Record<string, string>
   return out;
 }
 
-export function codexArgs(dir: string, model: string | undefined, images: string[]): string[] {
+export function codexArgs(
+  dir: string,
+  model: string | undefined,
+  images: string[],
+  search?: { domains: string[] },
+): string[] {
   return [
     'exec',
     '--ignore-user-config',
@@ -117,7 +122,10 @@ export function codexArgs(dir: string, model: string | undefined, images: string
     '--sandbox',
     'read-only',
     '--config',
-    'web_search="disabled"',
+    `web_search="${search ? 'live' : 'disabled'}"`,
+    ...(search?.domains.length
+      ? ['--config', `tools.web_search.allowed_domains=${JSON.stringify(search.domains)}`]
+      : []),
     ...DISABLED_FEATURES.flatMap((f) => ['--disable', f]),
     '--cd',
     dir,
@@ -166,6 +174,28 @@ function readEvents(stdout: string): Record<string, unknown>[] {
   });
 }
 
+const MOST_PAGES = 500;
+/** Every page that the searches of a run returned or opened. An address only the model names is none. */
+export function pagesIn(events: Record<string, unknown>[]): SeenPage[] {
+  const seen = new Map<string, SeenPage>();
+  const text = (v: unknown, most: number) => (typeof v === 'string' ? v.slice(0, most) : '');
+  for (const e of events) {
+    const item = e.item as { type?: unknown; results?: unknown } | undefined;
+    if (e.type !== 'item.completed' || item?.type !== 'web_search') continue;
+    if (!Array.isArray(item.results)) continue;
+    for (const r of item.results as Record<string, unknown>[]) {
+      const url = text(r?.url, 2000);
+      if (!/^https?:\/\//.test(url) || !URL.canParse(url)) continue;
+      const had = seen.get(url);
+      const page = { url, title: text(r.title, 300), snippet: text(r.snippet, 600) };
+      // Opening a page answers with a count of lines in place of its words.
+      if (/^Total lines: \d+$/.test(page.snippet)) page.snippet = had?.snippet ?? '';
+      if (had || seen.size < MOST_PAGES) seen.set(url, page);
+    }
+  }
+  return [...seen.values()];
+}
+
 /** The failure text is only matched, never returned or logged. */
 const hitUsageLimit = (events: Record<string, unknown>[]): boolean =>
   events.some(
@@ -181,15 +211,17 @@ export interface WireRequest {
   stdin: string;
   schema: Record<string, unknown>;
   model?: string;
+  search?: { domains: string[] };
 }
 export type WireOutcome =
-  | { ok: true; reply: unknown; usage: LlmUsage | null }
+  | { ok: true; reply: unknown; usage: LlmUsage | null; pages?: SeenPage[] }
   | { ok: false; reason: InferenceReason; issues?: ReplyIssue[] };
 
 export const wireRequest = (req: StructuredRequest, model?: string): WireRequest => ({
   stdin: `${req.system}\n\n---\n${req.user}\n`,
   schema: outputFormatFor(req.schema).wire,
   ...(model ? { model } : {}),
+  ...(req.search ? { search: req.search } : {}),
 });
 /** The reply, checked against everything the request asked for. */
 export function fromWire(req: StructuredRequest, res: WireOutcome): CodexOutcome {
@@ -204,7 +236,11 @@ export function fromWire(req: StructuredRequest, res: WireOutcome): CodexOutcome
     const output = outputFormatFor(req.schema).restore(res.reply);
     const whole = req.schema.safeParse(output);
     if (whole.error) issues.push(...issuesOf('shape', whole.error));
-    const kept = req.salvage ? req.salvage.take(output) : whole.success ? { output } : null;
+    const kept = req.salvage
+      ? req.salvage.take(output, res.pages ?? [])
+      : whole.success
+        ? { output }
+        : null;
     if (!kept) return broken();
     issues.push(...(kept.issues ?? []));
     const fits = (req.salvage?.schema ?? req.schema).safeParse(kept.output);
@@ -250,7 +286,7 @@ export async function runWire(
     }
     await writeFile(join(dir, 'schema.json'), JSON.stringify(wire.schema), { mode: 0o600 });
     const res = await opts.run({
-      args: codexArgs(dir, wire.model, images),
+      args: codexArgs(dir, wire.model, images, wire.search),
       stdin: wire.stdin,
       cwd: dir,
       env: { ...childEnvironment(opts.env), ...opts.also },
@@ -270,7 +306,12 @@ export async function runWire(
     const said = await readFile(join(dir, 'reply.json'), 'utf8').catch(() => null);
     if (!said?.trim()) return nothing(said === null ? 'missing' : 'empty');
     try {
-      return { ok: true, reply: JSON.parse(said) as unknown, usage: readUsage(events) };
+      return {
+        ok: true,
+        reply: JSON.parse(said) as unknown,
+        usage: readUsage(events),
+        ...(wire.search ? { pages: pagesIn(events) } : {}),
+      };
     } catch {
       return nothing('not_json');
     }

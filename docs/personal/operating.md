@@ -26,7 +26,7 @@ If WoMA ran on this machine before, do *An older installation* first.
 | `applications` | when you call it | the database, the web | records, files (receipts) |
 | `evaluation` | when you call it | the database, `codex` | records |
 | `codex`, `codex-gate` | always, but idle until `evaluation` asks | two addresses of OpenAI ([inference.md](inference.md#the-walls-around-the-cli)) | the sign-in of Codex |
-| `discovery-schedule`, `applications-schedule` | always, but each does nothing until you turn it on | like the command it repeats | like it |
+| `discovery-schedule`, `search-schedule`, `applications-schedule` | always, but each does nothing until you turn it on | like the command it repeats | like it |
 
 After the first start both schedules are off, there is no permission to send, and nothing is read or sent. The programs run without root, without capabilities and on a read-only image. With job alerts on, one more service copies your mail folder for discovery, also while the schedules are off, but never while stop is on; see [discovery.md](discovery.md). Only `init` and `admin` get the password of the database owner. No container can control Docker.
 
@@ -70,6 +70,7 @@ Both are off until you turn them on, and each is separate:
 
 ```bash
 docker compose run --rm admin schedule discovery on       # reads the sources when the daily run is due
+docker compose run --rm admin schedule search on          # has Codex search LinkedIn and Indeed, and assess
 docker compose run --rm admin schedule applications on    # after a run, sends what your standing permission covers
 docker compose run --rm admin schedule applications off
 ```
@@ -125,7 +126,7 @@ docker compose run --rm -T admin set-settings < ~/woma-private/discovery.json   
 docker compose run --rm admin secret
 ```
 
-A start and a restore of the same project never mix: the one that comes second waits, and a restore is refused when the project has been set up meanwhile. No schedule can be turned on during either, and a restore turns both off.
+A start and a restore of the same project never mix: the one that comes second waits, and a restore is refused when the project has been set up meanwhile. No schedule can be turned on during either, and a restore turns all of them off.
 
 Afterwards stop is on, both schedules are off, every approval and permission is withdrawn, and earlier sessions are over. Attempts, unclear ones, receipts and the history are there as they were.
 

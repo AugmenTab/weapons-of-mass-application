@@ -17,7 +17,7 @@ import { counted, hasWords } from '../discovery/text';
 import type { SourceContext } from '../discovery/types';
 import { readCopiedAlerts } from './alerts-copy';
 import { judgeFound, type Seen } from './judge';
-import { boardKeys, type Settings } from './settings';
+import { boardKeys, type Employer, type Settings } from './settings';
 
 /** The only hosts a run talks to. An address found in a feed or a message is never opened. */
 const HOSTS = new Set([
@@ -53,6 +53,8 @@ export interface DiscoverDeps {
   pages: typeof fetch;
   sleep: (ms: number) => Promise<void>;
   settings: Settings;
+  /** Employers that a search found. Nothing about them is the owner's word: pages have to show it. */
+  found?: Employer[];
   now: () => Date;
   /** Boards read in one run. The others are first in line for the next one. */
   maxBoards?: number;
@@ -369,6 +371,7 @@ export async function runDiscovery(d: DiscoverDeps, slot: string | null): Promis
           discovery.boardKey({ ats: ref.ats, slug: ref.boardSlug, region: ref.region }),
         ),
         ...linked,
+        ...(d.found ?? []).flatMap((e) => e.boards.map(discovery.boardKey)),
         ...following.map((f) => f.board),
       ]),
     ];

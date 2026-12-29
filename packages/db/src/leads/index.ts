@@ -96,7 +96,8 @@ function sameRequest(row: { requestSha256: string }, sha: string): void {
 
 export interface NewObservation {
   request_key: string;
-  method: 'page' | 'api' | 'email' | 'manual';
+  /** `search`: read through a web search, so its words are close to the page and no copy of it. */
+  method: 'page' | 'api' | 'email' | 'manual' | 'search';
   /** When it was seen. Defaults to now. */
   observed_at?: string;
   text?: string;

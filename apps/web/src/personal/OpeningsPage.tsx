@@ -1,0 +1,345 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import type { Checked } from '@wma/shared/assessment';
+import { errorMessage, request } from '../api';
+import { Loading } from '../components/Loading';
+
+interface Opening {
+  lead_id: string;
+  label: string;
+  url: string | null;
+  also: string[];
+  source: string;
+  employer: string | null;
+  first_seen_at: string | null;
+  read_through_search: boolean;
+  gone: boolean;
+  state: 'ranked' | 'excluded' | 'applied' | 'repeat' | 'waiting';
+  recommendation: string | null;
+  score: number | null;
+  assessed_at: string | null;
+  body: (Checked & { employer: string | null }) | null;
+}
+type Counts = Record<string, number>;
+interface Step {
+  step: string;
+  status: string;
+  detail: string | null;
+  counts: Counts;
+}
+interface Work {
+  openings: Opening[];
+  passes: {
+    id: string;
+    started_at: string;
+    finished_at: string | null;
+    status: string;
+    scheduled: boolean;
+    steps: Step[];
+  }[];
+  sites: Record<string, Counts>;
+  runs: {
+    id: string;
+    started_at: string;
+    status: string;
+    sources: { source: string; status: string; detail: string | null; counts: Counts }[];
+  }[];
+  employers: {
+    name: string;
+    domain: string | null;
+    state: string;
+    pages: number;
+    statements: number;
+  }[];
+  researched: number;
+  attempts: Counts;
+  next: Record<'search' | 'applications' | 'discovery', string | null>;
+}
+const words = (s: string) => s.replaceAll('_', ' ');
+const said = (c: Counts) =>
+  Object.entries(c)
+    .filter(([, n]) => n)
+    .map(([k, n]) => `${n} ${words(k)}`)
+    .join(', ') || 'nothing';
+const at = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 'never');
+const SITE: Record<string, string> = {
+  linkedin: 'LinkedIn',
+  indeed: 'Indeed',
+  greenhouse: 'Greenhouse',
+  ashby: 'Ashby',
+  lever: 'Lever',
+  hn: 'Hacker News',
+};
+const TABS = {
+  pursue: 'Pursue',
+  investigate: 'Look into',
+  deprioritize: 'Low priority',
+  excluded: 'Excluded',
+  waiting: 'Not assessed yet',
+  applied: 'Applied',
+  gone: 'Closed',
+} as const;
+type Tab = keyof typeof TABS;
+const tabOf = (o: Opening): Tab | null =>
+  o.state === 'applied'
+    ? 'applied'
+    : o.state === 'repeat'
+      ? null
+      : o.gone
+        ? 'gone'
+        : o.state === 'excluded'
+          ? 'excluded'
+          : o.state === 'waiting'
+            ? 'waiting'
+            : o.recommendation === 'pursue' || o.recommendation === 'deprioritize'
+              ? o.recommendation
+              : 'investigate';
+
+function List({ title, all }: { title: string; all: string[] | undefined }) {
+  if (!all?.length) return null;
+  return (
+    <>
+      <h4>{title}</h4>
+      <ul>
+        {all.map((x, i) => (
+          <li key={i}>{x}</li>
+        ))}
+      </ul>
+    </>
+  );
+}
+const nextStep = (o: Opening): string =>
+  o.state === 'excluded'
+    ? 'Nothing to do.'
+    : o.body?.kept.owner_questions?.length
+      ? 'Answer the question below, then open the posting and apply if it fits.'
+      : o.recommendation === 'pursue'
+        ? 'Open the posting and apply. WoMA applies by itself only when the opening is verified and your standing permission covers it.'
+        : 'Read what is uncertain, then decide.';
+
+function One({ o }: { o: Opening }) {
+  const k = o.body?.kept;
+  return (
+    <li className="card">
+      <h3>
+        {o.url ? (
+          <a href={o.url} target="_blank" rel="noreferrer">
+            {o.label}
+          </a>
+        ) : (
+          o.label
+        )}
+      </h3>
+      <p className="muted">
+        {SITE[o.source.replace(/-eu$/, '')] ?? o.source}
+        {o.score !== null && ` · rank ${o.score}`}
+        {k?.match && ` · ${words(k.match)}`}
+        {o.first_seen_at && ` · found ${new Date(o.first_seen_at).toLocaleDateString()}`}
+        {o.also.map((u) => (
+          <span key={u}>
+            {' · '}
+            <a href={u} target="_blank" rel="noreferrer">
+              also on {u.includes('indeed.com') ? 'Indeed' : 'LinkedIn'}
+            </a>
+          </span>
+        ))}
+        {' · '}
+        <Link to={`/leads/${o.lead_id}`}>record</Link>
+      </p>
+      {k?.explanation && <p>{k.explanation}</p>}
+      {o.state === 'excluded' && (
+        <List
+          title="Why it is excluded"
+          all={
+            o.body
+              ? [
+                  ...(k?.exclusions ?? [])
+                    .filter((e) => o.body!.established.includes(e.ground))
+                    .map((e) => `${words(e.ground)}: “${e.posting_quotes.join('” “')}”`),
+                  ...o.body.independent.map((e) => `${words(e.ground)}: “${e.words}”`),
+                ]
+              : ['A fixed rule of yours. The record shows which one.']
+          }
+        />
+      )}
+      {o.body && (
+        <details>
+          <summary>Strengths, gaps and what is uncertain</summary>
+          <p>
+            <strong>Next:</strong> {nextStep(o)}
+          </p>
+          <List
+            title="Strengths"
+            all={k?.strengths?.map((s) => `${s.strength} (posting: “${s.posting_quote}”)`)}
+          />
+          <List
+            title="Gaps"
+            all={k?.gaps?.map((g) => `${g.gap} (${words(g.demand)}): ${g.significance}`)}
+          />
+          <List
+            title="Uncertain"
+            all={k?.uncertainties?.map((u) => `${u.matter}: ${u.would_change}`)}
+          />
+          <List title="Still to find out" all={k?.research} />
+          <List title="Only you can say" all={k?.owner_questions?.map((q) => q.question)} />
+          <List title="Notes of the check" all={o.body.notes} />
+          {o.read_through_search && (
+            <p className="muted">
+              Read through a web search: the words are close to the page and no exact copy. Look at
+              the posting before you rely on them.
+            </p>
+          )}
+        </details>
+      )}
+    </li>
+  );
+}
+
+/** Everything the unattended search found, the best first, and how its last passes went. */
+export function OpeningsPage() {
+  const [data, setData] = useState<Work | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>('pursue');
+  const [most, setMost] = useState(40);
+  useEffect(() => {
+    request<Work>('GET', '/api/work').then(setData, (e) => setError(errorMessage(e)));
+  }, []);
+  const groups = useMemo(() => {
+    const g = Object.fromEntries(Object.keys(TABS).map((k) => [k, []])) as unknown as Record<
+      Tab,
+      Opening[]
+    >;
+    for (const o of data?.openings ?? []) {
+      const t = tabOf(o);
+      if (t) g[t].push(o);
+    }
+    return g;
+  }, [data]);
+  if (error)
+    return (
+      <p role="alert" className="banner error">
+        {error}
+      </p>
+    );
+  if (!data) return <Loading />;
+  const last = data.passes[0];
+  const failed = [
+    ...(last?.steps ?? [])
+      .filter((s) => s.status !== 'ok')
+      .map((s) => `${s.step}: ${s.detail ?? words(s.status)}`),
+    ...(data.runs.find((r) => r.sources.length > 2)?.sources ?? [])
+      .filter((s) => s.status !== 'ok')
+      .map((s) => `${s.source}: ${s.detail ?? words(s.status)}`),
+  ];
+  return (
+    <div className="stack">
+      <h1>Openings</h1>
+      <section className="card" aria-labelledby="work-heading">
+        <h2 id="work-heading">Unattended search</h2>
+        <dl className="facts">
+          <dt>Last pass</dt>
+          <dd>
+            {last
+              ? `${at(last.started_at)}, ${last.status}${last.scheduled ? ', started by the schedule' : ', started by hand'}`
+              : 'none yet'}
+          </dd>
+          <dt>Next look</dt>
+          <dd>{data.next.search ? at(data.next.search) : 'the search schedule is off'}</dd>
+          <dt>Next search of the sites</dt>
+          <dd>{at(last?.steps.find((s) => s.step === 'next search')?.detail ?? null)}</dd>
+          {Object.entries(data.sites).map(([s, c]) => (
+            <div key={s} style={{ display: 'contents' }}>
+              <dt>{SITE[s] ?? s}</dt>
+              <dd>{said(c)}</dd>
+            </div>
+          ))}
+          <dt>Employers researched</dt>
+          <dd>
+            {data.researched} with pages on file, {data.employers.length} found by the search
+          </dd>
+          <dt>Application attempts</dt>
+          <dd>
+            {said(data.attempts)}. <Link to="/applications">Applications</Link>
+          </dd>
+        </dl>
+        {failed.length > 0 && (
+          <details>
+            <summary>{failed.length} sources or steps did not go through as a whole</summary>
+            <ul>
+              {failed.map((f, i) => (
+                <li key={i}>{f}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </section>
+      <div className="tabs" role="group" aria-label="Which openings">
+        {(Object.keys(TABS) as Tab[]).map((t) => (
+          <button
+            key={t}
+            type="button"
+            className={t === tab ? 'active' : ''}
+            aria-pressed={t === tab}
+            onClick={() => {
+              setTab(t);
+              setMost(40);
+            }}
+          >
+            {TABS[t]} ({groups[t].length})
+          </button>
+        ))}
+      </div>
+      {!groups[tab].length && <p>None.</p>}
+      <ul className="stack" style={{ listStyle: 'none', padding: 0 }}>
+        {groups[tab].slice(0, most).map((o) => (
+          <One key={o.lead_id} o={o} />
+        ))}
+      </ul>
+      {groups[tab].length > most && (
+        <button type="button" onClick={() => setMost(most + 40)}>
+          Show more
+        </button>
+      )}
+      <section className="card" aria-labelledby="employers-heading">
+        <h2 id="employers-heading">Employers looked up</h2>
+        {!data.employers.length && <p>None yet.</p>}
+        <ul>
+          {data.employers.map((e) => (
+            <li key={e.name}>
+              {e.name}
+              {e.domain && ` (${e.domain})`}:{' '}
+              {e.statements
+                ? `${e.statements} statements from ${e.pages} pages`
+                : e.pages
+                  ? `${e.pages} pages, not read yet`
+                  : e.state === 'found'
+                    ? 'sources found, not collected yet'
+                    : e.state === 'not_found'
+                      ? 'no reliable source found'
+                      : 'waiting'}
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="card" aria-labelledby="passes-heading">
+        <h2 id="passes-heading">Last passes</h2>
+        {data.passes.map((p) => (
+          <details key={p.id}>
+            <summary>
+              {at(p.started_at)}: {p.status}
+              {p.scheduled ? '' : ', by hand'}
+            </summary>
+            <ul>
+              {p.steps.map((s) => (
+                <li key={s.step}>
+                  {s.step}: {s.status}, {said(s.counts)}
+                  {s.detail && ` (${s.detail})`}
+                </li>
+              ))}
+            </ul>
+          </details>
+        ))}
+      </section>
+    </div>
+  );
+}

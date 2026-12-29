@@ -17,14 +17,18 @@ import type { CodexPort } from './live';
  * but one fixed command.
  */
 const MAX_BODY = 1_000_000;
-/** Below the five minutes after which `fetch` gives up on a reply by itself. */
-const RUN_MS = 240_000;
+/** A search over a site takes many steps. */
+const RUN_MS = 480_000;
+const ALIVE_MS = 60_000;
 const Wire = z.strictObject({
   stdin: z.string().max(MAX_BODY),
   schema: z.record(z.string(), z.unknown()),
   model: z
     .string()
     .regex(/^[a-z0-9][a-z0-9.-]{0,60}$/)
+    .optional(),
+  search: z
+    .strictObject({ domains: z.array(z.string().regex(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/)).max(20) })
     .optional(),
 });
 
@@ -129,20 +133,31 @@ export function codexService(options: {
         if (req.url !== '/run') return reply(404, {});
         const wire = Wire.safeParse(JSON.parse(sent));
         if (!wire.success) return reply(400, {});
-        const out: WireOutcome = await runWire(wire.data, {
-          run,
-          also,
-          timeoutMs: RUN_MS,
-          env: process.env,
-          signal: gone.signal,
-        });
-        reply(200, out);
+        // `fetch` gives up after five minutes without a byte. A space before JSON means nothing.
+        const alive = setInterval(() => {
+          if (!res.headersSent) res.writeHead(200, { 'content-type': 'application/json' });
+          res.write(' ');
+        }, ALIVE_MS);
+        try {
+          const out: WireOutcome = await runWire(wire.data, {
+            run,
+            also,
+            timeoutMs: RUN_MS,
+            env: process.env,
+            signal: gone.signal,
+          });
+          if (res.headersSent) res.end(JSON.stringify(out));
+          else reply(200, out);
+        } finally {
+          clearInterval(alive);
+        }
       } finally {
         busy = false;
       }
     })().catch((e: unknown) => {
       // Never what went wrong: it could hold the posting or the account.
       if (!res.headersSent) reply(e instanceof CapabilityDeniedError ? 403 : 500, {});
+      else res.destroy();
     });
   });
 }

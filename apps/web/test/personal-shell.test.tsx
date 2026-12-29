@@ -105,6 +105,7 @@ describe('Record-mode shell (00.3)', () => {
       '/ledger',
       '/ledger/new',
       '/reports',
+      '/openings',
       '/leads',
       '/applications',
       '/profile',
@@ -115,11 +116,17 @@ describe('Record-mode shell (00.3)', () => {
   });
 
   it.each([
-    [{ stop: false, discovery: true, applications: true }, ['Off', 'On', /^On\. It sends what/]],
-    [{ stop: false, discovery: true, applications: false }, ['Off', 'On', 'Off']],
     [
-      { stop: true, discovery: false, applications: true },
-      ['On: nothing is read or sent', 'Off', 'On, but held by stop'],
+      { stop: false, discovery: true, search: true, applications: true },
+      ['Off', 'On', 'On. See Openings', /^On\. It sends what/],
+    ],
+    [
+      { stop: false, discovery: true, search: false, applications: false },
+      ['Off', 'On', 'Off. See Openings', 'Off'],
+    ],
+    [
+      { stop: true, discovery: false, search: false, applications: true },
+      ['On: nothing is read or sent', 'Off', 'Off. See Openings', 'On, but held by stop'],
     ],
   ])('says what runs beside the app: %o', async (automation, said) => {
     server.use(

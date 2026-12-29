@@ -5,7 +5,7 @@ claim basic 1
 
 check 'the first start works with one command' 0 "$(dc up -d --no-build >/dev/null; echo $?)"
 # `board` and `probe` belong to the checks.
-check 'the app, its database, the two clocks and the idle reader run' 'app applications-schedule board codex codex-gate discovery-schedule postgres probe' "$(dc ps --services --status running | sort | xargs)"
+check 'the app, its database, the three clocks and the idle reader run' 'app applications-schedule board codex codex-gate discovery-schedule postgres probe search-schedule' "$(dc ps --services --status running | sort | xargs)"
 check 'every service that ran once went well' '0 0' "$(for s in setup init; do docker inspect -f '{{.State.ExitCode}}' "$P-$s-1"; done | xargs)"
 check 'the app listens on 127.0.0.1 only' "127.0.0.1:$WOMA_PORT" "$(docker inspect -f '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostIp}}:{{.HostPort}} {{end}}{{end}}' "$P-app-1" | xargs)"
 check 'the database has no port on the host' '' "$(docker inspect -f '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostPort}} {{end}}{{end}}' "$P-postgres-1" | xargs)"
@@ -18,13 +18,14 @@ mounts() { "${C[@]}" --profile '*' config --format json 2>/dev/null | dc exec -T
   console.log(s.volumes.filter(v=>v.type==="volume").map(v=>v.source+(v.read_only?":ro":"")).sort().join(" "))})' "$1"; }
 check 'the app cannot open the owner password, the key, the secret or the backups' 'db-app:ro files run' "$(mounts app)"
 check 'discovery cannot open files either' 'config:ro db-app:ro run:ro' "$(mounts discovery-schedule)"
+check 'the search has the rules, and no file and no sign-in' 'config:ro db-app:ro run:ro' "$(mounts search-schedule)"
 check 'applications can store a receipt, and stop is not theirs to lift' 'db-app:ro files run:ro' "$(mounts applications-schedule)"
 check 'no container gets the Docker socket' 0 "$("${C[@]}" --profile '*' config 2>/dev/null | grep -c docker.sock)"
 # A random secret can start with a dash, and an empty one would be found in every line.
 check 'no secret is in a log' 0 "$(secret=$(dc run --rm -T admin secret </dev/null); [[ ${#secret} -ge 16 ]] && dc --profile '*' logs | grep -cF -e "$secret")"
 check 'the app has no way out' '~^no way' "$(dc exec -T app node -e 'fetch("http://1.1.1.1",{signal:AbortSignal.timeout(2500)}).then(()=>console.log("REACHED"),()=>console.log("no way out"))')"
 
-check 'both schedules are off' 'applications is off discovery is off' "$(dc logs --no-log-prefix applications-schedule discovery-schedule | grep -oE '(applications|discovery) is (on|off)' | sort | xargs)"
+check 'all schedules are off' 'applications is off discovery is off search is off' "$(dc logs --no-log-prefix applications-schedule discovery-schedule search-schedule | grep -oE '(applications|discovery|search) is (on|off)' | sort | xargs)"
 at() { curl -s -o /dev/null -w '%{http_code}' "$@" "http://127.0.0.1:$WOMA_PORT/auth/signout"; }
 check 'a page of another site cannot change anything' 403 "$(at -X POST -H 'Origin: http://evil.example')"
 check 'another host name is not served' 421 "$(at -H 'Host: evil.example')"

@@ -7,7 +7,7 @@
 #   docker compose down                               stop; every volume stays
 #
 # All commands: docs/personal/operating.md. Never add -v to `down`: that deletes your data.
-# Nothing is read or sent by itself until you turn a schedule on, and both are off at first.
+# Nothing is read or sent by itself until you turn a schedule on, and all are off at first.
 name: woma
 
 x-service: &service
@@ -66,6 +66,20 @@ x-applications: &applications
     - files:/woma/files
     - run:/woma/run:ro
   depends_on: *ready
+
+x-evaluation: &evaluation
+  <<: *service
+  working_dir: /app/apps/worker
+  entrypoint: [node, --import, tsx, src/personal/evaluation-main.ts]
+  environment: { <<: *env, WMA_MODE: read }
+  networks: [db, reading]
+  volumes:
+    - db-app:/secrets/db-app:ro
+    - config:/woma/config:ro
+    - run:/woma/run:ro
+  depends_on:
+    <<: *ready
+    codex: { condition: service_healthy }
 
 x-codex: &codex
   <<: *service
@@ -142,11 +156,19 @@ services:
       retries: 12
     depends_on: *ready
 
-  # The two schedules wait and do nothing until `admin schedule <name> on`, each by itself.
+  # The three schedules wait and do nothing until `admin schedule <name> on`, each by itself.
   # This one starts the daily run when it is due. It cannot open a form or send anything.
   discovery-schedule:
     <<: *discovery
     entrypoint: [node, --import, tsx, src/personal/schedule.ts, discovery]
+    restart: unless-stopped
+    stop_grace_period: 2m
+
+  # Has Codex search LinkedIn and Indeed, and assess what is open. Like `evaluation`, it has your
+  # rules and no way out of its own.
+  search-schedule:
+    <<: *evaluation
+    entrypoint: [node, --import, tsx, src/personal/schedule.ts, search]
     restart: unless-stopped
     stop_grace_period: 2m
 
@@ -180,19 +202,9 @@ services:
   # Has Codex read open postings, inside the permission you gave with `evaluation allow`, and judges
   # them again here. It has your rules and no way out.
   evaluation:
-    <<: *service
+    <<: *evaluation
     profiles: [by-name]
-    working_dir: /app/apps/worker
-    entrypoint: [node, --import, tsx, src/personal/evaluation-main.ts]
     command: [status]
-    environment: { <<: *env, WMA_MODE: read }
-    networks: [db, reading]
-    volumes:
-      - db-app:/secrets/db-app:ro
-      - run:/woma/run:ro
-    depends_on:
-      <<: *ready
-      codex: { condition: service_healthy }
 
   # Runs the Codex CLI. It has the sign-in and nothing else of yours, and one way out: the gate.
   # It starts with the rest, so that `down` ends it too, and does nothing until `evaluation` asks.

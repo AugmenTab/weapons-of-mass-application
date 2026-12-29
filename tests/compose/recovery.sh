@@ -67,7 +67,7 @@ check 'attempts, receipts and the unclear one are as they were, and no permissio
 check 'nor may Codex read, until the owner says so again' 'restored' "$(sql 'select ended_because from inference_permissions')"
 check 'every earlier session is over' 1 "$(sql 'select count(*) from sessions')"
 check 'status says so' '~stop +ON.*may be sent +0 standing permission, 0 unused' "$(admin status | tr '\n' ' ')"
-check 'both schedules are off' '~discovery off.*applications off' "$(admin status | tr -s '\n ' ' ')"
+check 'all schedules are off' '~discovery off.*search off.*applications off' "$(admin status | tr -s '\n ' ' ')"
 check 'and with stop on nothing is sent' '~stop flag' "$(dc run --rm -T applications auto </dev/null)"
 
 # --- what was sent after the backup is recorded by the owner, then sending may go on

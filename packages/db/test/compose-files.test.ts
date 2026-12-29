@@ -50,10 +50,10 @@ describe('deploy/personal', () => {
     expect(part('x-discovery')).not.toContain('files:');
     expect(bare(compose)).not.toMatch(/docker\.sock|privileged: true|env_file/);
   });
-  it('starts with the app its database, the two clocks and the idle reader, and no more', () => {
+  it('starts with the app its database, the three clocks and the idle reader, and no more', () => {
     const names = [...compose.slice(compose.indexOf('\nservices:')).matchAll(/^ {2}([\w-]+):$/gm)]
       .map((m) => m[1]!)
-      .slice(0, 12);
+      .slice(0, 13);
     const always = names.filter((n) => !part(n).includes('profiles: [by-name]'));
     expect(always).toEqual([
       'setup',
@@ -61,12 +61,13 @@ describe('deploy/personal', () => {
       'init',
       'app',
       'discovery-schedule',
+      'search-schedule',
       'applications-schedule',
       'codex',
       'codex-gate',
     ]);
     // The clocks wait for the owner: see schedule.ts and tests/compose/basic.sh.
-    expect(names).toHaveLength(12);
+    expect(names).toHaveLength(13);
   });
   it('keeps the sign-in of Codex apart from everything else of the owner', () => {
     const service = (name: string) =>
@@ -78,11 +79,14 @@ describe('deploy/personal', () => {
     expect(mounts('codex')).toEqual(['- codex:/codex', '- run:/woma/run:ro']);
     expect(bare(compose).match(/- codex:\/codex/g)).toHaveLength(1);
     expect(service('codex')).toContain('networks: [reading, gate]');
-    expect(service('evaluation')).toContain('networks: [db, reading]');
+    for (const name of ['evaluation', 'search-schedule'])
+      expect(service(name)).toContain('<<: *evaluation');
+    expect(part('x-evaluation')).toContain('networks: [db, reading]');
+    expect(part('x-evaluation')).not.toMatch(/codex:\/|files:|db-owner|key:|access:/);
     expect(service('codex-gate')).toContain('networks: [gate, outside]');
     expect(service('codex-gate')).not.toMatch(/volumes:|environment:/);
     expect(compose).toMatch(/^ {2}reading: \{ internal: true \}\n {2}gate: \{ internal: true \}$/m);
-    // The two that may run a model, and no other.
+    // Those that may run a model, and no other.
     expect(bare(compose).match(/WMA_MODE: read\b/g)).toHaveLength(2);
   });
   it('builds once, and lets nothing into the build that it does not name', () => {

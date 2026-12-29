@@ -2710,6 +2710,8 @@ export const inferenceCalls = pgTable(
     /** What was read: the text of a posting, or the pages about an employer. */
     observationId: uuid('observation_id'),
     dossierId: uuid('dossier_id'),
+    /** Or what was looked for on the web, such as `search linkedin` or `listing indeed:0a1b`. */
+    subject: text('subject'),
     model: text('model').notNull(),
     /** Digests of the image that asked and of the CLI that answered. See `liveProof`. */
     build: text('build').notNull(),
@@ -2742,7 +2744,126 @@ export const inferenceCalls = pgTable(
     ),
     check(
       'inference_calls_about_check',
-      sql`(${t.observationId} is null) <> (${t.dossierId} is null)`,
+      sql`num_nonnulls(${t.observationId}, ${t.dossierId}, ${t.subject}) = 1`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Unattended work: what web searches found, what a model made of each posting, and every pass.
+// ---------------------------------------------------------------------------------------------
+
+/** A posting on LinkedIn or Indeed that a web search returned. It becomes a lead once it was read. */
+export const webListings = pgTable(
+  'web_listings',
+  {
+    ...ownedBy(),
+    /** `linkedin:7`, `indeed:0123456789abcdef`. */
+    key: text('key').notNull(),
+    site: text('site').notNull(),
+    url: text('url').notNull(),
+    title: text('title').notNull(),
+    snippet: text('snippet').notNull(),
+    state: text('state').notNull().default('found'),
+    tries: integer('tries').notNull().default(0),
+    /** Not before this moment. */
+    nextAt: timestamp('next_at', { withTimezone: true }).notNull(),
+    /** What was read, as its reader gave it. */
+    listing: jsonb('listing'),
+    /** The posting it counts as: its own key, or that of the same one on the employer's board. */
+    sameAs: text('same_as'),
+    firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull(),
+    readAt: timestamp('read_at', { withTimezone: true }),
+  },
+  (t) => [
+    userRef(t),
+    unique('web_listings_key').on(t.tenantId, t.userId, t.key),
+    index('web_listings_due').on(t.tenantId, t.userId, t.state, t.nextAt),
+    check('web_listings_site_check', sql`${t.site} in ('linkedin','indeed')`),
+    check(
+      'web_listings_state_check',
+      sql`${t.state} in ('found','read','closed','not_readable','passed_over')`,
+    ),
+  ],
+);
+
+/** One text of a posting held against the owner's background and policy. Advice: it permits nothing. */
+export const postingAssessments = pgTable(
+  'posting_assessments',
+  {
+    ...ownedBy(),
+    leadId: uuid('lead_id').notNull(),
+    observationId: uuid('observation_id').notNull(),
+    prompt: text('prompt').notNull(),
+    /** Digest of the background and the policy it was held against. */
+    basis: text('basis').notNull(),
+    /** After the checks. Null when nothing of the reply could be used. */
+    recommendation: text('recommendation'),
+    score: integer('score').notNull(),
+    body: jsonb('body').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('posting_assessments_once').on(t.tenantId, t.observationId, t.prompt, t.basis),
+    index('posting_assessments_lead').on(t.tenantId, t.userId, t.leadId),
+    foreignKey({ columns: [t.tenantId, t.leadId], foreignColumns: [leads.tenantId, leads.id] }),
+    foreignKey({
+      columns: [t.tenantId, t.observationId],
+      foreignColumns: [leadObservations.tenantId, leadObservations.id],
+    }),
+    check(
+      'posting_assessments_recommendation_check',
+      sql`${t.recommendation} in ('pursue','investigate','deprioritize','reject')`,
+    ),
+  ],
+);
+
+/** Where the public pages of an employer are, looked up once for all of its postings. */
+export const employerSources = pgTable(
+  'employer_sources',
+  {
+    ...ownedBy(),
+    /** Its name without case and legal form, or the board that a posting is on. */
+    nameKey: text('name_key').notNull(),
+    name: text('name').notNull(),
+    state: text('state').notNull().default('wanted'),
+    tries: integer('tries').notNull().default(0),
+    nextAt: timestamp('next_at', { withTimezone: true }).notNull(),
+    /** What the search was given to tell it from others of the same name. */
+    posting: text('posting').notNull(),
+    site: text('site'),
+    domain: text('domain'),
+    body: jsonb('body'),
+    lookedAt: timestamp('looked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    userRef(t),
+    unique('employer_sources_name').on(t.tenantId, t.userId, t.nameKey),
+    check('employer_sources_state_check', sql`${t.state} in ('wanted','found','not_found')`),
+  ],
+);
+
+/** One pass of the unattended work, with what each step came to. */
+export const workPasses = pgTable(
+  'work_passes',
+  {
+    ...ownedBy(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    status: text('status').notNull().default('running'),
+    /** Whether the clock started it, and not a person. */
+    scheduled: boolean('scheduled').notNull(),
+    steps: jsonb('steps').notNull(),
+  },
+  (t) => [
+    userRef(t),
+    index('work_passes_when').on(t.tenantId, t.userId, t.startedAt),
+    check(
+      'work_passes_status_check',
+      sql`${t.status} in ('running','finished','partial','stopped','failed','abandoned')`,
     ),
   ],
 );

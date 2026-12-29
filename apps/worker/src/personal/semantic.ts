@@ -113,7 +113,7 @@ export function liveClient(
   userId: string,
   port: CodexPort,
   model: string,
-  about: { observation_id: string } | { dossier_id: string },
+  about: inference.CallAbout,
   now: () => Date,
   build = 'unknown',
   mayCall: () => boolean = () => true,

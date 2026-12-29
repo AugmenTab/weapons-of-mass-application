@@ -1,0 +1,632 @@
+/**
+ * What the unattended work keeps between its passes: postings a web search returned, assessments,
+ * where the pages of an employer are, and the passes themselves. Leads and their texts go through
+ * `discovery` and `leads`. Nothing here reads the network or permits an application.
+ */
+import { and, asc, desc, eq, inArray, isNotNull, lte, sql } from 'drizzle-orm';
+import { sameJobKey } from '@wma/shared';
+import type { TenantHandle, Tx } from '../client';
+import { employmentPostings } from '../ledger/identity';
+import {
+  discoveryAliases,
+  employerSources,
+  leadEvaluations,
+  leadObservations,
+  leads,
+  leadSources,
+  ledgerOpportunities,
+  ledgerOrganizations,
+  postingAssessments,
+  webListings,
+  workPasses,
+} from '../schema';
+
+type Own =
+  | typeof webListings
+  | typeof postingAssessments
+  | typeof employerSources
+  | typeof workPasses
+  | typeof discoveryAliases
+  | typeof leads
+  | typeof leadSources
+  | typeof leadObservations
+  | typeof leadEvaluations;
+const mine = (t: Own, h: TenantHandle, userId: string) =>
+  and(eq(t.tenantId, h.tenantId), eq(t.userId, userId));
+const HOUR = 3_600_000;
+
+// Postings found by a web search -----------------------------------------------------------------
+
+export interface WebJob {
+  key: string;
+  site: 'linkedin' | 'indeed';
+  url: string;
+  title: string;
+  snippet: string;
+}
+/** Keeps what a search returned. A posting that is known already is only seen again. */
+export async function keepFound(
+  h: TenantHandle,
+  userId: string,
+  found: readonly WebJob[],
+  worth: (title: string) => boolean,
+  now: Date,
+): Promise<{ new: number; seen_before: number; passed_over: number }> {
+  const n = { new: 0, seen_before: 0, passed_over: 0 };
+  await h.run(async (tx) => {
+    for (const j of new Map(found.map((x) => [x.key, x])).values()) {
+      const skip = j.title !== '' && !worth(j.title);
+      const [made] = await tx
+        .insert(webListings)
+        .values({
+          tenantId: h.tenantId,
+          userId,
+          ...j,
+          state: skip ? 'passed_over' : 'found',
+          nextAt: now,
+          firstSeenAt: now,
+          lastSeenAt: now,
+        })
+        .onConflictDoNothing()
+        .returning({ id: webListings.id });
+      if (made) n[skip ? 'passed_over' : 'new']++;
+      else {
+        n.seen_before++;
+        await tx
+          .update(webListings)
+          .set({ lastSeenAt: now })
+          .where(and(mine(webListings, h, userId), eq(webListings.key, j.key)));
+      }
+    }
+  });
+  return n;
+}
+
+export type WebListing = typeof webListings.$inferSelect;
+/** Postings to be read now: those never read, then those worth another look because they may close. */
+export async function dueListings(
+  h: TenantHandle,
+  userId: string,
+  now: Date,
+): Promise<WebListing[]> {
+  return h.run((tx) =>
+    tx
+      .select()
+      .from(webListings)
+      .where(
+        and(
+          mine(webListings, h, userId),
+          inArray(webListings.state, ['found', 'read']),
+          lte(webListings.nextAt, now),
+        ),
+      )
+      .orderBy(asc(webListings.state), desc(webListings.firstSeenAt), asc(webListings.key)),
+  );
+}
+const TRIES = 3;
+export async function settleListing(
+  h: TenantHandle,
+  userId: string,
+  key: string,
+  r:
+    | { state: 'read'; listing: unknown; same_as: string; again: Date }
+    | { state: 'closed'; listing: unknown }
+    | { state: 'not_readable' },
+  now: Date,
+): Promise<void> {
+  await h.run(async (tx) => {
+    const here = and(mine(webListings, h, userId), eq(webListings.key, key));
+    if (r.state === 'not_readable') {
+      // One bad look says little. What was read before stays, and is looked at again later.
+      await tx
+        .update(webListings)
+        .set({
+          tries: sql`${webListings.tries} + 1`,
+          state: sql`case when ${webListings.state} = 'found' and ${webListings.tries} + 1 >= ${TRIES}
+            then 'not_readable' else ${webListings.state} end`,
+          nextAt: new Date(now.getTime() + 12 * HOUR),
+        })
+        .where(here);
+      return;
+    }
+    await tx
+      .update(webListings)
+      .set({
+        state: r.state,
+        listing: r.listing,
+        readAt: now,
+        tries: 0,
+        ...(r.state === 'read' ? { sameAs: r.same_as, nextAt: r.again } : {}),
+      })
+      .where(here);
+  });
+}
+/** Every posting that was read, to tell the same one on two sites. */
+export async function readListings(h: TenantHandle, userId: string) {
+  return h.run((tx) =>
+    tx
+      .select({ key: webListings.key, same_as: webListings.sameAs, listing: webListings.listing })
+      .from(webListings)
+      .where(and(mine(webListings, h, userId), isNotNull(webListings.sameAs)))
+      .orderBy(asc(webListings.readAt)),
+  );
+}
+
+/** Postings that boards list, by their label, to find one again that a search only described. */
+export async function onBoards(h: TenantHandle, userId: string) {
+  return h.run((tx) =>
+    tx
+      .select({
+        key: discoveryAliases.key,
+        board: sql<string>`${discoveryAliases.board}`,
+        label: leads.label,
+      })
+      .from(discoveryAliases)
+      .innerJoin(
+        leadSources,
+        and(
+          eq(leadSources.tenantId, discoveryAliases.tenantId),
+          eq(leadSources.id, discoveryAliases.sourceId),
+        ),
+      )
+      .innerJoin(
+        leads,
+        and(eq(leads.tenantId, leadSources.tenantId), eq(leads.id, leadSources.leadId)),
+      )
+      .where(
+        and(
+          mine(discoveryAliases, h, userId),
+          eq(discoveryAliases.state, 'listed'),
+          isNotNull(discoveryAliases.board),
+        ),
+      ),
+  );
+}
+
+// Applications made before -----------------------------------------------------------------------
+
+/** Postings and employers the owner applied to, so that none is offered as new. */
+export async function appliedTo(h: TenantHandle, userId: string) {
+  return h.run(async (tx) => {
+    const done = (await employmentPostings(tx, h.tenantId, userId)).filter(
+      (r) =>
+        r.kind === 'application' &&
+        r.status === 'recorded' &&
+        !r.voided &&
+        r.result === 'submitted',
+    );
+    const ids = [...new Set(done.map((r) => r.opportunity_id))];
+    const rows = ids.length
+      ? await tx
+          .select({
+            label: ledgerOpportunities.label,
+            title: ledgerOpportunities.roleTitle,
+            employer: ledgerOrganizations.displayName,
+          })
+          .from(ledgerOpportunities)
+          .leftJoin(
+            ledgerOrganizations,
+            and(
+              eq(ledgerOrganizations.tenantId, ledgerOpportunities.tenantId),
+              eq(ledgerOrganizations.id, ledgerOpportunities.organizationId),
+            ),
+          )
+          .where(
+            and(
+              eq(ledgerOpportunities.tenantId, h.tenantId),
+              eq(ledgerOpportunities.userId, userId),
+              inArray(ledgerOpportunities.id, ids),
+            ),
+          )
+      : [];
+    return { keys: done.flatMap((r) => (r.key ? [r.key] : [])), openings: rows };
+  });
+}
+
+// Assessments -----------------------------------------------------------------------------------
+
+export interface ToAssess {
+  lead_id: string;
+  label: string;
+  observation_id: string;
+  text: string;
+  method: string;
+  key: string | null;
+  board: string | null;
+  url: string | null;
+  /** Without one yet, or with one of an earlier text, background or policy. */
+  had: boolean;
+}
+/** The newest text of every listing of a posting that is still there. */
+async function newestTexts(tx: Tx, h: TenantHandle, userId: string) {
+  return tx
+    .selectDistinctOn([leadSources.id], {
+      lead_id: leads.id,
+      label: leads.label,
+      source_id: leadSources.id,
+      url: sql<
+        string | null
+      >`case when ${leadSources.locatorKind} = 'url' then ${leadSources.locator} end`,
+      observation_id: leadObservations.id,
+      observed_at: leadObservations.observedAt,
+      method: leadObservations.method,
+      text: sql<string>`${leadObservations.body}`,
+      key: discoveryAliases.key,
+      board: discoveryAliases.board,
+      state: discoveryAliases.state,
+      first_seen_at: discoveryAliases.firstSeenAt,
+    })
+    .from(leadSources)
+    .innerJoin(
+      leads,
+      and(eq(leads.tenantId, leadSources.tenantId), eq(leads.id, leadSources.leadId)),
+    )
+    .innerJoin(
+      leadObservations,
+      and(
+        eq(leadObservations.tenantId, leadSources.tenantId),
+        eq(leadObservations.sourceId, leadSources.id),
+        eq(leadObservations.kind, 'capture'),
+      ),
+    )
+    .leftJoin(
+      discoveryAliases,
+      and(
+        eq(discoveryAliases.tenantId, leadSources.tenantId),
+        eq(discoveryAliases.sourceId, leadSources.id),
+      ),
+    )
+    .where(and(mine(leadSources, h, userId), eq(leadSources.purpose, 'listing')))
+    .orderBy(leadSources.id, desc(leadObservations.sequence));
+}
+/** The newest evaluation by fixed rules of each lead: what it says of a repeat, and of a rejection. */
+async function byRules(tx: Tx, h: TenantHandle, userId: string) {
+  const rows = await tx
+    .selectDistinctOn([leadEvaluations.leadId], {
+      lead_id: leadEvaluations.leadId,
+      action: sql<string>`${leadEvaluations.result}->>'action'`,
+      duplicate: sql<{
+        kind: string;
+        reference: string;
+      } | null>`${leadEvaluations.result}->'duplicate'`,
+    })
+    .from(leadEvaluations)
+    .where(mine(leadEvaluations, h, userId))
+    .orderBy(leadEvaluations.leadId, desc(leadEvaluations.number));
+  return new Map(rows.map((r) => [r.lead_id, r]));
+}
+
+const isClosed = (w: { state: string }) => w.state === 'closed';
+
+/** Open postings whose newest text has no assessment by this prompt and this background and policy. */
+export async function toAssess(
+  h: TenantHandle,
+  userId: string,
+  by: { prompt: string; basis: string },
+): Promise<ToAssess[]> {
+  return h.run(async (tx) => {
+    const done = await tx
+      .select({
+        lead_id: postingAssessments.leadId,
+        observation_id: postingAssessments.observationId,
+        prompt: postingAssessments.prompt,
+        basis: postingAssessments.basis,
+      })
+      .from(postingAssessments)
+      .where(mine(postingAssessments, h, userId));
+    const current = new Set(
+      done
+        .filter((d) => d.prompt === by.prompt && d.basis === by.basis)
+        .map((d) => d.observation_id),
+    );
+    const any = new Set(done.map((d) => d.lead_id));
+    const rules = await byRules(tx, h, userId);
+    const web = await tx
+      .select({ same: webListings.sameAs, state: webListings.state })
+      .from(webListings)
+      .where(and(mine(webListings, h, userId), isNotNull(webListings.sameAs)));
+    return (await newestTexts(tx, h, userId))
+      .filter(
+        (t) =>
+          t.state !== 'missing' &&
+          !(t.method === 'search' && web.filter((w) => w.same === t.key).every(isClosed)) &&
+          !current.has(t.observation_id) &&
+          rules.get(t.lead_id)?.action !== 'reject' &&
+          !rules.get(t.lead_id)?.duplicate,
+      )
+      .map((t) => ({
+        lead_id: t.lead_id,
+        label: t.label,
+        observation_id: t.observation_id,
+        text: t.text,
+        method: t.method,
+        key: t.key,
+        board: t.board,
+        url: t.url,
+        had: any.has(t.lead_id),
+      }));
+  });
+}
+
+export async function saveAssessment(
+  h: TenantHandle,
+  userId: string,
+  a: {
+    lead_id: string;
+    observation_id: string;
+    prompt: string;
+    basis: string;
+    recommendation: 'pursue' | 'investigate' | 'deprioritize' | 'reject' | null;
+    score: number;
+    body: unknown;
+  },
+): Promise<void> {
+  await h.run((tx) =>
+    tx
+      .insert(postingAssessments)
+      .values({
+        tenantId: h.tenantId,
+        userId,
+        leadId: a.lead_id,
+        observationId: a.observation_id,
+        prompt: a.prompt,
+        basis: a.basis,
+        recommendation: a.recommendation,
+        score: a.score,
+        body: a.body,
+      })
+      .onConflictDoNothing(),
+  );
+}
+
+// Employers -------------------------------------------------------------------------------------
+
+export type EmployerRow = typeof employerSources.$inferSelect;
+/** One line for each employer, however many of its postings ask for it. */
+export async function wantEmployer(
+  h: TenantHandle,
+  userId: string,
+  e: { name_key: string; name: string; posting: string; site: string | null },
+  now: Date,
+): Promise<boolean> {
+  const rows = await h.run((tx) =>
+    tx
+      .insert(employerSources)
+      .values({
+        tenantId: h.tenantId,
+        userId,
+        nameKey: e.name_key,
+        name: e.name,
+        posting: e.posting,
+        site: e.site,
+        nextAt: now,
+      })
+      .onConflictDoNothing()
+      .returning({ id: employerSources.id }),
+  );
+  return rows.length > 0;
+}
+export async function employers(h: TenantHandle, userId: string): Promise<EmployerRow[]> {
+  return h.run((tx) =>
+    tx
+      .select()
+      .from(employerSources)
+      .where(mine(employerSources, h, userId))
+      .orderBy(asc(employerSources.createdAt), asc(employerSources.nameKey)),
+  );
+}
+export async function settleEmployer(
+  h: TenantHandle,
+  userId: string,
+  nameKey: string,
+  found: { domain: string; body: unknown } | null,
+  now: Date,
+): Promise<void> {
+  await h.run((tx) =>
+    tx
+      .update(employerSources)
+      .set(
+        found
+          ? { state: 'found', domain: found.domain, body: found.body, lookedAt: now, tries: 0 }
+          : {
+              tries: sql`${employerSources.tries} + 1`,
+              state: sql`case when ${employerSources.tries} + 1 >= ${TRIES} then 'not_found' else 'wanted' end`,
+              lookedAt: now,
+              nextAt: new Date(now.getTime() + 24 * HOUR),
+            },
+      )
+      .where(and(mine(employerSources, h, userId), eq(employerSources.nameKey, nameKey))),
+  );
+}
+
+// Passes ----------------------------------------------------------------------------------------
+
+export interface Step {
+  step: string;
+  status: 'ok' | 'waiting' | 'failed' | 'skipped';
+  detail: string | null;
+  counts: Record<string, number>;
+}
+const PASS_MS = 90 * 60_000;
+/** Null while another pass is at work. One that broke off long ago is closed first. */
+export async function startPass(
+  h: TenantHandle,
+  userId: string,
+  scheduled: boolean,
+  now: Date,
+): Promise<string | null> {
+  return h.run(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('woma:work', 0))`);
+    const [busy] = await tx
+      .select()
+      .from(workPasses)
+      .where(and(mine(workPasses, h, userId), eq(workPasses.status, 'running')))
+      .limit(1);
+    // There is one clock and it starts one thing at a time, so an earlier pass of its own is dead.
+    const dead = scheduled && busy?.scheduled;
+    if (busy && !dead && now.getTime() - busy.startedAt.getTime() < PASS_MS) return null;
+    if (busy)
+      await tx
+        .update(workPasses)
+        .set({ status: 'abandoned', finishedAt: now })
+        .where(and(mine(workPasses, h, userId), eq(workPasses.status, 'running')));
+    const [row] = await tx
+      .insert(workPasses)
+      .values({ tenantId: h.tenantId, userId, startedAt: now, scheduled, steps: [] })
+      .returning({ id: workPasses.id });
+    return row!.id;
+  });
+}
+export async function notePass(
+  h: TenantHandle,
+  userId: string,
+  id: string,
+  steps: Step[],
+  end: { status: 'finished' | 'partial' | 'stopped' | 'failed'; at: Date } | null,
+): Promise<void> {
+  await h.run((tx) =>
+    tx
+      .update(workPasses)
+      .set({ steps, ...(end ? { status: end.status, finishedAt: end.at } : {}) })
+      .where(
+        and(mine(workPasses, h, userId), eq(workPasses.id, id), eq(workPasses.status, 'running')),
+      ),
+  );
+}
+export async function latestPasses(h: TenantHandle, userId: string, n = 20) {
+  const rows = await h.run((tx) =>
+    tx
+      .select()
+      .from(workPasses)
+      .where(mine(workPasses, h, userId))
+      .orderBy(desc(workPasses.startedAt))
+      .limit(n),
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    started_at: r.startedAt.toISOString(),
+    finished_at: r.finishedAt?.toISOString() ?? null,
+    status: r.status,
+    scheduled: r.scheduled,
+    steps: r.steps as Step[],
+  }));
+}
+/** When a step last went through, so that it is not done again too soon. */
+export async function lastDone(h: TenantHandle, userId: string, step: string) {
+  const [r] = await h.run((tx) =>
+    tx
+      .select({ at: workPasses.startedAt })
+      .from(workPasses)
+      .where(
+        and(
+          mine(workPasses, h, userId),
+          sql`${workPasses.steps} @> ${JSON.stringify([{ step, status: 'ok' }])}::jsonb`,
+        ),
+      )
+      .orderBy(desc(workPasses.startedAt))
+      .limit(1),
+  );
+  return r?.at ?? null;
+}
+
+// What the owner sees ---------------------------------------------------------------------------
+
+export interface Opening {
+  lead_id: string;
+  key: string | null;
+  label: string;
+  url: string | null;
+  /** Where else the same posting was seen. */
+  also: string[];
+  source: string;
+  employer: string | null;
+  first_seen_at: string | null;
+  /** A web search read it, so its words are close to the page and no copy. */
+  read_through_search: boolean;
+  gone: boolean;
+  state: 'ranked' | 'excluded' | 'applied' | 'repeat' | 'waiting';
+  recommendation: string | null;
+  score: number | null;
+  assessed_at: string | null;
+  body: unknown;
+}
+/** Every posting with a text, the best first. Nothing that was found is left out of the count. */
+export async function openings(h: TenantHandle, userId: string): Promise<Opening[]> {
+  const applied = await appliedTo(h, userId);
+  return h.run(async (tx) => {
+    const texts = await newestTexts(tx, h, userId);
+    const rules = await byRules(tx, h, userId);
+    const all = await tx
+      .select()
+      .from(postingAssessments)
+      .where(mine(postingAssessments, h, userId))
+      .orderBy(asc(postingAssessments.createdAt));
+    // The newest assessment counts until the text it was made for has a newer one.
+    const newest = new Map(all.map((a) => [a.leadId, a]));
+    const web = await tx
+      .select({
+        key: webListings.key,
+        url: webListings.url,
+        same: webListings.sameAs,
+        state: webListings.state,
+        employer: sql<string | null>`${webListings.listing}->>'employer'`,
+      })
+      .from(webListings)
+      .where(and(mine(webListings, h, userId), isNotNull(webListings.sameAs)));
+    const byLead = new Map<string, (typeof texts)[number]>();
+    for (const t of texts) {
+      const had = byLead.get(t.lead_id);
+      if (!had || (had.state === 'missing' && t.state !== 'missing')) byLead.set(t.lead_id, t);
+    }
+    const out = [...byLead.values()].map((t): Opening => {
+      const a = newest.get(t.lead_id);
+      const r = rules.get(t.lead_id);
+      const seen = web.filter((w) => w.same === t.key);
+      const sent = t.key !== null && applied.keys.some((k) => sameJobKey(k, t.key!));
+      const state =
+        sent || r?.duplicate?.kind === 'submitted'
+          ? 'applied'
+          : r?.duplicate
+            ? 'repeat'
+            : a?.recommendation === 'reject' || (!a && r?.action === 'reject')
+              ? 'excluded'
+              : a
+                ? 'ranked'
+                : 'waiting';
+      return {
+        lead_id: t.lead_id,
+        key: t.key,
+        label: t.label,
+        url: t.url,
+        also: seen.map((w) => w.url).filter((u) => u !== t.url),
+        source: seen[0]?.key.split(':')[0] ?? t.key?.split(':')[0] ?? 'by hand',
+        employer: seen.find((w) => w.employer)?.employer ?? null,
+        first_seen_at: t.first_seen_at?.toISOString() ?? null,
+        read_through_search: t.method === 'search',
+        gone: t.state === 'missing' || (t.method === 'search' && seen.every(isClosed)),
+        state,
+        recommendation: a?.recommendation ?? null,
+        score: a?.score ?? null,
+        assessed_at: a?.createdAt.toISOString() ?? null,
+        body: a?.body ?? null,
+      };
+    });
+    return out.sort(
+      (a, b) => (b.score ?? -1) - (a.score ?? -1) || (a.lead_id < b.lead_id ? -1 : 1),
+    );
+  });
+}
+
+/** How many postings each site gave, and what became of them. */
+export async function webCounts(h: TenantHandle, userId: string) {
+  const rows = await h.run((tx) =>
+    tx
+      .select({ site: webListings.site, state: webListings.state, n: sql<number>`count(*)::int` })
+      .from(webListings)
+      .where(mine(webListings, h, userId))
+      .groupBy(webListings.site, webListings.state),
+  );
+  const out: Record<string, Record<string, number>> = {};
+  for (const r of rows) (out[r.site] ??= {})[r.state] = r.n;
+  return out;
+}

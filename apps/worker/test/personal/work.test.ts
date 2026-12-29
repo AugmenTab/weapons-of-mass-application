@@ -1,0 +1,340 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { discovery, inference, leads, work } from '@wma/db';
+import type { CodexPort, Listing, SeenPage } from '@wma/llm';
+import { setStopProbe } from '@wma/shared';
+import { liveClient } from '../../src/personal/semantic';
+import { Settings } from '../../src/personal/settings';
+import { boardFits, identify, runWork, titleKey } from '../../src/personal/work';
+import { WorkSettings, worthReading } from '../../src/personal/work-settings';
+import { setupEnv, type TestEnv, type TestTenant } from '../helpers';
+
+/** Made up from end to end: the sites, the postings, the owner and every reply of the model. */
+let env: TestEnv;
+let o: TestTenant;
+let clock = new Date();
+const now = () => clock;
+beforeAll(async () => (env = await setupEnv()));
+afterAll(() => env.cleanup());
+beforeEach(async () => {
+  clock = new Date();
+  vi.stubEnv('WMA_MODE', 'read');
+  vi.stubEnv('WMA_HOME', '/nowhere');
+  o = await env.makeTenant();
+  await inference.confirmAccount(o.handle, o.userId, now());
+  await inference.givePermission(
+    o.handle,
+    o.userId,
+    { model: 'm-1', max_calls: inference.MOST_CALLS, max_per_day: 5000, days: 200 },
+    now(),
+  );
+});
+afterEach(() => {
+  setStopProbe(null);
+  vi.unstubAllEnvs();
+});
+
+const settings = WorkSettings.parse({
+  schema: 'woma.work/1',
+  background: `Engineer in Oregon. ${'Five years of Haskell and PostgreSQL. '.repeat(5)}`,
+  policy: `[pay] At least 90,000. ${'Remote work comes first. '.repeat(6)}`,
+  exclusions: {
+    home: { state: 'Oregon', code: 'OR' },
+    minimum_base: 90_000,
+    most_hours: null,
+    refuses_on_call: true,
+    refuses_unrelated_labor: false,
+    is_veteran: false,
+    refuses_ai_ban: false,
+    refuses_unnamed_employer: false,
+    conduct: [],
+    experience: { tolerance_months: 12, engineering_months: null, fields: [] },
+  },
+  searches: [{ name: 'functional', words: ['haskell remote'] }],
+  titles: ['engineer'],
+  other_titles: ['sales engineer'],
+  search_every_hours: 8,
+});
+
+const listing = (over: Partial<Listing> = {}): Listing => ({
+  state: 'open',
+  title: 'Tools Engineer',
+  employer: 'Hazel Example',
+  posted_by: null,
+  location: 'United States',
+  workplace: 'remote',
+  pay: '$120,000 - $150,000',
+  posted: null,
+  about: null,
+  duties: ['Write Haskell services.'],
+  required: ['Two years of Haskell.'],
+  preferred: [],
+  terms: ['Open to residents of any state.'],
+  employer_site: null,
+  same_opening: [],
+  ...over,
+});
+const LI = 'https://www.linkedin.com/jobs/view/tools-engineer-at-hazel-7001';
+const IN = 'https://www.indeed.com/viewjob?jk=00000000000000aa';
+const page = (url: string, title = ''): SeenPage => ({ url, title, snippet: 's' });
+interface World {
+  linkedin?: SeenPage[] | 'timeout' | 'quota_exhausted';
+  indeed?: SeenPage[];
+  read?: (stdin: string) => { listing: Listing; pages: SeenPage[] } | 'timeout';
+  recommend?: string;
+  percent?: number;
+}
+function codex(w: World) {
+  const asked: string[] = [];
+  const sent: string[] = [];
+  const port: CodexPort = {
+    account: async () => ({
+      account: { account: { type: 'chatgpt', planType: 'plus' }, requiresOpenaiAuth: true },
+      limits: {
+        rateLimits: {
+          credits: { hasCredits: false, unlimited: false, balance: '0' },
+          primary: { usedPercent: w.percent ?? 1, windowDurationMins: 300 },
+        },
+        rateLimitsByLimitId: null,
+      },
+      taken_at: now(),
+      cli: 'cli-1',
+    }),
+    run: async ({ stdin, search }) => {
+      const bad = (reason: 'timeout' | 'quota_exhausted') => ({ ok: false as const, reason });
+      if (search) sent.push(stdin);
+      if (search?.domains.length) {
+        const site = search.domains[0] === 'linkedin.com' ? 'linkedin' : 'indeed';
+        asked.push(`search ${site}`);
+        const pages = w[site] ?? [];
+        return typeof pages === 'string'
+          ? bad(pages)
+          : { ok: true, reply: { searches: 2 }, usage: null, pages };
+      }
+      if (stdin.includes('Organization:')) {
+        asked.push('employer');
+        return {
+          ok: true,
+          reply: {
+            domain: 'hazel.example',
+            board: null,
+            careers: null,
+            pages: [
+              { url: 'https://hazel.example/about', publisher: 'press', kind: 'about' },
+              { url: 'https://made-up.example/x', publisher: 'press', kind: 'other' },
+            ],
+          },
+          usage: null,
+          pages: [page('https://hazel.example/about')],
+        };
+      }
+      if (search) {
+        asked.push('read');
+        const r = w.read?.(stdin) ?? { listing: listing(), pages: [page(LI), page(IN)] };
+        return r === 'timeout'
+          ? bad(r)
+          : { ok: true, reply: r.listing, usage: null, pages: r.pages };
+      }
+      asked.push('assess');
+      return {
+        ok: true,
+        reply: {
+          match: 'strong_match',
+          strengths: [],
+          gaps: [],
+          preferences: [],
+          exclusions: [],
+          uncertainties: [],
+          research: [],
+          owner_questions: [],
+          ai_assistance: null,
+          recommendation: w.recommend ?? 'pursue',
+          explanation: 'It fits.',
+        },
+        usage: null,
+      };
+    },
+  };
+  return { port, asked, sent };
+}
+const go = (c: { port: CodexPort }, scheduled = false) =>
+  runWork({
+    handle: o.handle,
+    userId: o.userId,
+    port: c.port,
+    client: (about) => liveClient(o.handle, o.userId, c.port, 'm-1', about, now, 'build-1'),
+    settings,
+    discovery: Settings.parse({}),
+    now,
+    until: new Date(clock.getTime() + 3_600_000),
+    stopped: () => false,
+    signal: new AbortController().signal,
+    scheduled,
+  });
+const seen = () => work.openings(o.handle, o.userId);
+const later = (hours: number) => (clock = new Date(clock.getTime() + hours * 3_600_000));
+
+describe('a pass', () => {
+  it('takes a posting from a search to a ranked opening, and does not ask twice', async () => {
+    const c = codex({ linkedin: [page(LI, 'Hazel hiring Tools Engineer | LinkedIn')] });
+    const r = await go(c);
+    expect(r.status).toBe('partial'); // Indeed gave nothing at all, and that is said.
+    expect(await seen()).toMatchObject([
+      {
+        label: 'Tools Engineer (Hazel Example)',
+        url: 'https://www.linkedin.com/jobs/view/7001',
+        source: 'linkedin',
+        state: 'ranked',
+        recommendation: 'pursue',
+        read_through_search: true,
+        gone: false,
+      },
+    ]);
+    // The employer was looked up once, and a page nobody saw is not among its sources.
+    const [e] = await work.employers(o.handle, o.userId);
+    expect(e).toMatchObject({ name: 'Hazel Example', state: 'found', domain: 'hazel.example' });
+    expect((e!.body as { pages: unknown[] }).pages).toEqual([
+      { url: 'https://hazel.example/about', publisher: 'employer', kind: 'about' },
+    ]);
+    // Nothing about the owner is in anything that searches the web.
+    expect(c.sent.join()).not.toMatch(/Oregon|90,000|Five years/);
+
+    later(1);
+    const again = codex({ linkedin: [page(LI)], indeed: [] });
+    await go(again);
+    expect(again.asked).toEqual(['search indeed']);
+  });
+
+  it('knows the same opening on two sites, and keeps both addresses', async () => {
+    await go(codex({ linkedin: [page(LI)], indeed: [page(IN)] }));
+    const all = await seen();
+    expect(all).toHaveLength(1);
+    expect([all[0]!.url, ...all[0]!.also].sort()).toEqual([
+      'https://www.indeed.com/viewjob?jk=00000000000000aa',
+      'https://www.linkedin.com/jobs/view/7001',
+    ]);
+  });
+
+  it('goes by the board of the employer when the posting is there', async () => {
+    const at = 'https://boards.greenhouse.io/hazelexample/jobs/42';
+    await go(
+      codex({
+        linkedin: [page(LI)],
+        read: () => ({ listing: listing({ same_opening: [at] }), pages: [page(LI), page(at)] }),
+      }),
+    );
+    expect(await seen()).toMatchObject([{ key: 'greenhouse:hazelexample/42' }]);
+    expect((await discovery.followed(o.handle, o.userId))[0]!.board).toBe(
+      'greenhouse:hazelexample',
+    );
+  });
+
+  it('goes on with one site when the other fails', async () => {
+    const r = await go(codex({ linkedin: 'timeout', indeed: [page(IN)] }));
+    expect(r.steps.find((s) => s.step === 'search linkedin')?.status).toBe('failed');
+    expect(await seen()).toMatchObject([{ source: 'indeed', state: 'ranked' }]);
+    // What timed out is tried again by itself, later and not at once.
+    later(1);
+    const c = codex({ linkedin: [page(LI)] });
+    await go(c);
+    expect(c.asked).toContain('search linkedin');
+  });
+
+  it('rests when the plan is used up, and goes on by itself afterwards', async () => {
+    const full = await go(codex({ linkedin: [page(LI)], percent: 95 }));
+    expect(full.steps.at(-2)).toMatchObject({ step: 'ended', detail: 'plan nearly used' });
+    const out = codex({ linkedin: 'quota_exhausted' });
+    expect((await go(out)).status).toBe('partial');
+    expect(out.asked).toEqual(['search linkedin']);
+    later(2);
+    await go(codex({ linkedin: [page(LI)], indeed: [] }));
+    expect(await seen()).toHaveLength(1);
+  });
+
+  it('takes no word on a posting that was never opened', async () => {
+    await go(codex({ linkedin: [page(LI)], read: () => ({ listing: listing(), pages: [] }) }));
+    expect(await seen()).toEqual([]);
+    expect(await work.webCounts(o.handle, o.userId)).toEqual({ linkedin: { found: 1 } });
+  });
+
+  it('keeps what is closed apart, and what a title rules out unread', async () => {
+    const c = codex({
+      linkedin: [page(LI), page(LI.replace('7001', '7002'), 'Sales Engineer')],
+      read: () => ({ listing: listing({ state: 'closed' }), pages: [page(LI)] }),
+    });
+    await go(c);
+    expect(c.asked.filter((x) => x === 'read')).toHaveLength(1);
+    expect(await work.webCounts(o.handle, o.userId)).toEqual({
+      linkedin: { closed: 1, passed_over: 1 },
+    });
+  });
+
+  it('never rejects on the word of the model alone', async () => {
+    await go(codex({ linkedin: [page(LI)], recommend: 'reject' }));
+    expect((await seen())[0]).toMatchObject({ state: 'ranked', recommendation: 'investigate' });
+  });
+
+  it('rules out what its own words rule out', async () => {
+    await go(
+      codex({
+        linkedin: [page(LI)],
+        recommend: 'investigate',
+        read: () => ({
+          listing: listing({ terms: ['You will participate in the on-call rotation.'] }),
+          pages: [page(LI)],
+        }),
+      }),
+    );
+    expect((await seen())[0]!.recommendation).not.toBe('pursue');
+  });
+
+  it('assesses what a board gave as well, and an earlier pass of the clock blocks nothing', async () => {
+    const { id } = await leads.createLead(
+      o.handle,
+      o.userId,
+      {
+        request_key: 'b1',
+        label: 'Data Engineer (oak)',
+        context: {
+          type: 'employment',
+          variant: 'primary',
+          engagement: 'employee',
+          channel: 'direct',
+        },
+        source: { role: 'unknown', url: 'https://jobs.lever.co/oak/1' },
+        text: 'Data Engineer\nCompany: Oak\nRemote.',
+      },
+      { now },
+    );
+    expect(await work.startPass(o.handle, o.userId, true, now())).toBeTruthy();
+    expect((await go(codex({}))).pass).toBeNull(); // by hand, while the clock is at it
+    expect((await go(codex({}), true)).pass).toBeTruthy();
+    expect((await seen())[0]).toMatchObject({ lead_id: id, state: 'ranked' });
+  });
+});
+
+describe('telling postings apart', () => {
+  it('compares titles without what a site adds, and boards by the name of the employer', () => {
+    expect(titleKey('Sr. Backend Engineer (Remote, US)')).toBe('senior backend engineer');
+    expect(boardFits('hazelexample', 'Hazel Example, Inc.')).toBe(true);
+    expect(boardFits('oak', 'Hazel Example')).toBe(false);
+    expect(boardFits('oak', null)).toBe(false);
+  });
+  it('does not guess between two of the same name', () => {
+    const boards = ['1', '2'].map((n) => ({
+      key: `lever:hazelexample/${n}`,
+      board: 'lever:hazelexample',
+      label: 'Tools Engineer (hazelexample)',
+    }));
+    expect(identify(listing(), 'linkedin:7', { boards, read: [] }).key).toBe('linkedin:7');
+    expect(identify(listing(), 'linkedin:7', { boards: boards.slice(1), read: [] })).toMatchObject({
+      key: 'lever:hazelexample/2',
+      here: true,
+    });
+  });
+  it('goes by whole words of a title', () => {
+    const w = worthReading(settings);
+    expect(w('Senior Engineer')).toBe(true);
+    expect(w('Sales Engineer')).toBe(false);
+    expect(w('Engineering Manager')).toBe(false);
+  });
+});

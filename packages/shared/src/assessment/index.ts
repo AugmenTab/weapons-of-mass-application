@@ -5,3 +5,5 @@ export * from './grounds';
 export * from './independent';
 export * from './questions';
 export * from './validate';
+export { passages } from './passages';
+export * from './rank';

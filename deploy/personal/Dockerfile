@@ -12,7 +12,8 @@ FROM ${NODE} AS codex
 ARG CODEX=0.157.0
 ARG CODEX_SHA512=3TEPslRaNmlgJST5xMJJ9ZWXW1hr4RlVEpF0tO4NULNGj4b5naWlHa6PlSRiDpnMz322aJkz0uvyyKqc37rLJQ==
 RUN node -e "const [v,want]=process.argv.slice(1);fetch('https://registry.npmjs.org/@openai/codex/-/codex-'+v+'-linux-x64.tgz').then((r)=>r.arrayBuffer()).then((b)=>{b=Buffer.from(b);const got=require('crypto').createHash('sha512').update(b).digest('base64');if(got!==want){console.error('wrong digest');process.exit(1)}require('fs').writeFileSync('/codex.tgz',b)})" "$CODEX" "$CODEX_SHA512" \
- && mkdir /x && tar -xzf /codex.tgz -C /x && install -m 755 "$(find /x -type f -name codex | head -1)" /codex && rm -rf /x /codex.tgz
+ && mkdir /x && tar -xzf /codex.tgz -C /x && install -m 755 "$(find /x -type f -name codex | head -1)" /codex \
+ && install -m 755 "$(find /x -type f -name codex-code-mode-host | head -1)" /codex-code-mode-host && rm -rf /x /codex.tgz
 
 FROM ${NODE} AS build
 ENV COREPACK_HOME=/corepack CI=true
@@ -36,6 +37,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends postgresql-clie
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
 COPY --from=build /app /app
 COPY --from=codex /codex /usr/local/bin/codex
+# The model calls its web search through this. It has the walls of the `codex` service around it.
+COPY --from=codex /codex-code-mode-host /usr/local/bin/codex-code-mode-host
 # What was shown to work was shown with this code and this CLI: `evaluation proof` goes by these.
 RUN sha256sum /usr/local/bin/codex | cut -c1-64 >/app/codex.sha256 \
  && cd /app && { find apps packages -type f -not -path '*/node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; cat pnpm-lock.yaml codex.sha256; } | sha256sum | cut -c1-64 >/app/build.sha256

@@ -1,6 +1,8 @@
-import { verification, type TenantHandle } from '@wma/db';
+import { verification, work, type TenantHandle } from '@wma/db';
+import type { EmployerSources } from '@wma/llm';
 import { DOSSIER_SCHEMA, ownedBy, type Source } from '@wma/shared/research';
-import type { Employer } from '../settings';
+import { partyKey } from '@wma/shared/screening';
+import { Employer } from '../settings';
 import { collector, type CollectDeps } from './collect';
 
 /** Requests for one employer, robots.txt and redirects included. */
@@ -92,4 +94,46 @@ export async function dueEmployers(
       e.research.length > 0 && (!last || now.getTime() - last.at.getTime() > FRESH * 86_400_000)
     );
   });
+}
+
+/**
+ * Employers whose pages a search found, in the shape of those the owner set up. Whose board it is
+ * has to be shown by a page of theirs, exactly as for the others. The owner's own entries win.
+ */
+export async function foundEmployers(
+  h: TenantHandle,
+  userId: string,
+  own: Employer[],
+): Promise<Employer[]> {
+  const out: Employer[] = [];
+  const domains = new Set(own.map((e) => e.domain));
+  const names = new Set(own.map((e) => partyKey(e.name)));
+  for (const r of await work.employers(h, userId)) {
+    const found = r.body as EmployerSources | null;
+    if (r.state !== 'found' || !r.domain || !found) continue;
+    if (domains.has(r.domain) || names.has(partyKey(r.name))) continue;
+    const pages = [found.careers, `https://${r.domain}/careers`].filter((x) => x !== null);
+    const e = Employer.safeParse({
+      name: r.name,
+      domain: r.domain,
+      boards: [found.board ?? r.posting.split(' ')[0]],
+      pages: [...new Set(pages)].slice(0, 5),
+      research: found.pages.slice(0, 14),
+    });
+    // Without a board that can be read there is nothing to verify, and its pages still say who it is.
+    const kept = e.success ? e.data : researchOnly(r.name, r.domain, found);
+    if (!kept) continue;
+    domains.add(r.domain);
+    out.push(kept);
+  }
+  return out;
+}
+function researchOnly(name: string, domain: string, found: EmployerSources): Employer | null {
+  const e = Employer.safeParse({
+    name,
+    domain,
+    boards: ['https://boards.greenhouse.io/none'],
+    research: found.pages.slice(0, 14),
+  });
+  return e.success ? { ...e.data, boards: [] } : null;
 }

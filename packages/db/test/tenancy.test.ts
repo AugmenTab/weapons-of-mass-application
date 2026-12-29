@@ -86,6 +86,7 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         'discovery_runs',
         'email_threads',
         'employer_dossiers',
+        'employer_sources',
         'inference_calls',
         'inference_confirmations',
         'inference_operations',
@@ -119,6 +120,7 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         'organizations',
         'outgoing_messages',
         'pending_jobs',
+        'posting_assessments',
         'processed_messages',
         'profile_builds',
         'profile_drafts',
@@ -146,6 +148,8 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         'verification_answers',
         'verification_checks',
         'verification_decisions',
+        'web_listings',
+        'work_passes',
       ].sort(),
     );
     const companiesRow = r.rows.find((x) => x.relname === 'companies');

@@ -302,6 +302,13 @@
       "when": 1798518906320,
       "tag": "0042_inference_confirmations",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1798528276243,
+      "tag": "0043_unattended_work",
+      "breakpoints": true
     }
   ]
 }

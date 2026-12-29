@@ -64,6 +64,18 @@ const outside = (ip: string) =>
     ? !INSIDE.check(ip, 'ipv4')
     : isIP(ip) === 6 && OUTSIDE.check(ip, 'ipv6') && !/^2002:|^2001:0{0,4}:/i.test(ip);
 
+/** Refuses a name that leads to this machine or its network, wherever the name came from. */
+export const onlyOutside = (
+  send: typeof fetch,
+  lookup: (host: string) => Promise<string[]>,
+): typeof fetch => {
+  return async (input, init) => {
+    const found = await lookup(new URL(String(input)).hostname);
+    if (!found.length || !found.every(outside)) throw new Error('not a public address');
+    return send(input, init);
+  };
+};
+
 const isPublic = (host: string) =>
   /^(?=.*[a-z])(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+$/i.test(host) &&
   !/\.(?:local|localhost|internal|lan|home|arpa|test|invalid)$/i.test(host);

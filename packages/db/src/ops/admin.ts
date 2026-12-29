@@ -14,7 +14,7 @@ import { createReadStream, createWriteStream, existsSync, mkdtempSync, readdirSy
 import { chmodSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { text } from 'node:stream/consumers';
 import pg from 'pg';
@@ -45,7 +45,9 @@ import {
   ownerUrl,
   personalPaths,
   readPersonalConfig,
+  SCHEDULE_NAMES,
   scheduleFile,
+  type ScheduleName,
   scheduleTurn,
   type PersonalPaths,
 } from './paths';
@@ -231,7 +233,7 @@ async function status(paths: PersonalPaths, url: string): Promise<number> {
   }
   const all = archives(paths);
   out(`backups         ${all.length}${all.length ? `, newest ${all.at(-1)}` : ''}`);
-  for (const s of ['discovery', 'applications'] as const)
+  for (const s of SCHEDULE_NAMES)
     out(`${`schedule`.padEnd(16)}${s} ${existsSync(scheduleFile(paths, s)) ? 'ON' : 'off'}`);
   return h && db && ready ? 0 : 1;
 }
@@ -271,8 +273,7 @@ async function restore(paths: PersonalPaths, url: string): Promise<void> {
       // Nobody knows yet what was sent after the backup, and nothing starts by itself.
       const hold = () => {
         writePrivateFile(paths.stopFile, 'restored from a backup\n');
-        for (const s of ['discovery', 'applications'] as const)
-          rmSync(scheduleFile(paths, s), { force: true });
+        for (const s of SCHEDULE_NAMES) rmSync(scheduleFile(paths, s), { force: true });
       };
       hold();
       const appPassword = readFileSync(DB_APP_SECRET, 'utf8').trim();
@@ -321,9 +322,9 @@ async function importKey(paths: PersonalPaths, url: string, file: string): Promi
 }
 /**
  * Only in a project that is set up, and never while it is being set up or restored: a restore turns
- * both off, and a schedule turned on beside it would outlive that. Turning off needs nothing.
+ * all off, and a schedule turned on beside it would outlive that. Turning off needs nothing.
  */
-async function scheduleOn(paths: PersonalPaths, name: 'discovery' | 'applications') {
+async function scheduleOn(paths: PersonalPaths, name: ScheduleName) {
   const lock = await projectLock(await runningDatabase(), false);
   try {
     if (existsSync(restoringFile(paths))) throw new OpsError('this copy is only half restored');
@@ -359,12 +360,13 @@ async function backup(paths: PersonalPaths, url: string, keyFile: string): Promi
 
 const USAGE = `usage: docker compose run --rm admin <command>
 Without the database, too: status, stop, resume, schedule NAME off, secret, backups, verify, export, key,
-settings, set-settings.
+settings, set-settings, work-settings, set-work-settings.
   status                 what runs, what is stopped, what may be sent
   secret                 show the owner secret for signing in
   new-secret             replace it and end every session
   stop | resume          nothing is read or sent until resume
-  schedule NAME on|off   NAME is discovery (reads) or applications (sends what you permitted)
+  schedule NAME on|off   NAME is discovery (reads boards), search (has Codex search LinkedIn and
+                         Indeed, and assess) or applications (sends what you permitted)
   backup                 make an encrypted backup
   backups                list them
   verify [NAME]          decrypt and check one, the newest without a name
@@ -377,7 +379,9 @@ Into a private file, with ./save.sh FILE COMMAND:
 With run --rm -T, and <:
   import-key < FILE      use that key, in a new project
   restore < FILE         fill a new project from a backup
-  set-settings < FILE    check and replace them`;
+  set-settings < FILE    check and replace them
+  work-settings          copy out what the search and the assessment go by
+  set-work-settings < FILE  check and replace it`;
 
 export async function main(argv: string[]): Promise<number> {
   const [cmd, name] = argv;
@@ -387,6 +391,7 @@ export async function main(argv: string[]): Promise<number> {
   const paths = personalPaths(process.env.WMA_HOME!);
   const keyFile = defaultKeyFile();
   const settings = join(paths.configDir, 'discovery.json');
+  const workSettings = join(paths.configDir, 'work.json');
   switch (cmd) {
     case 'setup':
       setup(paths);
@@ -415,10 +420,11 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     case 'schedule': {
       const to = argv[2];
-      if ((name !== 'discovery' && name !== 'applications') || (to !== 'on' && to !== 'off'))
-        throw new OpsError('schedule discovery|applications on|off');
-      if (to === 'on') await scheduleOn(paths, name);
-      else rmSync(scheduleFile(paths, name), { force: true });
+      const which = SCHEDULE_NAMES.find((s) => s === name);
+      if (!which || (to !== 'on' && to !== 'off'))
+        throw new OpsError(`schedule ${SCHEDULE_NAMES.join('|')} on|off`);
+      if (to === 'on') await scheduleOn(paths, which);
+      else rmSync(scheduleFile(paths, which), { force: true });
       out(`the schedule for ${name} is ${to}`);
       if (to === 'on' && existsSync(paths.stopFile)) out('stop is ON, so it does nothing yet');
       return 0;
@@ -484,11 +490,17 @@ export async function main(argv: string[]): Promise<number> {
         process.stderr.write('there are none, so the defaults apply. See discovery.md\n');
       }
       return 0;
+    case 'work-settings':
+      if (!existsSync(workSettings)) throw new OpsError('there are none yet: set-work-settings');
+      process.stdout.write(readFileSync(workSettings));
+      return 0;
+    case 'set-work-settings':
     case 'set-settings': {
+      const target = cmd === 'set-settings' ? settings : workSettings;
       const wanted = await text(process.stdin);
       // The reader is the judge: the same check that a run makes.
       const dir = mkdtempSync(join(tmpdir(), 'woma-settings-'));
-      writeFileSync(join(dir, 'discovery.json'), wanted, { mode: 0o600 });
+      writeFileSync(join(dir, basename(target)), wanted, { mode: 0o600 });
       const check = resolve(
         import.meta.dirname,
         '../../../../apps/worker/src/personal/check-settings.ts',
@@ -499,7 +511,7 @@ export async function main(argv: string[]): Promise<number> {
       });
       rmSync(dir, { recursive: true, force: true });
       if (r.status !== 0) throw new OpsError(`${r.stderr.trim()}. Nothing was changed`);
-      writePrivateFile(settings, wanted);
+      writePrivateFile(target, wanted);
       out('settings stored. The next run uses them');
       return 0;
     }

@@ -1,7 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createDb, inference, leads } from '@wma/db';
-import { appConnection, NOT_READY, personalPaths, schemaReady, stopFlagPresent } from '@wma/db/ops';
+import {
+  appConnection,
+  NOT_READY,
+  personalPaths,
+  schemaReady,
+  stopFlagPresent,
+  TURN_ENV,
+} from '@wma/db/ops';
 import { codexAt } from '@wma/llm';
 import type { ReplyIssue } from '@wma/shared';
 import {
@@ -12,6 +19,10 @@ import {
   researchOn,
   researchStatus,
 } from './research/commands';
+import { report } from './report';
+import { readSettings } from './settings';
+import { runWork } from './work';
+import { readWorkSettings, WorkSettingsError } from './work-settings';
 import { countingUse, liveClient, readOpenPostings, runLimit } from './semantic';
 
 export class EvaluationError extends Error {
@@ -27,6 +38,8 @@ const USAGE = `usage: docker compose run --rm evaluation <command>
   employers [--most N] [--minutes N] [--calls N]
   resume
   disable
+  work [--minutes N]
+  report
   research
   research-import < dossier.json
   research-compare < standard.json
@@ -112,6 +125,8 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       'allow',
       'run',
       'employers',
+      'work',
+      'report',
       'resume',
       'disable',
       ...RESEARCH,
@@ -132,6 +147,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
     if (!owner) throw new EvaluationError('no owner yet; run docker compose up -d');
     const h = db.forTenant(owner.tenantId);
     const me = owner.userId;
+    if (command === 'report') return await report(h, me, paths);
     if (command === 'research') return await researchStatus(h, me);
     if (command === 'research-import') return await researchImport(h, me);
     if (command === 'research-compare') return await researchCompare(h, me, now);
@@ -187,7 +203,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       return shown ? 0 : 1;
     }
     const [word, next] = standing(s, stopped);
-    if (command !== 'run' && command !== 'employers') {
+    if (command !== 'run' && command !== 'employers' && command !== 'work') {
       const p = s.permission;
       out(`state            ${word}`);
       out(`next             ${next}`);
@@ -212,6 +228,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       );
       return 0;
     }
+    // The unattended work finds out by itself when the plan has usage again.
     if (word === 'offline' || word === 'blocked' || !s.permission) {
       out(`nothing was sent: ${word}. ${next}`);
       return 1;
@@ -234,6 +251,35 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: at.timezone }).format(now());
     const until = new Date(Date.now() + whole(o.minutes, 'minutes', 600, 30) * 60_000);
     try {
+      if (command === 'work') {
+        let settings;
+        try {
+          settings = readWorkSettings(paths.configDir);
+        } catch (e) {
+          if (e instanceof WorkSettingsError) throw new EvaluationError(e.message);
+          throw e;
+        }
+        if (!settings)
+          throw new EvaluationError('it has nothing to go by yet: admin set-work-settings < FILE');
+        const r = await runWork({
+          handle: h,
+          userId: me,
+          port,
+          client: (x) => liveClient(h, me, port, permitted, x, now, build, mayCall),
+          settings,
+          discovery: readSettings(paths.configDir),
+          now,
+          until: new Date(Date.now() + whole(o.minutes, 'minutes', 600, 40) * 60_000),
+          stopped: halted,
+          signal: gone.signal,
+          scheduled: process.env[TURN_ENV] !== undefined,
+        });
+        out(r.pass ? `pass ${r.pass}: ${r.status}` : 'another pass is still going');
+        for (const x of r.steps)
+          out(`  ${x.step}: ${x.status}, ${list(x.counts)}${x.detail ? ` (${x.detail})` : ''}`);
+        (await use.report()).forEach(out);
+        return 0;
+      }
       if (command === 'employers') {
         const r = await readEmployers(
           h,

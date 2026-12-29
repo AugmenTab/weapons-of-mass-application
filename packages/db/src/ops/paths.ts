@@ -166,17 +166,17 @@ export function appConnection(
   };
 }
 
+/** `discovery` reads boards, `search` has Codex search and assess, `applications` sends. */
+export const SCHEDULE_NAMES = ['discovery', 'search', 'applications'] as const;
+export type ScheduleName = (typeof SCHEDULE_NAMES)[number];
 /** There while the owner has that schedule on. Not in a backup, so a restored copy has both off. */
-export const scheduleFile = (paths: PersonalPaths, name: 'discovery' | 'applications') =>
+export const scheduleFile = (paths: PersonalPaths, name: ScheduleName) =>
   join(paths.runDir, `schedule-${name}`);
 /**
  * What tells this time of being on from every other one, or null while it is off. Turning it off and
  * on again gives another, so what the earlier one started cannot take the new one for its own.
  */
-export function scheduleTurn(
-  paths: PersonalPaths,
-  name: 'discovery' | 'applications',
-): string | null {
+export function scheduleTurn(paths: PersonalPaths, name: ScheduleName): string | null {
   try {
     return readFileSync(scheduleFile(paths, name), 'utf8').trim() || 'on';
   } catch {

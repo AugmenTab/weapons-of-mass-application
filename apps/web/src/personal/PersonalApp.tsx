@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { PersonalHomePage } from './PersonalHomePage';
+import { OpeningsPage } from './OpeningsPage';
 import { PersonalLayout } from './PersonalLayout';
 import { PersonalSignInPage } from './PersonalSignInPage';
 import { ApplicationsPage } from './applications/ApplicationsPage';
@@ -33,6 +34,7 @@ export function PersonalApp() {
         <Route path="/reports/commercial" element={<CommercialPage />} />
         <Route path="/reports/saved" element={<SavedPage />} />
         <Route path="/reports/view/:id" element={<ReportViewPage />} />
+        <Route path="/openings" element={<OpeningsPage />} />
         <Route path="/leads" element={<LeadListPage />} />
         <Route path="/leads/new" element={<NewLeadPage />} />
         <Route path="/leads/pilot" element={<PilotPage />} />

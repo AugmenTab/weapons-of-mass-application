@@ -17,3 +17,5 @@ export * from './pricing';
 export * from './tracked';
 export * from './lead-extraction';
 export * from './employer-research';
+export * from './job-search';
+export * from './assessment';

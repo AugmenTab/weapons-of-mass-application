@@ -10,6 +10,13 @@ export interface StructuredImage {
   data: string;
 }
 
+/** A page that a web search really returned or opened, as the CLI reports it and not the model. */
+export interface SeenPage {
+  url: string;
+  title: string;
+  snippet: string;
+}
+
 /** What is remembered about one operation, so it can pause and resume across restarts. */
 export interface OperationRecord {
   status: 'running' | 'paused' | 'done';
@@ -52,8 +59,16 @@ export interface StructuredRequest<T = unknown> {
    */
   salvage?: {
     schema: z.ZodType;
-    take: (reply: unknown) => { output: unknown; issues?: ReplyIssue[] } | null;
+    take: (
+      reply: unknown,
+      pages: readonly SeenPage[],
+    ) => { output: unknown; issues?: ReplyIssue[] } | null;
   };
+  /**
+   * Lets the model search the public web for this one request. Nothing private may be in it, since
+   * what it searches for leaves. No domains: the whole web.
+   */
+  search?: { domains: string[] };
   maxTokens?: number;
   /**
    * Marks the end of `system` as stable. Has no effect on the Codex CLI; kept so callers can say

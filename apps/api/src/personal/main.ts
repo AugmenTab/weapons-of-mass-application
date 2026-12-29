@@ -58,6 +58,7 @@ export async function startPersonal(runtime: RuntimeConfig): Promise<void> {
       ? () => ({
           stop: existsSync(paths.stopFile),
           discovery: scheduleTurn(paths, 'discovery') !== null,
+          search: scheduleTurn(paths, 'search') !== null,
           applications: scheduleTurn(paths, 'applications') !== null,
         })
       : null,

@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { tidyIssues, type InferenceReason, type ReplyIssue } from '@wma/shared';
 import { SEMANTIC_READERS, type EvaluationResult, type Extraction } from '@wma/shared/evaluation';
 import type { TenantHandle } from '../client';
@@ -31,8 +31,9 @@ export interface Permission {
   used_today: number;
 }
 const DAY = 86_400_000;
-export const MOST_CALLS = 2000;
-export const MOST_DAYS = 14;
+/** Ordinary work is bounded by the plan itself. These only refuse a slip of the hand. */
+export const MOST_CALLS = 1_000_000;
+export const MOST_DAYS = 366;
 
 const mine = (
   t: typeof calls | typeof perms | typeof ops | typeof confirmations,
@@ -221,6 +222,7 @@ export async function endPermission(
   return rows.length > 0;
 }
 
+export type CallAbout = { observation_id: string } | { dossier_id: string } | { subject: string };
 /** Counts one call, before it is made. A reason when the permission allows none. */
 export async function takeCall(
   h: TenantHandle,
@@ -229,7 +231,7 @@ export async function takeCall(
     key: string;
     prompt: string;
     /** What is read: the text of a posting, or the pages about an employer. */
-    about: { observation_id: string } | { dossier_id: string };
+    about: CallAbout;
     build: string;
     cli: string;
   },
@@ -251,6 +253,7 @@ export async function takeCall(
           prompt: call.prompt,
           observationId: 'observation_id' in call.about ? call.about.observation_id : null,
           dossierId: 'dossier_id' in call.about ? call.about.dossier_id : null,
+          subject: 'subject' in call.about ? call.about.subject.slice(0, 200) : null,
           model: p.model,
           build: call.build,
           cli: call.cli,
@@ -330,6 +333,47 @@ export async function resumeAll(h: TenantHandle, userId: string): Promise<number
       .update(ops)
       .set({ resumeRequested: true, updatedAt: sql`now()` })
       .where(and(mine(ops, h, userId), eq(ops.status, 'paused'), sql`${ops.attempts} > 0`))
+      .returning({ key: ops.key }),
+  );
+  return rows.length;
+}
+
+/** What failed for a reason that passes by itself. */
+const PASSING: InferenceReason[] = ['timeout', 'execution_failed', 'interrupted', 'cancelled'];
+/**
+ * Lets the unattended work try again what failed: a few times and not at once, or, once the plan
+ * has usage again, whatever stopped for want of it.
+ */
+export async function retryPassing(
+  h: TenantHandle,
+  userId: string,
+  prompts: string[],
+  now: Date,
+): Promise<number> {
+  const before = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
+  const rows = await h.run((tx) =>
+    tx
+      .update(ops)
+      .set({ resumeRequested: true, updatedAt: now })
+      .where(
+        and(
+          mine(ops, h, userId),
+          eq(ops.status, 'paused'),
+          eq(ops.resumeRequested, false),
+          gte(ops.attempts, 1),
+          or(
+            and(eq(ops.reason, 'quota_exhausted'), lte(ops.updatedAt, before(30))),
+            and(
+              inArray(ops.prompt, prompts),
+              or(
+                and(inArray(ops.reason, PASSING), lt(ops.attempts, 5)),
+                and(eq(ops.reason, 'invalid_result'), lt(ops.attempts, 3)),
+              ),
+              lte(ops.updatedAt, before(20)),
+            ),
+          ),
+        ),
+      )
       .returning({ key: ops.key }),
   );
   return rows.length;

@@ -86,6 +86,7 @@ export function operationKey(req: StructuredRequest, model: string | undefined):
     outputContract(req.schema),
     ...(req.salvage ? [outputContract(req.salvage.schema)] : []),
     ...(req.images ?? []).map((i) => i.data),
+    ...(req.search ? [`search ${req.search.domains.join(' ')}`] : []),
   ];
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
