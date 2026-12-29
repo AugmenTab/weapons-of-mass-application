@@ -413,7 +413,8 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     step('assess').counts.left = open.length;
     const rank = (p: work.ToAssess) =>
       pointsOf(settings, p.label, p.text) +
-      (p.method === 'search' ? 5 : 0) -
+      // What LinkedIn and Indeed gave comes before the boards of employers.
+      (p.method === 'search' ? 200 : 0) -
       (p.had ? 20 : 0) -
       // What its own words rule out is still judged, but after everything else.
       (independentEvidence(passages(p.text), settings.exclusions).length ? 500 : 0);

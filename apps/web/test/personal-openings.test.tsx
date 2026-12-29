@@ -30,6 +30,17 @@ const show = (steps: unknown[]) => {
         openings: [
           opening('old', '2026-12-29T20:00:00.000Z'),
           opening('new', '2026-12-30T07:00:00.000Z'),
+          {
+            ...opening('both', '2026-12-29T20:00:00.000Z'),
+            url: 'https://jobs.ashbyhq.com/a/1',
+            also: ['https://www.linkedin.com/jobs/view/1'],
+          },
+          { ...opening('board', '2026-12-29T20:00:00.000Z'), source: 'ashby' },
+          {
+            ...opening('sent', '2026-12-29T20:00:00.000Z'),
+            source: 'greenhouse',
+            state: 'applied',
+          },
         ],
         passes: [
           {
@@ -74,6 +85,24 @@ describe('the openings of a night', () => {
     await userEvent.click(screen.getByLabelText(/Only new in the last batch \(1\)/));
     expect(screen.queryByText('Job old')).toBeNull();
     expect(screen.getByText('Job new')).toBeInTheDocument();
+  });
+
+  it('shows LinkedIn and Indeed, by their own addresses, and the boards on request', async () => {
+    show([]);
+    expect(await screen.findByRole('link', { name: 'Job both' })).toHaveAttribute(
+      'href',
+      'https://www.linkedin.com/jobs/view/1',
+    );
+    expect(screen.getByRole('link', { name: 'also on the employer’s board' })).toHaveAttribute(
+      'href',
+      'https://jobs.ashbyhq.com/a/1',
+    );
+    expect(screen.getByRole('button', { name: 'Pursue (3)' })).toBeInTheDocument();
+    expect(screen.queryByText('Job board')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Applied (1)' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /Employer job boards/ }));
+    expect(screen.getByText('Job board')).toBeInTheDocument();
+    expect(screen.queryByText('Job both')).toBeNull();
   });
 
   it('says that a batch is done', async () => {

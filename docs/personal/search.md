@@ -1,6 +1,6 @@
 # Searching LinkedIn and Indeed
 
-With the schedule `search` on, WoMA looks for openings on LinkedIn and Indeed, reads them, holds every open posting against your background and policy, and finds out about the employers. Nobody has to start it. The page **Openings** shows the result, best first.
+With the schedule `search` on, WoMA looks for openings on LinkedIn and Indeed, reads them, holds every open posting against your background and policy, and finds out about the employers. Nobody has to start it. The page **Openings** shows what is on LinkedIn and Indeed, best first. Openings from the boards of employers are behind a button of their own.
 
 It submits nothing. What it concludes is advice. An application by itself still needs a verified opening and your standing permission, see [applying.md](applying.md).
 

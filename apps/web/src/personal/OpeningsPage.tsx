@@ -70,6 +70,12 @@ const SITE: Record<string, string> = {
   lever: 'Lever',
   hn: 'Hacker News',
 };
+const onSite = (o: Opening) => o.source === 'linkedin' || o.source === 'indeed';
+const siteOf = (u: string) =>
+  /linkedin\.com/.test(u) ? 'LinkedIn' : /indeed\.com/.test(u) ? 'Indeed' : null;
+/** The address on LinkedIn or Indeed first, then where else it is. */
+const linksOf = (o: Opening): string[] =>
+  [...(o.url ? [o.url] : []), ...o.also].sort((a, b) => Number(!siteOf(a)) - Number(!siteOf(b)));
 const TABS = {
   pursue: 'Pursue',
   investigate: 'Look into',
@@ -120,11 +126,12 @@ const nextStep = (o: Opening): string =>
 
 function One({ o, fresh }: { o: Opening; fresh: boolean }) {
   const k = o.body?.kept;
+  const [link, ...others] = linksOf(o);
   return (
     <li className="card">
       <h3>
-        {o.url ? (
-          <a href={o.url} target="_blank" rel="noreferrer">
+        {link ? (
+          <a href={link} target="_blank" rel="noreferrer">
             {o.label}
           </a>
         ) : (
@@ -137,11 +144,11 @@ function One({ o, fresh }: { o: Opening; fresh: boolean }) {
         {o.score !== null && ` · rank ${o.score}`}
         {k?.match && ` · ${words(k.match)}`}
         {o.first_seen_at && ` · found ${new Date(o.first_seen_at).toLocaleDateString()}`}
-        {o.also.map((u) => (
+        {others.map((u) => (
           <span key={u}>
             {' · '}
             <a href={u} target="_blank" rel="noreferrer">
-              also on {u.includes('indeed.com') ? 'Indeed' : 'LinkedIn'}
+              also on {siteOf(u) ?? 'the employer’s board'}
             </a>
           </span>
         ))}
@@ -204,6 +211,8 @@ export function OpeningsPage() {
   const [tab, setTab] = useState<Tab>('pursue');
   const [most, setMost] = useState(40);
   const [onlyNew, setOnlyNew] = useState(false);
+  /** LinkedIn and Indeed are what the search is for. The rest is there on request. */
+  const [boards, setBoards] = useState(false);
   useEffect(() => {
     request<Work>('GET', '/api/work').then(setData, (e) => setError(errorMessage(e)));
   }, []);
@@ -214,10 +223,11 @@ export function OpeningsPage() {
     >;
     for (const o of data?.openings ?? []) {
       const t = tabOf(o);
-      if (t) g[t].push(o);
+      // What was applied to is shown wherever it came from.
+      if (t === 'applied' || onSite(o) !== boards) g[t].push(o);
     }
     return g;
-  }, [data]);
+  }, [data, boards]);
   if (error)
     return (
       <p role="alert" className="banner error">
@@ -301,6 +311,22 @@ export function OpeningsPage() {
           </details>
         )}
       </section>
+      <div className="tabs" role="group" aria-label="Where from">
+        {[false, true].map((b) => (
+          <button
+            key={String(b)}
+            type="button"
+            className={b === boards ? 'active' : ''}
+            aria-pressed={b === boards}
+            onClick={() => {
+              setBoards(b);
+              setMost(40);
+            }}
+          >
+            {b ? 'Employer job boards and others' : 'LinkedIn and Indeed'}
+          </button>
+        ))}
+      </div>
       <div className="tabs" role="group" aria-label="Which openings">
         {(Object.keys(TABS) as Tab[]).map((t) => (
           <button
