@@ -194,7 +194,12 @@ export function checkAssessment(
   const suppressed: Checked['suppressed'] = [];
   if (a.owner_questions)
     a.owner_questions = originalQuestions.filter(({ question }) => {
-      const because = final === 'reject' ? 'the opening is ruled out' : needless(question, policy);
+      const because =
+        final === 'reject'
+          ? 'the opening is ruled out'
+          : final === 'deprioritize'
+            ? 'the opening is at the end of the list, and is asked about when it comes up'
+            : needless(question, policy);
       if (because) suppressed.push({ question, because });
       return !because;
     });

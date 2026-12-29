@@ -2,6 +2,7 @@ import { isCityAbroad } from '../evaluation/statements';
 import {
   ABROAD,
   ANOTHER_WAY,
+  core,
   dollarsOf,
   ENGINEERING,
   establishes,
@@ -103,7 +104,7 @@ const years: Check = ({ words }, all) => {
       rest,
     ) ||
     // An "or" opens another way in, but not between two kinds of the same work.
-    /\bor (?!(?:more|similar|related|full|back|front|web|mobile|platforms?|infrastructure|distributed|services?|systems?|applications?|software|a related field|third-party|[A-Z][\w+#]*)\b)/.test(
+    /\bor (?!(?:more|equivalent (?:role|position|title|job|function)|similar|related|full|back|front|web|mobile|platforms?|infrastructure|distributed|services?|systems?|applications?|software|a related field|third-party|[A-Z][\w+#]*)\b)/.test(
       rest,
     ) ||
     /\d/.test(rest.replace(/\([^)]*\)/g, '').match(/\b\d{1,2}\+? ?(?:years?|yrs?)\b/i)?.[0] ?? '')
@@ -207,7 +208,7 @@ const residence: Check = (p, all, policy) => {
       (q) =>
         !FIELD.test(q.line) &&
         !NEGATED.test(q.words) &&
-        (/\b(?:worldwide|global(?:ly)? remote|from any(?:where| time zone)|any country)\b/i.test(
+        (/\b(?:worldwide|global(?:ly)? remote|from any(?:where(?! in\b)| time zone)|any country)\b/i.test(
           q.words,
         ) ||
           /\b(?:employ|hire|hiring|staff|people|teammates)\b[^.;]{0,40}\b(?:US|USA|United States)\b/.test(
@@ -291,6 +292,23 @@ const byHand: Check = ({ words }) =>
     words,
   ) && !/\b(?:replac\w*|now|agents?|automat\w*|specs?|tests?|generated)\b/i.test(words);
 
+/**
+ * Work for foreign governments needs both: that the employer does it, and that this job deals with
+ * governments itself. One of the two alone is only looked into.
+ */
+const WITH_GOVERNMENT =
+  /^(?:you(?:['’]ll| will)? |this (?:role|position|job) (?:will )?)?(?:also )?(?:work|partner|collaborate|embed|engage|deploy)s? (?:directly|closely|hand in hand|day to day) (?:with|in|inside) (?:(?:the|our|partner|national|senior|foreign|client) ){0,2}(?:governments?|ministr(?:y|ies)|public (?:authorities|administrations))\b/i;
+const governments: Check = (p, all, policy) =>
+  foreignGovernment(p, all, policy) &&
+  all.some(
+    (q) => q !== p && !q.wished && !NEGATED.test(q.words) && WITH_GOVERNMENT.test(q.words),
+  ) &&
+  !all.some((q) =>
+    /\b(?:(?:US|U\.S\.|American|federal|state|local|city|county|municipal) (?:and \w+ )?governments?|optional|other (?:teams?|roles?))\b/i.test(
+      q.words,
+    ),
+  );
+
 const CHECKS: Partial<Record<Ground, Check>> = {
   residence_excluded: residence,
   office_elsewhere: office,
@@ -301,6 +319,7 @@ const CHECKS: Partial<Record<Ground, Check>> = {
   must_learn_refused: learns,
   ai_forbidden_in_work: ban,
   hand_coding_required: byHand,
+  conduct: governments,
   veterans_only: ({ words }, all) =>
     /^(?:only (?:US |U\.S\. |military )?veterans (?:may|can)\b|(?:this|the) (?:role|position|job) is (?:only )?(?:open|restricted|limited) (?:only |exclusively )?to (?:US |U\.S\. |military )?veterans\b)/i.test(
       words,
@@ -317,7 +336,7 @@ export function independentEvidence(all: readonly Passage[], policy: ExclusionPo
       (x) =>
         !x.wished &&
         !NO_DEMAND.test(x.heading) &&
-        !CONDITIONAL.test(x.words) &&
+        !CONDITIONAL.test(core(x.words)) &&
         !ELSEWHERE.test(`${x.heading} ${x.words}`) &&
         check(x, all, policy) &&
         establishes(ground, { said: [x], all, policy }).holds,

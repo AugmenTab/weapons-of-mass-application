@@ -56,6 +56,13 @@ export function needless(question: string, policy: ExclusionPolicy): string | nu
     )
   )
     return 'the length of professional experience is documented';
+  // "If the schedule requires travel, how much …": whether it does is found out first.
+  if (
+    /^\W*(?:if|assuming|in case|should)\b[^?,]{0,20}\b(?:employer|company|team|role|position|job|posting)\b[^?]{0,80},/i.test(
+      q,
+    )
+  )
+    return 'whether it comes to that is found out first';
   if (/\binterviews?\b/i.test(q) && /\b(?:travel\w*|attend\w*|in[- ]person|on-?site)\b/i.test(q))
     return 'how the interviews are held is found out first';
   if (

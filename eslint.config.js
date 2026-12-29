@@ -9,6 +9,7 @@ export default tseslint.config(
       '**/dist/**',
       '**/drizzle/**',
       'data/**',
+      '.local/**',
       'openspec/**',
       '.claude/**',
     ],

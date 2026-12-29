@@ -28,6 +28,8 @@ const OPTIONAL =
 const MAYBE = /\b(?:may|might|could|sometimes|potentially|possibly|depending|some teams)\b/i;
 export const HIRING =
   /\b(?:interview\w*|applications?|applying|apply|assessments?|take-?home|hiring process|recruit\w+ process|cover letters?|r[eé]sum[eé]s?|screening)\b/i;
+/** Without a clause that only says what it may bring with it: "an on-call rotation, which may …". */
+export const core = (s: string) => s.replace(/,? (?:which|that) (?:may|might|could|can)\b.*$/i, '');
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** A name as a word of its own. Names are written as they are: "Go" is no "go". */
 const names = (s: string, list: readonly string[]) =>
@@ -236,7 +238,7 @@ const callDuty = (p: Passage): string | null =>
       ? 'the quoted words may deny it'
       : p.wished ||
           OPTIONAL.test(p.words) ||
-          MAYBE.test(p.words) ||
+          MAYBE.test(core(p.words)) ||
           // What somebody has done before is not what they will do.
           /\b(?:experienced?|exposure|background|history|years|participated|improving)\b[^.;]{0,60}\bon[- ]?call\b/i.test(
             p.words,
@@ -288,8 +290,9 @@ const FILLER =
 /** Software engineering as such, or a part of it that takes in all of it. */
 export const ENGINEERING =
   /^(?:(?:software|backend|back-end|full[- ]?stack|web|application|general|computer)\b[ /,-]*(?:and |or )?)*(?:(?:software|backend|back-end|full[- ]?stack) (?:engineer\w*|develop\w*|programm\w*|systems?|services?)|software|programming|coding|engineering experience|(?:building|developing|writing|shipping|designing)(?:,? (?:and )?\w+ing)* (?:\w+ ){0,2}(?:software|backend|web|applications|services|systems))\b/i;
+/** Another way to qualify. An equivalent role is the same work under another name, and none. */
 export const ANOTHER_WAY =
-  /\b(?:or equivalent|equivalent (?:experience|combination|practical)|or (?:an? )?(?:master|bachelor|ph\.?d|degree)\w*|in lieu|or \d+\+? years?|or comparable|combination of)\b/i;
+  /\b(?:or equivalent(?! (?:roles?|positions?|titles?|jobs?|functions?)\b)|equivalent (?:experience|combination|practical)|or (?:an? )?(?:master|bachelor|ph\.?d|degree)\w*|in lieu|or \d+\+? years?|or comparable|combination of)\b/i;
 const SOFT =
   /\b(?:typically|usually|generally|around|about|approximately|roughly|ideally|ideal|preferr?\w*|prefer(?:ably)?|desir\w+|nice|a plus|bonus|recommended|suggested|or so)\b|~\s?\d/i;
 const experience = ({ said, all, policy }: Case): Verdict => {

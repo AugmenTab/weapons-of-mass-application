@@ -454,6 +454,19 @@ describe('independent policy checks', () => {
   it.each([
     ['Location: Brazil - Remote\nWorkplace type: Remote', 'residence_excluded'],
     ['Location: Mumbai, Maharashtra', 'office_elsewhere'],
+    // An equivalent role is no other way to qualify.
+    [
+      'Requirements\n- 9+ years of professional experience in a software engineering or equivalent position.',
+      'experience_shortfall',
+    ],
+    [
+      'This role requires participation in an on-call rotation, which may fall on a weekend.',
+      'on_call_required',
+    ],
+    [
+      'Location: Remote - Brazil\nWork from anywhere in Brazil, close to our customers.',
+      'residence_excluded',
+    ],
     [
       'Location: Mumbai, Maharashtra\nWe bring distributed Python to every developer.',
       'office_elsewhere',
@@ -741,6 +754,7 @@ describe('what the posting says by itself', () => {
     must('7+ years of software engineering experience, or a portfolio that shows the same skill'),
     must('8+ years of software engineering experience or a proven track record of shipping'),
     must('8+ years of software engineering experience\nAlternatively, 4 years at a startup.'),
+    must('8+ years of software engineering experience, or equivalent experience'),
     must('Between 3 and 7 years of software engineering experience'),
     'Level L5: 8+ years of software engineering experience\nLevel L4: 4+ years of software engineering experience',
     must('Learn from staff engineers with 12+ years of software engineering experience'),
@@ -835,6 +849,21 @@ describe('governments abroad', () => {
     expect(run(s, true)).toBe('investigate');
     expect(run(s, false, 'pursue')).toBe('pursue');
   });
+  it('rules it out by itself when the employer serves them and the job deals with them', () => {
+    const employer = 'We help ministries in Kenya and Peru to run their tax systems.';
+    const duty = 'Work directly with government teams to turn their problems into software.';
+    expect(run(`${employer}\n${duty}`, false, 'pursue')).toBe('reject');
+    expect(run(`${employer}\nWork directly with product teams.`, false, 'pursue')).toBe(
+      'investigate',
+    );
+    expect(run(`We build tax software.\n${duty}`, false, 'pursue')).toBe('pursue');
+    expect(run(`${employer}\nOther roles work directly with governments.`, false, 'pursue')).toBe(
+      'investigate',
+    );
+    expect(run(`${employer}\n${duty}\nYou serve state governments.`, false, 'pursue')).toBe(
+      'investigate',
+    );
+  });
   it('does not lift a weak opening because of a mention that proves nothing', () =>
     expect(run('Our customers include foreign governments.', true, 'deprioritize')).toBe(
       'investigate',
@@ -863,6 +892,7 @@ describe('questions for the owner', () => {
     'How many years of professional software engineering experience do you have?',
     'Would you travel to an in-person interview?',
     'Does the company allow AI agents?',
+    'If the role involves travel, how much of it would you accept?',
   ])('does not pass on %s', (q) => {
     const r = ask(q);
     expect(r.kept.owner_questions).toEqual([]);
