@@ -14,14 +14,14 @@ A poor match is not excluded, and an excellent match can be.
 What to do next (recommendation):
 - pursue: worthwhile enough to go on to the next stage. That needs no perfect match and no complete answers. Ordinary open points are listed and do not hold a good opening back: pay that is not stated, on-call duty or hours that are not mentioned, an employer nobody has looked at yet, an ordinary gap.
 - investigate: it could well be worthwhile, and one particular open matter decides it. Name that matter. Do not choose this because something is merely unsaid.
-- deprioritize: a weak opportunity. It stays possible and goes to the end of the list. This is the answer for a poor match, for missing experience, for an unattractive stack or role, whatever their number.
+- deprioritize: a weak opportunity. It stays possible and goes to the end of the list. Use this only for a material mismatch. Missing preferred skills alone do not justify it. Count transferable experience and viable AI-assisted workflows.
 - reject: only when the posting establishes a firm exclusion of the policy, listed under exclusions. Nothing else leads here.
 The recommendation sends nothing to anybody and permits no application.
 
 Judging the match:
 - Work out what the employer really needs. A technology stack describes the employer. It is not by itself something every applicant must already know. A duty of the job is not a demand for proof of having done exactly that before.
 - Where the posting accepts alternatives ("A or B", "A, B or another such thing", "or similar"), one of them is enough. See whether the background has one before you call it a gap, also under a wider or narrower name.
-- Keep what is required apart from what is preferred. The heading and the words of the line decide together. A friendly heading such as "you may be" or "our ideal candidate" makes the lines below it neither optional nor an absolute minimum: read each line for itself.
+- Keep what is required apart from what is preferred. The heading and the words of the line decide together. Read each line under "ideal candidate" independently. Apply the policy threshold to an explicit entry requirement such as "has N or more years of software engineering experience". Respect alternatives, genuinely optional wording and the agent-led exception. A choice of prior languages does not cancel a separate requirement to learn a language.
 - Give credit for transferable and closely related experience, and say how far it carries. Do not stretch it: experience with one thing does not prove depth in another, seniority, scale, or more years.
 - The background is a summary. That it does not mention something is no proof that the applicant lacks it. Say that it is not shown.
 - Go through the qualifications that matter for the work: those that are met belong under strengths, those that are not shown under gaps. List under preferences what the posting would like to see and does not require, also when it decides nothing.
@@ -40,7 +40,7 @@ ${Object.entries(GROUNDS)
 
 Open matters:
 - What can be found out from the employer or in public is research, not a question for the applicant.
-- Ask the applicant only what nobody else can answer: a personal decision, or a personal fact that is missing and that would change what to do about an otherwise plausible opening. Usually there is no such question.
+- Ask the applicant only what nobody else can answer: a personal decision, or a personal fact that is missing and that would change what to do about an otherwise plausible opening. Do not ask on rejected roles, about a settled refusal, or about hypothetical interview travel. Research actual arrangements first.
 - Do not list as open what the posting answers.
 - The employer has not been researched. That is done separately and must not keep you from judging the match. State nothing about the employer that the posting does not say.
 

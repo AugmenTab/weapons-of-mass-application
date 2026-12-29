@@ -140,6 +140,17 @@ const office = (c: Case): Verdict => {
 const residence = (c: Case): Verdict => {
   if (!c.policy.home) return no('the policy names no home');
   const field = (p: Passage) => FIELD.test(p.line);
+  if (
+    c.all.some(
+      (q) =>
+        !field(q) &&
+        /\b(?:work from home|remote(?:ly)?)\b/i.test(q.words) &&
+        HOME_COUNTRY.test(q.words) &&
+        !limitsHome(q, c) &&
+        !NEGATED.test(q.words),
+    )
+  )
+    return no('another passage allows remote work in the home country');
   // A sentence that limits stands, also under a badge that says "Remote - US".
   if (c.said.some((p) => !field(p) && limitsHome(p, c))) return yes;
   if (!c.said.some((p) => field(p) && (limitsHome(p, c) || onlyAbroad(c))))
@@ -340,14 +351,17 @@ const learning =
     const named = names(p.words, refused);
     if (!named.length || !LEARNS.test(p.words))
       return 'the quoted words do not ask for learning or liking a refused technology';
-    if (NEGATED.test(p.words) || p.wished || OPTIONAL.test(p.words))
+    if (NEGATED.test(p.words) || p.wished || OPTIONAL.test(p.words) || MAYBE.test(p.words))
       return 'the quoted words do not require it';
-    if (/\bor\b/i.test(p.words)) return 'the quoted words offer an alternative';
-    // The liking has to be for the technology, and not for something else in the sentence.
+    // The choice may apply to previous experience, with a separate learning
+    // requirement after the comma. Keep alternatives in the learning clause.
+    const clause = p.words.split(/,\s+with (?:a )?(?=willingness to learn\b)/i).at(-1)!;
+    if (/\bor\b|\binstead of\b|\boptionally\b/i.test(clause))
+      return 'the quoted words offer an alternative';
     const near = named.some((n) =>
       new RegExp(
-        `(?:${LEARNS.source.slice(2, -2)})\\b[^.;]{0,50}(?<![\\w#+.])${escape(n)}(?![\\w#+])`,
-      ).test(p.words),
+        `\\b(?:[Ll]earn(?:ing)?|[Ee]nthusias\\w* (?:about|for)|[Pp]assion\\w* (?:about|for)|[Ee]xcited (?:by|about)|love (?:for|of)|keen on)\\s+(?:learning )?(?:the )?${escape(n)}(?![\\w#+])`,
+      ).test(clause),
     );
     return near ? null : 'the quoted words do not tie the two together';
   };
@@ -423,6 +437,22 @@ export function establishes(ground: Ground, c: Case): Verdict {
           : 'the quoted words do not name an excluded employer as this one',
       );
     case 'conduct':
+      // Direct delivery across countries is distinct from a customer list or
+      // a candidate's past work. Only apply the owner's configured exclusion.
+      if (
+        policy.conduct.some((x) => x.terms.includes('foreign government')) &&
+        !c.all.some((p) => /\b(?:US|U\.S\.|American) (?:side|contractor)\b/i.test(p.words)) &&
+        said.some(
+          (p) =>
+            /\b(?:will|must) (?:work|partner|collaborate) directly with governments (?:across|in) (?:several|multiple|different) countries\b/i.test(
+              p.words,
+            ) &&
+            !NEGATED.test(p.words) &&
+            !OPTIONAL.test(p.words) &&
+            !p.wished,
+        )
+      )
+        return yes;
       return oneOf(said, (p) =>
         policy.conduct.some((x) =>
           x.terms.some((t) => new RegExp(`\\b${escape(t)}`, 'i').test(p.words)),

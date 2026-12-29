@@ -1,4 +1,5 @@
 import { establishes, overlooked } from './grounds';
+import { independentEvidence, type Evidence } from './independent';
 import { around, findQuote, passages, type Found } from './passages';
 import type { ExclusionPolicy } from './policy';
 import { Assessment, ProposedExclusion, type Ground, type Recommendation } from './shape';
@@ -13,6 +14,10 @@ export interface Checked {
   final: Recommendation | null;
   /** Grounds that hold. A rejection always has one. */
   established: Ground[];
+  /** Exact sentences establishing a ground independently of the model. */
+  independent: Evidence[];
+  /** Retain the original questions for audit. Only actionable ones go in kept. */
+  originalQuestions: Assessment['owner_questions'];
   refused: { ground: string; because: string }[];
   /** Why the final recommendation is another one, or what should be looked at. */
   notes: string[];
@@ -109,8 +114,15 @@ export function checkAssessment(
   };
   // The weakest thing that can be said of it without a ground to exclude it.
   const open = (): Recommendation => (a.match === 'poor_match' ? 'deprioritize' : 'investigate');
+  const independent = independentEvidence(all, policy).filter(
+    (e) => !established.includes(e.ground) && !refused.some((r) => r.ground === e.ground),
+  );
+  for (const e of independent) {
+    established.push(e.ground);
+    notes.push(`posting establishes ${e.ground}: “${e.words}”`);
+  }
   if (established.length) {
-    if (final !== 'reject') change('reject', 'an exclusion that it names itself is established');
+    if (final !== 'reject') change('reject', 'a policy exclusion is established');
   } else {
     if (final === 'reject')
       change(open(), 'no exclusion is established, so the opening is not ruled out');
@@ -120,6 +132,11 @@ export function checkAssessment(
         final === 'pursue' ? 'investigate' : final,
         `the posting may state a firm exclusion that was not named: ${missed.map((m) => `${m.ground} (“${m.words.slice(0, 160)}”)`).join(', ')}`,
       );
+    if (
+      final !== null &&
+      refused.some((r) => r.ground === 'conduct' || r.ground === 'must_learn_refused')
+    )
+      change('investigate', 'confirm the possible exclusion before ranking');
     if (final === 'pursue') {
       if (
         !a.match ||
@@ -135,8 +152,41 @@ export function checkAssessment(
         change('investigate', 'it could not judge the match');
     }
   }
+  // A weak ranking needs a material weakness. Resolve inconsistent rankings
+  // internally without promoting the role directly to pursue.
+  if (
+    final === 'deprioritize' &&
+    recommendation === 'deprioritize' &&
+    (a.match === 'reasonable_match' ||
+      a.match === 'strong_match' ||
+      (a.match === 'stretch' &&
+        a.gaps?.length &&
+        a.gaps.every((g) => g.demand !== 'mandatory') &&
+        a.gaps.some((g) =>
+          around(g.posting_quote, all).some((p) =>
+            /\b(?:desirable|preferred|nice to have)\b/i.test(p.heading),
+          ),
+        )))
+  )
+    change('investigate', 'check whether the gaps actually outweigh the fit');
   if (final === null) notes.push('no recommendation');
+  const originalQuestions = a.owner_questions ?? [];
+  if (a.owner_questions)
+    a.owner_questions = originalQuestions.filter(({ question }) => {
+      if (final === 'reject' || !final) return false;
+      if (
+        /\bif\b/i.test(question) &&
+        /\binterview\b/i.test(question) &&
+        /\b(?:travel|attend|in.person)\b/i.test(question)
+      ) {
+        notes.push('research the actual interview location before asking about travel');
+        return false;
+      }
+      return true;
+    });
   return {
+    originalQuestions,
+    independent,
     recommendation,
     final,
     established,

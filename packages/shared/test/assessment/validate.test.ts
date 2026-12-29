@@ -68,7 +68,7 @@ function judge(
 }
 /** Whether one sentence, quoted whole, establishes the ground in a posting that holds it. */
 const holds = (ground: Ground, quote: string, rest = 'Stack: TypeScript.', more?: object) =>
-  judge(`${quote}\n${rest}`, [{ ground, quote, more }]).established.length === 1;
+  judge(`${quote}\n${rest}`, [{ ground, quote, more }]).established.includes(ground);
 
 describe('writing code by hand, and AI', () => {
   it.each([
@@ -300,12 +300,12 @@ describe('pay, on-call duty and hours', () => {
     );
     expect(holds('too_many_hours', 'A fast-paced team.')).toBe(false);
   });
-  it('holds back an opening whose exclusion nobody named', () => {
+  it('rejects explicit on-call duty even when nobody named it', () => {
     const r = judge('You will share on-call duty with the team.', [], {
       recommendation: 'pursue',
       match: 'strong_match',
     });
-    expect(r.final).toBe('investigate');
+    expect(r.final).toBe('reject');
     expect(r.notes[0]).toContain('on_call_required');
   });
 });
@@ -347,9 +347,12 @@ describe('what a quote is worth', () => {
       'excluded_employer',
       'conduct',
     ] as const)
-      expect(judge(posting, [{ ground, quote: 'Senior Engineer' }]).final, ground).toBe(
+      expect(judge('Senior Engineer', [{ ground, quote: 'Senior Engineer' }]).final, ground).toBe(
         'investigate',
       );
+    const checked = judge(posting, [{ ground: 'too_many_hours', quote: 'Senior Engineer' }]);
+    expect(checked.established).toEqual(['on_call_required']);
+    expect(checked.refused[0]?.ground).toBe('too_many_hours');
   });
   it('reads the sentence and not the snippet', () =>
     expect(
@@ -420,4 +423,135 @@ it('the instructions reject on an exclusion only, and name every ground', () => 
   expect(ASSESSMENT_INSTRUCTIONS).toContain('Nothing else leads here.');
   expect(ASSESSMENT_INSTRUCTIONS).not.toMatch(/not a sensible match/);
   expect(ASSESSMENT_INSTRUCTIONS).toContain('- experience_shortfall:');
+});
+
+describe('independent policy checks', () => {
+  const run = (s: string) => judge(s, [], { recommendation: 'pursue', match: 'strong_match' });
+  it.each([
+    ['Location: Brazil - Remote\nWorkplace type: Remote', 'residence_excluded'],
+    ['Location: Mumbai, Maharashtra', 'office_elsewhere'],
+    ['Location: Boston\nWorkplace type: Hybrid', 'office_elsewhere'],
+    [
+      'The ideal candidate\n- Has 7 or more years of software engineering experience',
+      'experience_shortfall',
+    ],
+    ['Requirements\n- 6+ years of backend development', 'experience_shortfall'],
+    ['You must work 55 hours per week.', 'too_many_hours'],
+    ['Base salary: $60K - $75K', 'base_pay_too_low'],
+    [
+      'Required skills\n- Experience with Java or Python, with a willingness to learn Go.',
+      'must_learn_refused',
+    ],
+    ['Must be enthusiastic about learning React.', 'must_learn_refused'],
+  ])('records the actual evidence for %s', (posting, ground) => {
+    const r = run(posting);
+    expect(r).toMatchObject({ final: 'reject', established: [ground], permits: 'nothing' });
+    expect(r.independent[0]?.ground).toBe(ground);
+    expect(posting).toContain(r.independent[0]!.words);
+  });
+  it.each([
+    'Location: Mumbai, Maharashtra\nOther locations: Dayton, OH',
+    'Location: Chicago\nWorkplace type: Hybrid\nAvailable Locations: Dayton, OH',
+    'Location: Brazil - Remote\nYou may work remotely from the United States.',
+    'Base salary: $50K - $70K\nFigures in CAD.',
+    '7+ years of software engineering experience if you have no degree.',
+    '7+ years of software engineering experience\nOur AI agents generate production code.',
+    'You must work 60 hours per week if you choose the advanced track.',
+    'Location: Mumbai, Maharashtra\nOther locations: Remote - United States',
+    'Location: Brazil - Remote\nOther locations: USA - Remote',
+    'Location: Remote - US\nOffices in Chicago.',
+    'Location: Dayton, OH\nWorkplace type: Hybrid',
+    'Location: United States\nWorkplace type: Hybrid',
+    '7+ years of software engineering preferred',
+    '5+ years of software engineering experience',
+    '8+ years of software engineering experience or equivalent work',
+    '7+ years of software engineering experience\nAgents write production code.',
+    '8+ years of data engineering',
+    'We expect 40 hours per week.',
+    'Base salary: $60K - $95K',
+    'Our product costs $45,000 annually.',
+    'You will join the on-call rotation if you choose.',
+    'You will share on-call duty. On-call is voluntary.',
+    'Must be willing to learn Go or Rust.',
+    'Must have PHP expertise. Learning Go is optional.',
+    'Requirements\n- Experience with Go or Python, with a willingness to learn Java.',
+    'Preferred skills:\n- Willingness to learn React.',
+    'Experience with Go or Java is required.',
+  ])('does not exclude from %s', (posting) => expect(run(posting).final).not.toBe('reject'));
+
+  it('requires a configured policy and direct work, not incidental customers', () => {
+    const quote = 'Our engineers will collaborate directly with governments in multiple countries.';
+    const rules = { ...policy, conduct: [{ id: 'example', terms: ['foreign government'] }] };
+    const assess = (s: string, config = rules) =>
+      checkAssessment(
+        {
+          recommendation: 'reject',
+          match: 'poor_match',
+          exclusions: [
+            {
+              ground: 'conduct',
+              posting_quotes: [s],
+              force: 'required',
+              speaks_of: 'this_job',
+              exception: 'none',
+              otherwise: null,
+              why: 'Direct work.',
+            },
+          ],
+        },
+        { posting: s, background: BACKGROUND },
+        config,
+      );
+    expect(assess(quote).final).toBe('reject');
+    expect(assess(quote, policy).final).toBe('investigate');
+    expect(assess('Customers include governments across multiple countries.').final).toBe(
+      'investigate',
+    );
+    expect(assess('We will not work directly with governments in several countries.').final).toBe(
+      'investigate',
+    );
+    expect(assess(quote + ' We work on the American side.').final).toBe('investigate');
+  });
+  it('keeps the original questions but routes speculative interview logistics to research', () => {
+    const question = 'Would you travel if an interview is required?';
+    const output = {
+      explanation: 'Reason',
+      recommendation: 'pursue',
+      match: 'strong_match',
+      exclusions: [],
+      owner_questions: [
+        { question, why: 'Travel' },
+        { question: 'Have you maintained a compiler?', why: 'Experience' },
+      ],
+    };
+    const assess = (posting: string) =>
+      checkAssessment(output, { posting, background: BACKGROUND }, policy);
+    expect(assess('Developer').originalQuestions).toHaveLength(2);
+    expect(assess('Developer').kept.owner_questions).toHaveLength(1);
+    expect(assess('You will share on-call duty.').kept.owner_questions).toEqual([]);
+  });
+  it('routes contradictory ranking to internal investigation', () => {
+    expect(
+      judge('Developer', [], { recommendation: 'deprioritize', match: 'reasonable_match' }).final,
+    ).toBe('investigate');
+    const posting = 'Desirable experience\n- Database tooling';
+    const result = checkAssessment(
+      {
+        recommendation: 'deprioritize',
+        match: 'stretch',
+        exclusions: [],
+        gaps: [
+          {
+            gap: 'Tools',
+            demand: 'unclear',
+            posting_quote: 'Database tooling',
+            significance: 'Unclear',
+          },
+        ],
+      },
+      { posting, background: BACKGROUND },
+      policy,
+    );
+    expect(result.final).toBe('investigate');
+  });
 });
