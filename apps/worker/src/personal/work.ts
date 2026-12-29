@@ -99,6 +99,15 @@ export function boardFits(slug: string, employer: string | null): boolean {
   return short.length >= 3 && (a.startsWith(b) || b.startsWith(a));
 }
 
+/**
+ * How far behind the newest one it is, in points of the order. LinkedIn counts up, by about
+ * seventeen million a month, and what a search returns is often long closed. It changes the order only.
+ */
+export function ageOf(key: string, newest: number): number {
+  const n = Number(/^linkedin:(\d+)$/.exec(key)?.[1] ?? NaN);
+  return Number.isNaN(n) ? 15 : Math.min(200, Math.floor((newest - n) / 17e6) * 10);
+}
+
 /** The posting it counts as: the one on the employer's board, one that is here already, or itself. */
 export function identify(
   l: Listing,
@@ -232,8 +241,11 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
   const facts = (l: Listing | null) =>
     l && JSON.stringify([titleKey(l.title ?? ''), l.pay, l.workplace, l.employer]);
   const read = async (): Promise<boolean> => {
-    const points = (l: work.WebListing) => pointsOf(settings, l.title, l.snippet);
-    const due = (await work.dueListings(h, userId, now()))
+    const all = await work.dueListings(h, userId, now());
+    const newest = Math.max(0, ...all.map((l) => Number(l.key.split('linkedin:')[1] ?? 0)));
+    const points = (l: work.WebListing) =>
+      pointsOf(settings, l.title, l.snippet) - ageOf(l.key, newest);
+    const due = all
       // A second look is for those that still count. What was never read comes first.
       .filter((l) => !l.readAt || (l.sameAs !== null && counting.has(l.sameAs)))
       .sort((a, b) => Number(!!a.readAt) - Number(!!b.readAt) || points(b) - points(a))

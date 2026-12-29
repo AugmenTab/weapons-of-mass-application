@@ -59,9 +59,10 @@ describe('settings', () => {
 });
 
 describe('the schedules', () => {
-  it('ask the two personal commands, each in its own mode', () => {
+  it('ask the personal commands, each in its own mode', () => {
     expect(SCHEDULES).toEqual({
       discovery: { mode: 'discover', run: ['src/personal/main.ts', 'due'], minutes: 15 },
+      search: { mode: 'read', run: ['src/personal/evaluation-main.ts', 'work'], minutes: 10 },
       applications: { mode: 'apply', run: ['src/personal/apply-main.ts', 'auto'], minutes: 5 },
     });
   });
@@ -79,7 +80,7 @@ describe('the schedules', () => {
     expect([r.status, r.stdout, r.stderr]).toEqual([
       2,
       '',
-      'schedule: discovery or applications\n',
+      'schedule: discovery, search, applications\n',
     ]);
   });
 });

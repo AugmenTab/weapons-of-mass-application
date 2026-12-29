@@ -77,9 +77,9 @@ open posting with a passage nobody has read.
 
 ## What a permission covers
 
-At most 2,000 calls and 14 days, as few of either as you say, and a number per 24 hours that also counts
+As many calls and days as you say, up to a million and a year, and a number per 24 hours that also counts
 calls of earlier permissions. Every call is written down before it is made, so one that broke off counts.
-A call is one start of the Codex CLI. WoMA repeats none by itself. Inside one start the CLI may send a request
+A call is one start of the Codex CLI. `evaluation run` repeats none by itself. The unattended search tries again what timed out or broke off, a few times, and what a used-up plan stopped once the plan has room ([search.md](search.md)). Inside one start the CLI may send a request
 again when the connection breaks, and for the ChatGPT sign-in that cannot be switched off.
 There is one permission at a time, and it cannot be changed, only ended. It ends for good when you say so, when it
 runs out, when a backup is restored, and **when any credit is seen on the account**.

@@ -4,7 +4,7 @@ import type { CodexPort, Listing, SeenPage } from '@wma/llm';
 import { setStopProbe } from '@wma/shared';
 import { liveClient } from '../../src/personal/semantic';
 import { Settings } from '../../src/personal/settings';
-import { boardFits, identify, runWork, titleKey } from '../../src/personal/work';
+import { ageOf, boardFits, identify, runWork, titleKey } from '../../src/personal/work';
 import { WorkSettings, worthReading } from '../../src/personal/work-settings';
 import { setupEnv, type TestEnv, type TestTenant } from '../helpers';
 
@@ -330,6 +330,11 @@ describe('telling postings apart', () => {
       key: 'lever:hazelexample/2',
       here: true,
     });
+  });
+  it('reads the newest first, as far as a number tells', () => {
+    expect(ageOf('linkedin:4000000000', 4_000_000_000)).toBe(0);
+    expect(ageOf('linkedin:3900000000', 4_000_000_000)).toBe(50);
+    expect(ageOf('indeed:00000000000000aa', 4_000_000_000)).toBe(15);
   });
   it('goes by whole words of a title', () => {
     const w = worthReading(settings);

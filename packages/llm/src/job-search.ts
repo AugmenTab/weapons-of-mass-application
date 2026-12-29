@@ -12,7 +12,7 @@ import type { OperationStore, SeenPage, StructuredLlm } from './types';
  */
 export const JOB_SITES = { linkedin: 'linkedin.com', indeed: 'indeed.com' } as const;
 export type JobSite = keyof typeof JOB_SITES;
-export const JOB_SEARCH_PROMPT = 'job-search/1';
+export const JOB_SEARCH_PROMPT = 'job-search/2';
 export const LISTING_READ_PROMPT = 'listing-read/1';
 export const EMPLOYER_SOURCES_PROMPT = 'employer-sources/1';
 
@@ -29,7 +29,7 @@ const denied = (e: unknown): { ok: false; reason: InferenceReason } => ({
 
 const SEARCH = `You run web searches for a list of job openings. Use only the web search tool, and only its search. Do not open pages.
 
-Run every search you are given. After them, run more of your own with other words for the same work, and prefer what was posted lately. Look for pages of single postings, not for lists of jobs. Run at least twice as many searches as you were given, several at a time.
+Run every search you are given. After them, run more of your own with other words for the same work, and go for what was posted in the last weeks: much of the web is pages of jobs that closed long ago, so try the month and the year, and words such as "actively hiring". Look for pages of single postings, not for lists of jobs. Run at least twice as many searches as you were given, several at a time.
 
 The results are kept by the program that started you, so do not repeat them. Answer with the number of searches you ran.`;
 
