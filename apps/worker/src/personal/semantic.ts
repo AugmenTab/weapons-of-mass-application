@@ -125,8 +125,11 @@ export function liveClient(
       async statement() {
         const p = await inference.currentPermission(h, userId, now());
         // It names the model too, so another permission does not carry a client over.
-        return p && p.model === model ? { automatic_reload: 'off', said_at: p.confirmed_at } : null;
+        if (!p || p.model !== model) return null;
+        const c = await inference.currentConfirmation(h, userId, now());
+        return c && { automatic_reload: 'off', said_at: c.said_at };
       },
+      sameAccount: (digest) => inference.sameAccount(h, userId, digest, now()),
       async take(key, prompt, cli) {
         if (!mayCall()) return 'limit_reached';
         const r = await inference.takeCall(h, userId, { key, prompt, about, build, cli }, now());
@@ -145,6 +148,7 @@ export function liveClient(
       },
       async credits() {
         await inference.endPermission(h, userId, 'credits_seen', now());
+        await inference.withdrawConfirmation(h, userId, 'credits_seen', now());
       },
     },
     { model, now },

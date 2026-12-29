@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { CodexAccess } from './client';
 
@@ -19,6 +20,18 @@ export interface AccessSnapshot {
   taken_at: Date;
   /** Digest of the program that answered. */
   cli?: string;
+}
+/**
+ * Which account answered, as a digest, or null when it does not say. A statement about one account
+ * says nothing about another.
+ */
+export function accountDigest(seen: AccessSnapshot | null): string | null {
+  const who = z
+    .object({ account: z.object({ type: z.string(), email: z.string().min(3) }) })
+    .safeParse(seen?.account).data?.account;
+  return who
+    ? createHash('sha256').update(`${who.type}:${who.email.trim().toLowerCase()}`).digest('hex')
+    : null;
 }
 /** Codex does not report automatic reload. Only the owner can say that it is off. */
 export interface ReloadStatement {

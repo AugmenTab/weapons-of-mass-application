@@ -87,6 +87,22 @@ describe('the live client', () => {
     expect(did).toHaveLength(5);
   });
 
+  it('asks whether the statement is about this account, and never says who that is', async () => {
+    const who = (email: string): AccessSnapshot => ({
+      ...seen(),
+      account: { account: { type: 'chatgpt', planType: 'plus', email }, requiresOpenaiAuth: true },
+    });
+    const digests: string[] = [];
+    const sameAccount = async (d: string) => (digests.push(d), digests.length < 3);
+    const { llm, did } = made([who('a@example.com')], { sameAccount });
+    await llm.generateStructured(req({ operations: store() }));
+    expect(digests[0]).toMatch(/^[0-9a-f]{64}$/);
+    expect(await reasonOf(llm.generateStructured(req({ operations: store() })))).toBe(
+      'billing_unverified',
+    );
+    expect(did.filter((d) => d === 'run')).toHaveLength(1);
+  });
+
   it.each<[string, AccessSnapshot | null, string]>([
     ['credits', seen({ ...empty, balance: '5' }), 'paid_overflow'],
     ['an API key', seen(empty, 'apiKey'), 'login_not_subscription'],

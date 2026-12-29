@@ -5,6 +5,7 @@ import type { TenantHandle } from '../client';
 import { LedgerConflictError, LedgerValidationError } from '../ledger/errors';
 import {
   inferenceCalls as calls,
+  inferenceConfirmations as confirmations,
   inferenceOperations as ops,
   inferencePermissions as perms,
   leadEvaluations,
@@ -33,8 +34,89 @@ const DAY = 86_400_000;
 export const MOST_CALLS = 2000;
 export const MOST_DAYS = 14;
 
-const mine = (t: typeof calls | typeof perms | typeof ops, h: TenantHandle, userId: string) =>
-  and(eq(t.tenantId, h.tenantId), eq(t.userId, userId));
+const mine = (
+  t: typeof calls | typeof perms | typeof ops | typeof confirmations,
+  h: TenantHandle,
+  userId: string,
+) => and(eq(t.tenantId, h.tenantId), eq(t.userId, userId));
+
+/** What the owner said about automatic reload holds for thirty days from when they said it. */
+export const CONFIRMATION_DAYS = 30;
+export interface Confirmation {
+  id: string;
+  said_at: Date;
+  valid_until: Date;
+}
+/** The statement that holds now. Ending or replacing a permission does nothing to it. */
+export async function currentConfirmation(
+  h: TenantHandle,
+  userId: string,
+  now: Date,
+): Promise<Confirmation | null> {
+  const [c] = await h.run((tx) =>
+    tx
+      .select()
+      .from(confirmations)
+      .where(and(mine(confirmations, h, userId), isNull(confirmations.withdrawnAt))),
+  );
+  if (!c) return null;
+  const until = new Date(c.saidAt.getTime() + CONFIRMATION_DAYS * DAY);
+  return c.saidAt <= now && now < until
+    ? { id: c.id, said_at: c.saidAt, valid_until: until }
+    : null;
+}
+/** The owner says it, now. The only way that a date gets a newer one. */
+export async function confirmAccount(h: TenantHandle, userId: string, now: Date): Promise<void> {
+  await withUserLock(h, userId, async (lh) => {
+    await withdrawConfirmation(lh, userId, 'said_again', now);
+    await lh.run((tx) =>
+      tx.insert(confirmations).values({ tenantId: h.tenantId, userId, saidAt: now }),
+    );
+  });
+}
+export async function withdrawConfirmation(
+  h: TenantHandle,
+  userId: string,
+  because: 'said_again' | 'credits_seen' | 'other_account',
+  now: Date,
+): Promise<void> {
+  await h.run((tx) =>
+    tx
+      .update(confirmations)
+      .set({ withdrawnAt: now, withdrawnBecause: because })
+      .where(and(mine(confirmations, h, userId), isNull(confirmations.withdrawnAt))),
+  );
+}
+/**
+ * Whether the statement was made about this account. The first account it is used with is kept, as
+ * a digest. With another one the statement is void, and the permission ends with it.
+ */
+export async function sameAccount(
+  h: TenantHandle,
+  userId: string,
+  digest: string,
+  now: Date,
+): Promise<boolean> {
+  return withUserLock(h, userId, async (lh) => {
+    const [c] = await lh.run((tx) =>
+      tx
+        .select()
+        .from(confirmations)
+        .where(and(mine(confirmations, h, userId), isNull(confirmations.withdrawnAt))),
+    );
+    if (!c) return false;
+    if (c.account === digest) return true;
+    if (c.account === null) {
+      await lh.run((tx) =>
+        tx.update(confirmations).set({ account: digest }).where(eq(confirmations.id, c.id)),
+      );
+      return true;
+    }
+    await withdrawConfirmation(lh, userId, 'other_account', now);
+    await endPermission(lh, userId, 'other_account', now);
+    return false;
+  });
+}
 
 /** The permission that holds now, with what was used of it. */
 export async function currentPermission(
@@ -97,6 +179,12 @@ export async function givePermission(
         'stale_revision',
         'There is a permission already. End it first.',
       );
+    const said = await currentConfirmation(lh, userId, now);
+    if (!said)
+      throw new LedgerConflictError(
+        'stale_revision',
+        'There is no current word of the owner on their account. Confirm it first.',
+      );
     await endPermission(lh, userId, 'expired', now);
     return lh.run(async (tx) => {
       const [row] = await tx
@@ -104,7 +192,7 @@ export async function givePermission(
         .values({
           tenantId: h.tenantId,
           userId,
-          confirmedAt: now,
+          confirmedAt: said.said_at,
           model: input.model,
           maxCalls: input.max_calls,
           maxPerDay: input.max_per_day,
@@ -120,7 +208,7 @@ export async function givePermission(
 export async function endPermission(
   h: TenantHandle,
   userId: string,
-  because: 'revoked' | 'expired' | 'credits_seen',
+  because: 'revoked' | 'expired' | 'credits_seen' | 'other_account',
   now: Date,
 ): Promise<boolean> {
   const rows = await h.run((tx) =>
@@ -196,12 +284,13 @@ export async function settleCall(
 /** What the operator is shown: counts and codes only. */
 export async function inferenceStatus(h: TenantHandle, userId: string, now: Date) {
   const permission = await currentPermission(h, userId, now);
+  const confirmation = await currentConfirmation(h, userId, now);
   return h.run(async (tx) => {
     const [last] = await tx
       .select()
       .from(perms)
       .where(mine(perms, h, userId))
-      .orderBy(desc(perms.confirmedAt))
+      .orderBy(sql`coalesce(${perms.endedAt}, ${perms.expiresAt}) desc`)
       .limit(1);
     const byOutcome = await tx
       .select({ outcome: sql<string>`coalesce(${calls.outcome}, 'broke_off')`, n: count() })
@@ -225,6 +314,7 @@ export async function inferenceStatus(h: TenantHandle, userId: string, now: Date
       .groupBy(ops.reason, sql`${ops.attempts} > 0`);
     return {
       permission,
+      confirmation,
       ended: permission ? null : last ? (last.endedBecause ?? 'expired') : null,
       calls: Object.fromEntries(byOutcome.map((r) => [r.outcome, r.n])),
       last_done: done ?? null,

@@ -2649,14 +2649,37 @@ export const researchStandards = pgTable(
 );
 
 /**
- * The owner's permission to have a model read public postings: how much, how long, and what they
- * said about their account. Only ever ended, never changed.
+ * What the owner said about their ChatGPT account: no credits, and automatic reload off. It is a
+ * statement of its own and outlives any permission: it holds until it is too old, the account is
+ * another one, or something speaks against it.
+ */
+export const inferenceConfirmations = pgTable(
+  'inference_confirmations',
+  {
+    ...ownedBy(),
+    saidAt: timestamp('said_at', { withTimezone: true }).notNull(),
+    /** Digest of the account it was first used with, set once. */
+    account: text('account'),
+    withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+    withdrawnBecause: text('withdrawn_because'),
+  },
+  (t) => [
+    userRef(t),
+    uniqueIndex('inference_confirmations_one_held')
+      .on(t.tenantId, t.userId)
+      .where(sql`${t.withdrawnAt} is null`),
+  ],
+);
+
+/**
+ * The owner's permission to have a model read public postings: how much and how long. Only ever
+ * ended, never changed.
  */
 export const inferencePermissions = pgTable(
   'inference_permissions',
   {
     ...ownedBy(),
-    /** The owner confirmed that the account holds no credits and that automatic reload is off. */
+    /** When the owner's word on their account was given that it rests on. */
     confirmedAt: timestamp('confirmed_at', { withTimezone: true }).notNull(),
     model: text('model').notNull(),
     maxCalls: integer('max_calls').notNull(),

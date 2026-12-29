@@ -117,13 +117,15 @@ const go = (c: ReturnType<typeof codex>, over = {}) => {
     },
   );
 };
-const allow = () =>
-  inference.givePermission(
+const allow = async () => {
+  await inference.confirmAccount(o.handle, o.userId, now());
+  await inference.givePermission(
     o.handle,
     o.userId,
     { model: 'm-1', max_calls: 9, max_per_day: 9, days: 3 },
     now(),
   );
+};
 const unread = async () => (await verification.unreadDossiers(o.handle, o.userId)).length;
 const status = () => verification.researchStatus(o.handle, o.userId);
 

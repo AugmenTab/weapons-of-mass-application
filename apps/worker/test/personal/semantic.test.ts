@@ -78,13 +78,16 @@ async function lead(text = TEXT, method: 'api' | 'manual' = 'api') {
 }
 const judge = (id: string) => leads.evaluate(o.handle, o.userId, id, '2026-12-21', deps);
 const judged = async (id: string) => (await judge(id)).effective.action;
-const allow = (max_calls = 100, max_per_day = max_calls) =>
-  inference.givePermission(
+const said = () => inference.currentConfirmation(o.handle, o.userId, now());
+const allow = async (max_calls = 100, max_per_day = max_calls) => {
+  if (!(await said())) await inference.confirmAccount(o.handle, o.userId, now());
+  return inference.givePermission(
     o.handle,
     o.userId,
     { model: 'm-1', max_calls, max_per_day, days: 3 },
     now(),
   );
+};
 const status = () => inference.inferenceStatus(o.handle, o.userId, now());
 
 const empty = { hasCredits: false, unlimited: false, balance: '0' };
@@ -609,6 +612,42 @@ describe('the permission', () => {
     expect((await status()).permission).toBeNull();
   });
 
+  it('leaves alone what the owner said about the account, which only time makes too old', async () => {
+    await lead();
+    await allow(1);
+    const first = (await said())!.said_at;
+    clock = new Date(now().getTime() + 10 * 86_400_000);
+    await inference.endPermission(o.handle, o.userId, 'revoked', now());
+    await allow(1);
+    // Another permission makes the old statement no newer.
+    expect((await said())!.said_at).toEqual(first);
+    expect((await go(codex())).ended).toBe('limit_reached');
+    await inference.endPermission(o.handle, o.userId, 'revoked', now());
+    clock = new Date(first.getTime() + 30 * 86_400_000);
+    expect(await said()).toBeNull();
+    const again = inference.givePermission(
+      o.handle,
+      o.userId,
+      { model: 'm-1', max_calls: 1, max_per_day: 1, days: 3 },
+      now(),
+    );
+    await expect(again).rejects.toThrow('Confirm it first');
+    const newer = o.handle.run((tx) =>
+      tx.update(schema.inferenceConfirmations).set({ saidAt: now() }),
+    );
+    await expect(newer).rejects.toThrow();
+  });
+
+  it('is void with another account than the one it was given for', async () => {
+    await allow();
+    const same = (d: string) => inference.sameAccount(o.handle, o.userId, d, now());
+    expect(await same('one')).toBe(true);
+    expect(await same('one')).toBe(true);
+    expect(await same('two')).toBe(false);
+    expect(await said()).toBeNull();
+    expect(await status()).toMatchObject({ permission: null, ended: 'other_account' });
+  });
+
   it('ends for good when credits are seen, also when they come during a call', async () => {
     await lead();
     await allow();
@@ -619,7 +658,11 @@ describe('the permission', () => {
     });
     expect((await go(c)).ended).toBe('billing_unverified');
     expect(c.sent).toHaveLength(1);
-    expect(await status()).toMatchObject({ permission: null, ended: 'credits_seen' });
+    expect(await status()).toMatchObject({
+      permission: null,
+      confirmation: null,
+      ended: 'credits_seen',
+    });
     credits = empty;
     expect((await go(c)).ended).toBe('billing_unverified');
     expect(c.sent).toHaveLength(1);

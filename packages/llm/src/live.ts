@@ -1,5 +1,5 @@
 import { tidyIssues, type InferenceReason, type ReplyIssue } from '@wma/shared';
-import { accessFrom, type AccessSnapshot, type ReloadStatement } from './access';
+import { accessFrom, accountDigest, type AccessSnapshot, type ReloadStatement } from './access';
 import { gatedClient } from './client';
 import { fromWire, wireRequest, type WireOutcome, type WireRequest } from './codex';
 import type { StructuredLlm } from './types';
@@ -14,6 +14,8 @@ export interface CodexPort {
 export interface LivePermission {
   /** What the owner said about automatic reload, or null when no permission holds. */
   statement(): Promise<ReloadStatement | null>;
+  /** Whether that was said about this account, given as a digest. */
+  sameAccount?(digest: string): Promise<boolean>;
   /** Counts the call and answers null, or says why there may be none. */
   take(key: string, prompt: string, cli: string): Promise<InferenceReason | null>;
   /** After each call that was counted. */
@@ -45,7 +47,10 @@ export function createLiveClient(
     if (!statement) return accessFrom(null, null, now());
     const seen = await port.account().catch(() => null);
     cli = seen?.cli ?? 'unknown';
-    const access = accessFrom(seen, statement, now());
+    const digest = accountDigest(seen);
+    const same =
+      digest === null || !permission.sameAccount || (await permission.sameAccount(digest));
+    const access = accessFrom(seen, same ? statement : null, now());
     if (access.billing === 'overflow_possible') await permission.credits();
     return access;
   };

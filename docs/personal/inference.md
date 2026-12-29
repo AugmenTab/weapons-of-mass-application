@@ -35,12 +35,17 @@ set aside although it has a word that often carries a condition. What it does no
    ```bash
    docker compose run --rm codex login
    ```
-3. **Permit a number of calls.** The two flags are your word for step 1. `--model` is the name that Codex
+3. **Say so.** The two flags are your word for step 1. It holds for 30 days, whatever happens to
+   permissions, and is void when credits are seen or another account is signed in:
+   ```bash
+   docker compose run --rm evaluation confirm --no-credits --reload-off
+   ```
+4. **Permit a number of calls.** `--model` is the name that Codex
    uses for a model:
    ```bash
-   docker compose run --rm evaluation allow --no-credits --reload-off --calls 40 --per-day 40 --days 3 --model NAME
+   docker compose run --rm evaluation allow --calls 40 --per-day 40 --days 3 --model NAME
    ```
-4. **Read one posting and look at the result:**
+5. **Read one posting and look at the result:**
    ```bash
    docker compose run --rm evaluation run --most 1
    docker compose run --rm evaluation proof
@@ -52,6 +57,7 @@ set aside although it has a word that often carries a condition. What it does no
 |---|---|
 | `evaluation status` | Where things stand, what waits, and what to do next. Asks nobody |
 | `evaluation proof` | The last decision that rests on what Codex read, with this very image. Ends with 1 if there is none |
+| `evaluation confirm --no-credits --reload-off` | Your word on the account, kept for 30 days |
 | `evaluation run [--most N] [--minutes N] [--calls N] [--lead ID]` | Reads open postings: 5 of them and for 30 minutes unless you say otherwise. `--calls` limits this one run, beside what the permission and the last 24 hours leave. `--lead` reads that posting alone, also one you applied for, which stays marked as such. At the end it shows the tokens and how much of your plan was used before and after, as far as Codex tells |
 | `evaluation employers [--most N] [--minutes N] [--calls N]` | Reads collected pages about employers, one employer unless you say otherwise. See [employer-research.md](employer-research.md) |
 | `evaluation resume` | Tries once more what failed or ran out of usage |
@@ -90,7 +96,8 @@ So WoMA asks before each call, and once after it, what the account holds (`accou
 
 - The answer is less than a minute old, and every limit in it states no credits and a zero balance.
 - The sign-in is a ChatGPT plan for one person. A workspace may pay from a pool the answer leaves out.
-- You said within the permission that automatic reload is off. Codex does not report that.
+- You said within the last 30 days, and about this account, that automatic reload is off. Codex does not
+  report that. Ending or replacing a permission does not touch it, and a new permission makes it no newer.
 
 New credits are only bought when you confirm a purchase or by automatic reload. What this cannot rule out:
 promotional credits that OpenAI adds between the question and the end of a call could be spent. The owner

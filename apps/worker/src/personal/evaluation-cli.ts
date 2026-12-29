@@ -21,7 +21,8 @@ const out = (s: string) => process.stdout.write(`${s}\n`);
 const USAGE = `usage: docker compose run --rm evaluation <command>
   status
   proof
-  allow --no-credits --reload-off --calls N --per-day N --days N --model NAME
+  confirm --no-credits --reload-off
+  allow --calls N --per-day N --days N --model NAME
   run [--most N] [--minutes N] [--calls N] [--lead ID]
   employers [--most N] [--minutes N] [--calls N]
   resume
@@ -87,7 +88,9 @@ export function standing(s: State, stopped: boolean): [string, string] {
   if (!s.permission)
     return s.ended === 'credits_seen'
       ? ['blocked', 'credits were seen on the account, and the permission ended']
-      : ['offline', 'no permission. Postings with unread passages wait. See: evaluation allow'];
+      : s.ended === 'other_account'
+        ? ['blocked', 'another account is signed in. Look at it, then: evaluation confirm']
+        : ['offline', 'no permission. Postings with unread passages wait. See: evaluation allow'];
   if (s.permission.used >= s.permission.max_calls)
     return ['paused', 'every permitted call is used'];
   if (s.permission.used_today >= s.permission.max_per_day)
@@ -102,9 +105,17 @@ export function standing(s: State, stopped: boolean): [string, string] {
 export async function main(argv: string[], stopped: boolean): Promise<number> {
   const [command, ...rest] = argv;
   if (
-    !['status', 'proof', 'allow', 'run', 'employers', 'resume', 'disable', ...RESEARCH].includes(
-      command ?? '',
-    )
+    ![
+      'status',
+      'proof',
+      'confirm',
+      'allow',
+      'run',
+      'employers',
+      'resume',
+      'disable',
+      ...RESEARCH,
+    ].includes(command ?? '')
   ) {
     out(USAGE);
     return 2;
@@ -134,11 +145,18 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       out(`${await inference.resumeAll(h, me)} waiting operations may be tried once more`);
       return 0;
     }
-    if (command === 'allow') {
+    // Together with "allow" the flags count only when nothing current is on record, so that
+    // giving another permission never makes an old statement look new.
+    const said = await inference.currentConfirmation(h, me, now());
+    if (command === 'confirm' || (command === 'allow' && !said)) {
       if (!o['no-credits'] || !o['reload-off'])
         throw new EvaluationError(
-          'look at your ChatGPT account first. Then say --no-credits (the balance is zero) and --reload-off (automatic reload is off)',
+          'look at your ChatGPT account first. Then: evaluation confirm --no-credits (the balance is zero) --reload-off (automatic reload is off)',
         );
+      await inference.confirmAccount(h, me, now());
+      if (command === 'confirm') out('kept. It holds for 30 days, whatever happens to permissions');
+    }
+    if (command === 'allow') {
       if (!o.model) throw new EvaluationError('--model is missing');
       const calls = whole(o.calls, 'calls', inference.MOST_CALLS);
       await inference.givePermission(
@@ -177,6 +195,9 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
         out(
           `permission       ${p.used} of ${p.max_calls} calls, ${p.used_today} of ${p.max_per_day} in 24 hours, ${p.model}, until ${p.expires_at.toISOString()}`,
         );
+      out(
+        `account          ${s.confirmation ? `automatic reload off, by your word of ${s.confirmation.said_at.toISOString()}, holds until ${s.confirmation.valid_until.toISOString()}` : 'no current word of yours. See: evaluation confirm'}`,
+      );
       const open = await leads.openLeads(h, me, { now });
       let unread = 0;
       for (const l of open) if ((await leads.unreadTexts(h, me, l.id)).length) unread++;

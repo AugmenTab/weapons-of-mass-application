@@ -1,0 +1,457 @@
+import { isCityAbroad, mayBeRemote, mayTakeUs } from '../evaluation/statements';
+import type { ExclusionPolicy } from './policy';
+import type { Passage } from './passages';
+import type { Ground } from './shape';
+
+/**
+ * Whether the words behind a proposed exclusion state its condition. Each test asks for what has to
+ * be there, in the sentence itself, and then for whatever would take it back. It does not try to
+ * understand every way of saying a thing: words it does not recognize establish nothing, and the
+ * matter stays open. So a gap here costs a question, and never a good opening.
+ */
+export type Verdict = { holds: true } | { holds: false; because: string };
+const yes: Verdict = { holds: true };
+const no = (because: string): Verdict => ({ holds: false, because });
+
+export interface Case {
+  /** The sentences that were quoted. */
+  said: readonly Passage[];
+  /** The whole posting. */
+  all: readonly Passage[];
+  policy: ExclusionPolicy;
+}
+
+const NEGATED =
+  /\b(?:no|not|never|none|nor|neither|without|cannot|isn['’]t|aren['’]t|don['’]t|doesn['’]t|won['’]t|needn['’]t|zero)\b/i;
+const OPTIONAL =
+  /\b(?:optional(?:ly)?|voluntar\w+|volunteers?|if you (?:like|want|wish|choose)|may (?:choose|opt)|opt[- ]in|a plus|nice to have|bonus points?|preferred|preferably|ideally|desir(?:ed|able)|not (?:required|mandatory|necessary|expected))\b/i;
+const MAYBE = /\b(?:may|might|could|sometimes|potentially|possibly|depending|some teams)\b/i;
+const HIRING =
+  /\b(?:interview\w*|applications?|applying|apply|assessments?|take-?home|hiring process|recruit\w+ process|cover letters?|r[eé]sum[eé]s?|screening)\b/i;
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A name as a word of its own. Names are written as they are: "Go" is no "go". */
+const names = (s: string, list: readonly string[]) =>
+  list.filter((n) => new RegExp(`(?<![\\w#+.])${escape(n)}(?![\\w#+])`).test(s));
+/** The first sentence that states it, or why none does. */
+const oneOf = (said: readonly Passage[], test: (p: Passage) => string | null): Verdict => {
+  const why = said.map(test);
+  return why.includes(null) ? yes : no(why[0] ?? 'the quoted words are not in the posting');
+};
+
+const FIELD = /^(?:locations?|other locations?|workplace(?: type)?|office)\s*:\s*/i;
+const ATTENDS =
+  /\b(?:on-?site|in[- ]office|in[- ]person|hybrid|in (?:the|our) [\w ,.-]{0,40}offices?|office\b[^.;]{0,30}\bdays?|days?\b[^.;]{0,30}\boffice|based in|located in|commut\w+|relocat\w+)\b/i;
+const REMOTE_FIELD = /\bremote\b|\banywhere\b/i;
+const HOME_COUNTRY = /\b(?:United States|USA?|U\.S\.(?:A\.)?|North America|Americas)(?![\w])/;
+const fields = (c: Case) =>
+  [...new Set(c.all.map((p) => p.line))]
+    .filter((l) => FIELD.test(l))
+    .map((l) => l.replace(FIELD, ''));
+/** Some days at home do not take away the office. */
+const PARTLY_REMOTE =
+  /\bremote(?:ly)?\b[^.;]{0,40}\b(?:some|a few|certain|one|two|three|four|[1-4])(?: \w+)? days?\b|\b(?:one|two|three|four|[1-4]) days? (?:\w+ ){0,2}remote\b/i;
+/** Whether anything in the posting may let the job be done remotely from the applicant's home. */
+function mayWorkFromHome(c: Case): boolean {
+  const from = fields(c).filter((f) => REMOTE_FIELD.test(f));
+  // "Remote - Europe" is no way in. A bare "Remote" is one, unless every place named is abroad.
+  if (from.some((f) => HOME_COUNTRY.test(f))) return true;
+  if (from.some((f) => !ABROAD.test(f)) && !onlyAbroad(c)) return true;
+  return c.all.some(
+    (p) =>
+      !FIELD.test(p.line) &&
+      mayBeRemote(p.words) &&
+      !PARTLY_REMOTE.test(p.words) &&
+      !limitsHome(p, c),
+  );
+}
+const STATES =
+  /\b(?:Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming|A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADINOST]|N[CDHJMVY]|OH|OK|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])\b/g;
+const ABROAD =
+  /\b(?:Canada|Mexico|Brazil|Argentina|Colombia|United Kingdom|UK|England|Scotland|Ireland|Germany|France|Spain|Portugal|Italy|Poland|Romania|Netherlands|Belgium|Switzerland|Austria|Sweden|Norway|Denmark|Finland|Estonia|Czechia|Ukraine|Turkey|Israel|India|Pakistan|Singapore|Japan|Korea|China|Taiwan|Hong Kong|Vietnam|Philippines|Indonesia|Australia|New Zealand|South Africa|Nigeria|Kenya|Egypt|UAE|Europe(?:an)?|EU|EMEA|EEA|APAC|LATAM|Latin America|Asia|Africa)\b/;
+const LIVES =
+  /\b(?:based in|located in|locat(?:ed|ion) (?:must|is|has)|resid(?:e|es|ing|ents?|ence)|live in|living in|lives in|hir(?:e|ing) (?:only )?(?:in|from|within)|eligible|open (?:only )?to|(?:candidates?|applicants?|people) (?:in|from|within)|remote(?:ly)?)\b/i;
+/** Words that keep others out, and do not only say where somebody is. */
+const LIMITS =
+  /\b(?:must|only|need to|have to|has to|required?|restricted|limited|exclusively|unable|cannot|can only)\b/i;
+/** Whether a sentence keeps the job for people of places that leave out the applicant's home. */
+function limitsHome(p: Passage, { policy: { home } }: Pick<Case, 'policy'>): boolean {
+  if (!home) return false;
+  const s = p.words;
+  const own = new RegExp(`\\b(?:${escape(home.state)}|${home.code})\\b`);
+  if (own.test(s))
+    return new RegExp(
+      `\\b(?:not|except|excluding|excludes?|other than|outside|unable)\\b[^.;]{0,120}\\b(?:${escape(home.state)}|${home.code})\\b`,
+      'i',
+    ).test(s);
+  if (/\b(?:preferr\w+|ideally|preferably|a plus|nationwide|any state)\b/i.test(s)) return false;
+  if (FIELD.test(p.line)) {
+    // Where an office is limits nobody. Only a place beside remote work does.
+    if (HOME_COUNTRY.test(s)) return false;
+    return REMOTE_FIELD.test(s) && ((s.match(STATES) ?? []).length > 0 || ABROAD.test(s));
+  }
+  if (!LIVES.test(s) || !LIMITS.test(s) || /\b(?:accommodations?|e-?mail|mail)\b/i.test(s))
+    return false;
+  const some = (s.match(STATES) ?? []).length > 0;
+  // "In the US, in one of these states: ..."
+  return HOME_COUNTRY.test(s)
+    ? some && /\b(?:states?|following|only)\b/i.test(s)
+    : some || ABROAD.test(s);
+}
+/** All places are abroad and the work is remote: then it is remote from there. */
+function onlyAbroad(c: Case): boolean {
+  const all = fields(c);
+  const places = all.filter((f) => !/^(?:fully )?remote\W*$|^hybrid\W*$|^on-?site\W*$/i.test(f));
+  return (
+    all.some((f) => REMOTE_FIELD.test(f)) &&
+    places.length > 0 &&
+    places.every(
+      (f) =>
+        !HOME_COUNTRY.test(f) &&
+        !(f.match(STATES) ?? []).length &&
+        f.split(/[;/]/).every((x) => ABROAD.test(x) || isCityAbroad(x.split(',')[0]!.trim())),
+    )
+  );
+}
+
+const office = (c: Case): Verdict => {
+  const { all, policy, said } = c;
+  if (!said.some((p) => FIELD.test(p.line) || ATTENDS.test(p.words)))
+    return no('the quoted words say nothing about where the work is done');
+  if (said.every((p) => NEGATED.test(p.words) || OPTIONAL.test(p.words)))
+    return no('the quoted words do not require an office');
+  const about = all.filter((p) => FIELD.test(p.line) || ATTENDS.test(p.words));
+  const accepted = policy.offices.map((o) => o.split(',')[0]!.trim());
+  if (about.some((p) => names(p.words, accepted).length)) return no('an accepted office is named');
+  if (mayWorkFromHome(c)) return no('the posting may allow remote work');
+  if (onlyAbroad(c)) return no('the work is remote, from abroad');
+  const place = about.some(
+    (p) =>
+      (FIELD.test(p.line) &&
+        !REMOTE_FIELD.test(p.words) &&
+        /:\s*\p{Lu}/u.test(p.words) &&
+        !/:\s*(?:hybrid|on-?site|in[- ]office)\W*$/i.test(p.words) &&
+        !/:\s*(?:United States|USA?)\W*$/i.test(p.words)) ||
+      /\b(?:in|at|to|from|our)\s+(?:the |our |downtown |central )?(?!US\b|United States\b)\p{Lu}\p{L}+/u.test(
+        p.words,
+      ),
+  );
+  return place ? yes : no('no place outside the accepted ones is named');
+};
+const residence = (c: Case): Verdict => {
+  if (!c.policy.home) return no('the policy names no home');
+  const field = (p: Passage) => FIELD.test(p.line);
+  // A sentence that limits stands, also under a badge that says "Remote - US".
+  if (c.said.some((p) => !field(p) && limitsHome(p, c))) return yes;
+  if (!c.said.some((p) => field(p) && (limitsHome(p, c) || onlyAbroad(c))))
+    return no('the quoted words do not leave out the applicant’s home');
+  return c.all.some((p) =>
+    field(p)
+      ? !limitsHome(p, c) &&
+        (HOME_COUNTRY.test(p.words) || (p.words.match(STATES) ?? []).length > 0)
+      : !HIRING.test(p.words) && mayTakeUs(p.words),
+  )
+    ? no('another passage may take applicants from the whole country')
+    : yes;
+};
+
+const MONEY = /(?:(US|USD|CA|C|A|AU)?\s?([$€£]))\s?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s?(k|m)?\b/gi;
+const amounts = (s: string) =>
+  [...s.matchAll(MONEY)].map((m) => ({
+    dollars: m[2] === '$' && !/^(?:ca?|au?)$/i.test(m[1] ?? ''),
+    value:
+      Number(m[3]!.replace(/,/g, '')) *
+      (/k/i.test(m[4] ?? '') ? 1000 : /m/i.test(m[4] ?? '') ? 1e6 : 1),
+  }));
+const OTHER_PAY =
+  /\b(?:ote|on[- ]target|total (?:comp\w*|rewards)|equity|bonus|commission|stipend|per (?:hour|month|day)|hour(?:ly)?|monthly|contract|cad|aud|raised|funding|revenue|valu\w+|series [a-e])\b|\/\s?(?:hr|hour|mo)\b/i;
+const pay = ({ said, all, policy }: Case): Verdict => {
+  const floor = policy.minimum_base;
+  if (floor === null) return no('the policy sets no minimum');
+  const yearly = (p: Passage) =>
+    OTHER_PAY.test(p.words) ? [] : amounts(p.words).filter((a) => a.dollars && a.value >= 15_000);
+  const quoted = said.flatMap(yearly);
+  if (!quoted.length) return no('the quoted words state no yearly base salary in US dollars');
+  const top = Math.max(...all.flatMap(yearly).map((a) => a.value));
+  return top < floor ? yes : no('a base salary that is high enough is stated');
+};
+
+const CALL = /\b(?:on[- ]?call|pager(?:duty)?)\b/i;
+const CALL_DUTY =
+  /\b(?:participat\w*|rotat\w*|shifts?|shar(?:e|ing)|join(?:ing)?|tak(?:e|es|ing)|carry(?:ing)?|cover(?:age|ing)?|dut(?:y|ies)|responsib\w+|requir\w+|must|schedules?|serv(?:e|ing)|be on[- ]?call)\b/i;
+const callDuty = (p: Passage): string | null =>
+  !CALL.test(p.words)
+    ? 'the quoted words do not speak of on-call duty'
+    : NEGATED.test(p.words)
+      ? 'the quoted words may deny it'
+      : p.wished ||
+          OPTIONAL.test(p.words) ||
+          MAYBE.test(p.words) ||
+          // What somebody has done before is not what they will do.
+          /\b(?:experienced?|background|history|years)\b[^.;]{0,60}\bon[- ]?call\b/i.test(p.words)
+        ? 'the quoted words do not make it a duty'
+        : /\b(?:tool\w*|software|product|customers?|empathy|platform for|years|paid for|allowance|stipend)\b/i.test(
+              p.words,
+            ) && !/\b(?:participat\w*|must|requir\w+|join\w*)\b/i.test(p.words)
+          ? 'the quoted words speak of something else than a duty'
+          : CALL_DUTY.test(p.words)
+            ? null
+            : 'the quoted words do not make it a duty';
+
+const HOURS = /\b(\d{2,3})\s*(\+)?\s*(?:(?:-|–|—|to)\s*(\d{2,3})\s*)?\+?\s*[- ]?hours?\b/gi;
+const hoursOver =
+  (most: number | null) =>
+  (p: Passage): string | null => {
+    if (most === null) return 'the policy sets no limit';
+    if (!/\bweek(?:s|ly)?\b/i.test(p.words)) return 'the quoted words state no hours a week';
+    if (NEGATED.test(p.words) || OPTIONAL.test(p.words) || MAYBE.test(p.words))
+      return 'the quoted words do not require the hours';
+    const over = [...p.words.matchAll(HOURS)].some(
+      (m) => Number(m[1]) > most || (Number(m[1]) === most && Number(m[3] ?? 0) > most),
+    );
+    return over ? null : 'the hours stated are within the limit';
+  };
+
+const LABOR =
+  /\b(?:warehouse|forklift|heavy lifting|lift (?:up to )?\d+|janitorial|cleaning|cashier|retail (?:floor|shifts?)|store shifts?|kitchen|waiting tables|front desk|delivery driv\w+|manual labou?r|assembly line|security guard)\b/i;
+
+const YEARS =
+  /\b(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen)\s*(?:\(\d+\)\s*)?(\+|plus)?\s*(?:(?:-|–|—|to|or)\s*(\d{1,2})\s*\+?)?\s*(?:or more |full )?(?:years?|yrs?)\b['’]?/gi;
+const NUMBER: Record<string, number> = {
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  twelve: 12,
+  fifteen: 15,
+};
+/** What may stand between the years and the field without changing it. */
+const FILLER =
+  /^(?:\s|,|of|in|as an?|an?|the|with|total|overall|full[- ]time|hands[- ]on|progressive|professional(?:ly)?|industry|commercial|practical|proven|solid|strong|work(?:ing)?|paid|post[- ]\w+|experience|experienced|relevant to the role)+/i;
+/** Software engineering as such, or a part of it that takes in all of it. */
+const ENGINEERING =
+  /^(?:(?:software|backend|back-end|full[- ]?stack|web|application|general|computer)\b[ /,-]*(?:and |or )?)*(?:(?:software|backend|back-end|full[- ]?stack) (?:engineer\w*|develop\w*|programm\w*|systems?|services?)|software|programming|coding|engineering experience|(?:building|developing|writing|shipping|designing)(?:,? (?:and )?\w+ing)* (?:\w+ ){0,2}(?:software|backend|web|applications|services|systems))\b/i;
+const ANOTHER_WAY =
+  /\b(?:or equivalent|equivalent (?:experience|combination|practical)|or (?:an? )?(?:master|bachelor|ph\.?d|degree)\w*|in lieu|or \d+\+? years?|or comparable|combination of)\b/i;
+const SOFT =
+  /\b(?:typically|usually|generally|around|about|approximately|roughly|ideally|ideal|preferr?\w*|prefer(?:ably)?|desir\w+|nice|a plus|bonus|recommended|suggested|or so)\b|~\s?\d/i;
+const experience = ({ said, all, policy }: Case): Verdict => {
+  const known = policy.experience;
+  return oneOf(said, (p) => {
+    const found = [...p.words.matchAll(YEARS)];
+    if (!found.length) return 'the quoted words state no length of experience';
+    if (p.wished || SOFT.test(p.words) || NEGATED.test(p.words) || OPTIONAL.test(p.words))
+      return 'the length is wished for, typical or not required';
+    if (ANOTHER_WAY.test(p.line)) return 'the posting offers another way to qualify';
+    let why = 'the length is within the tolerance';
+    for (const m of found) {
+      const asked = (NUMBER[m[1]!.toLowerCase()] ?? Number(m[1])) * 12;
+      const after = p.words.slice(m.index + m[0].length).replace(/^['’]?\s*/, '');
+      const bare = after.replace(FILLER, '');
+      const field = known.fields.find((f) =>
+        f.names.some((n) => new RegExp(`^${escape(n)}(?![\\w#+])`, 'i').test(bare)),
+      );
+      const whole = /^\W*$/.test(bare) || ENGINEERING.test(bare);
+      const have = field ? field.months : whole ? known.engineering_months : null;
+      if (have === null) {
+        why = 'how much experience the applicant has in that field is not documented';
+        continue;
+      }
+      if (asked - have >= known.tolerance_months) {
+        // A lower minimum elsewhere, for the same thing, is another way in.
+        const lower = all.some(
+          (o) => o !== p && !o.wished && ANOTHER_WAY.test(o.line) && o.words.search(YEARS) >= 0,
+        );
+        if (!lower) return null;
+        why = 'the posting offers another way to qualify';
+      }
+    }
+    return why;
+  });
+};
+
+const AI = String.raw`(?:AI|A\.I\.|artificial intelligence|LLMs?|Copilot|ChatGPT|Claude|Cursor|coding (?:agents?|assistants?)|generative (?:AI|tools)|AI-(?:generated|assisted|written))`;
+const FORBIDS = new RegExp(
+  [
+    String.raw`\b${AI}\b[^.;]{0,80}\b(?:(?:is|are|be) (?:strictly |expressly |completely )?(?:prohibited|forbidden|banned|disallowed|not (?:allowed|permitted|used|accepted|tolerated))|(?:may|must|can|should) ?not be used|cannot be used)`,
+    String.raw`\b(?:prohibits?|forbids?|bans?|disallows?|do(?:es)? not (?:allow|permit|use|accept)|don['’]t (?:allow|permit|use|accept)|(?:must|may|can) ?not use|never use)\b[^.;]{0,50}\b${AI}\b`,
+    String.raw`\bwithout (?:the )?(?:any )?(?:use|help|aid|assistance|support)? ?(?:of |from )?(?:any )?${AI}\b`,
+    String.raw`\bno ${AI}(?:[- ](?:tools?|assistance|assistants?|generated code|use|usage|agents?))?\b(?! (?:experience|background|knowledge|expertise|skills?|degree|hype))`,
+  ].join('|'),
+  'i',
+);
+/** A ban that is itself denied. */
+const UNBANNED =
+  /\b(?:no|not|never|isn['’]t|aren['’]t|don['’]t|doesn['’]t|without|nor)\b[^.;]{0,30}\b(?:ban\w*|prohibit\w*|forbid\w*|disallow\w*|restrict\w*)\b/i;
+const EXPERIENCE_OF_AI =
+  /\b(?:experience|background|knowledge|expertise|degree)\b[^.;]{0,30}\b(?:necessary|required|needed)\b/i;
+const forHiring = (p: Passage) => HIRING.test(p.words) || HIRING.test(p.heading);
+const aiBan = (p: Passage): string | null =>
+  !FORBIDS.test(p.words)
+    ? 'the quoted words do not forbid AI'
+    : UNBANNED.test(p.words) || EXPERIENCE_OF_AI.test(p.words)
+      ? 'the quoted words do not forbid AI'
+      : forHiring(p)
+        ? 'the quoted words are about the hiring process'
+        : /\bcustomers?|competitors?|unlike\b/i.test(p.words)
+          ? 'the quoted words are about somebody else'
+          : null;
+
+const WRITES = String.raw`(?:writ\w+|author\w*|implement\w*|program(?:s|ming|med)?|produc\w+)`;
+const HAND = String.raw`(?:by hand|manually|by yourself|yourself|personally|line by line)`;
+const BY_HAND = new RegExp(
+  String.raw`\bhand[- ]?(?:writ\w+|cod\w+)\b|\b${WRITES}\b[^.;]{0,60}\b${HAND}\b|\b${HAND}\b[^.;]{0,20}\b(?:write|written|writing|author\w*|implement\w*)\b`,
+  'i',
+);
+const handCoding = (c: Case): Verdict => {
+  const { policy, all } = c;
+  const said = oneOf(c.said, (p) => {
+    const alone = new RegExp(String.raw`\b${WRITES}\b`, 'i').test(p.words) && aiBan(p) === null;
+    if (!BY_HAND.test(p.words) && !alone)
+      return 'the quoted words do not say that code has to be written by hand';
+    if (!alone && NEGATED.test(p.words)) return 'the quoted words may deny it';
+    if (p.wished || OPTIONAL.test(p.words)) return 'the quoted words do not require it';
+    if (forHiring(p)) return 'the quoted words are about the hiring process';
+    if (
+      !alone &&
+      !/\b(?:code|software|programs?|implementations?|logic|applications?)\b/i.test(p.words) &&
+      !names(p.words, [...policy.other_languages, ...policy.by_hand]).length
+    )
+      return 'the quoted words are not about code';
+    return null;
+  });
+  if (!said.holds) return said;
+  const whole = all.map((p) => p.words).join('\n');
+  if (names(whole, policy.by_hand).length)
+    return no('it may be a language that the policy accepts');
+  return names(whole, policy.other_languages).length
+    ? yes
+    : no('the posting names no language that the policy refuses');
+};
+const LEARNS =
+  /\b(?:learn\w*|enthusias\w+|passion\w*|excite\w*|eager\w*|love (?:for|of)|keen\w*)\b/i;
+const learning =
+  (refused: readonly string[]) =>
+  (p: Passage): string | null => {
+    const named = names(p.words, refused);
+    if (!named.length || !LEARNS.test(p.words))
+      return 'the quoted words do not ask for learning or liking a refused technology';
+    if (NEGATED.test(p.words) || p.wished || OPTIONAL.test(p.words))
+      return 'the quoted words do not require it';
+    if (/\bor\b/i.test(p.words)) return 'the quoted words offer an alternative';
+    // The liking has to be for the technology, and not for something else in the sentence.
+    const near = named.some((n) =>
+      new RegExp(
+        `(?:${LEARNS.source.slice(2, -2)})\\b[^.;]{0,50}(?<![\\w#+.])${escape(n)}(?![\\w#+])`,
+      ).test(p.words),
+    );
+    return near ? null : 'the quoted words do not tie the two together';
+  };
+
+/** Whether the quoted words, in their posting, establish the ground. */
+export function establishes(ground: Ground, c: Case): Verdict {
+  const { said, policy } = c;
+  if (!said.length) return no('the quoted words are not in the posting');
+  switch (ground) {
+    case 'office_elsewhere':
+      return office(c);
+    case 'residence_excluded':
+      return residence(c);
+    case 'base_pay_too_low':
+      return pay(c);
+    case 'on_call_required':
+      return policy.refuses_on_call ? oneOf(said, callDuty) : no('the policy has no such rule');
+    case 'too_many_hours':
+      return oneOf(said, hoursOver(policy.most_hours));
+    case 'unrelated_labor':
+      if (!policy.refuses_unrelated_labor) return no('the policy has no such rule');
+      return oneOf(said, (p) =>
+        LABOR.test(p.words) &&
+        !NEGATED.test(p.words) &&
+        !OPTIONAL.test(p.words) &&
+        !p.wished &&
+        !/\b(?:customers?|software for|industry|clients?)\b/i.test(p.words)
+          ? null
+          : 'the quoted words require no such labor',
+      );
+    case 'experience_shortfall':
+      return experience(c);
+    case 'veterans_only':
+      if (policy.is_veteran) return no('the applicant is a veteran');
+      return oneOf(said, (p) =>
+        /\bveterans?\b/i.test(p.words) &&
+        /\b(?:only|must be|exclusively|restricted to|limited to|required to be)\b/i.test(p.words) &&
+        !NEGATED.test(p.words) &&
+        !/\b(?:status|preference|encourag\w+|spouses?|equal)\b/i.test(p.words)
+          ? null
+          : 'the quoted words do not keep the job for veterans',
+      );
+    case 'hand_coding_required':
+      return handCoding(c);
+    case 'must_learn_refused':
+      return oneOf(said, learning(policy.refuses_to_learn));
+    case 'ai_forbidden_in_work': {
+      if (!policy.refuses_ai_ban) return no('the policy has no such rule');
+      const v = oneOf(said, aiBan);
+      if (!v.holds) return v;
+      return c.all.some((p) => names(p.words, policy.ai_ban_accepted_in).length)
+        ? no('the work may be done in a language for which the policy accepts it')
+        : yes;
+    }
+    case 'employer_not_named':
+      if (!policy.refuses_unnamed_employer) return no('the policy has no such rule');
+      return oneOf(said, (p) =>
+        /\b(?:our|a|my) (?:[\w-]+ ){0,3}client\b|\bon behalf of (?:a|an|our)\b|\b(?:confidential|undisclosed|unnamed) (?:client|company|employer)\b/i.test(
+          p.words,
+        ) && !/\b(?:for|with|to) our clients?\b/i.test(p.words)
+          ? null
+          : 'the quoted words do not say that somebody else is the employer',
+      );
+    case 'excluded_employer':
+      return oneOf(said, (p) =>
+        policy.employers.some((e) =>
+          new RegExp(
+            `^(?:company|employer)\\s*:\\s*${escape(e)}\\b|\\b(?:join|at|about) ${escape(e)}\\b|^${escape(e)} (?:is|has|seeks)\\b`,
+            'i',
+          ).test(p.words),
+        ) && !/\b(?:like|such as|customers?|clients?|formerly|previously|worked)\b/i.test(p.words)
+          ? null
+          : 'the quoted words do not name an excluded employer as this one',
+      );
+    case 'conduct':
+      return oneOf(said, (p) =>
+        policy.conduct.some((x) =>
+          x.terms.some((t) => new RegExp(`\\b${escape(t)}`, 'i').test(p.words)),
+        ) &&
+        !NEGATED.test(p.words) &&
+        !/\b(?:such as|customers? (?:include|like)|equal opportunity|regardless|without regard|discriminat\w+)\b/i.test(
+          p.words,
+        )
+          ? null
+          : 'the quoted words do not show what the policy excludes',
+      );
+  }
+}
+
+/** What the words of the posting establish by themselves, whether or not somebody proposed it. */
+export const overlooked = (
+  all: readonly Passage[],
+  policy: ExclusionPolicy,
+): { ground: Ground; words: string }[] =>
+  (
+    [
+      'base_pay_too_low',
+      'on_call_required',
+      'too_many_hours',
+      'experience_shortfall',
+      'office_elsewhere',
+      'residence_excluded',
+    ] as const
+  ).flatMap((ground) => {
+    const p = all.find((x) => establishes(ground, { said: [x], all, policy }).holds);
+    return p ? [{ ground, words: p.words }] : [];
+  });

@@ -87,6 +87,7 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         'email_threads',
         'employer_dossiers',
         'inference_calls',
+        'inference_confirmations',
         'inference_operations',
         'inference_permissions',
         'interview_slots',
