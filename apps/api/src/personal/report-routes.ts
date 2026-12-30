@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { reports } from '@wma/db';
+import { ownerProfile, reports } from '@wma/db';
 import {
   DEFAULT_ZONE,
   ExportRequest,
@@ -80,7 +80,15 @@ export function reportRoutes(filesDir: string | null | undefined): Hono<Personal
   r.get('/weeks/:sunday', async (c) => {
     const { handle, userId } = session(c);
     const sunday = z.iso.date().parse(c.req.param('sunday'));
-    return c.json(await reports.weekCandidates(handle, userId, sunday, zoneOf(c)));
+    const [week, facts] = await Promise.all([
+      reports.weekCandidates(handle, userId, sunday, zoneOf(c)),
+      ownerProfile.getSection(handle, userId, 'facts'),
+    ]);
+    // Only a name that the owner approved is offered, and they can print another.
+    const name = facts.approved?.items.find(
+      (x) => x.kind === 'identity' && x.field === 'name' && x.state === 'stated',
+    );
+    return c.json({ ...week, claimant_name: name?.kind === 'identity' ? name.value : null });
   });
 
   r.post('/selections', async (c) => {

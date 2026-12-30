@@ -117,6 +117,7 @@ export const reportsApi = {
       week_end: string;
       candidates: WeekCandidate[];
       requirement: { status: string; value: number | null };
+      claimant_name?: string | null;
     }>('GET', `/api/reports/weeks/${sunday}`),
   select: (body: SelectionInput) =>
     request<void>('POST', '/api/reports/selections', { json: body }),

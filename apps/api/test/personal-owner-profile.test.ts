@@ -138,3 +138,38 @@ it('previews and imports a résumé as an unapproved draft', async () => {
   expect(done.body).toMatchObject({ added: 4, duplicates: 1, version: 2 });
   expect((await me.call('GET', `${P}/sections/facts`)).body.approved).toBeNull();
 });
+
+it('offers the approved name to the weekly log, and none before', async () => {
+  const other = await personalInstance(() => new Date('2026-12-21T18:00:00Z'));
+  try {
+    const week = async () =>
+      (await other.call('GET', '/api/reports/weeks/2026-12-20')).body.claimant_name;
+    expect(await week()).toBeNull();
+    const letter = await other.call('POST', `${P}/sources`, { kind: 'document', label: 'Letter' });
+    const name = {
+      id: 'name',
+      sources: [{ source_id: letter.body.id }],
+      kind: 'identity',
+      field: 'name',
+      state: 'stated',
+      value: 'Sample Person',
+      confidence: 'remembered',
+      disclosure: 'public',
+    };
+    const saved = await other.call('PUT', `${P}/sections/facts/draft`, {
+      expected_version: 0,
+      items: [name],
+    });
+    expect(saved.status).toBe(200);
+    expect(await week()).toBeNull();
+    const done = await other.call('POST', `${P}/sections/facts/approve`, {
+      expected_version: 1,
+      expected_revision_id: null,
+      item_ids: ['name'],
+    });
+    expect(done.status).toBe(201);
+    expect(await week()).toBe('Sample Person');
+  } finally {
+    await other.close();
+  }
+});

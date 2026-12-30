@@ -69,7 +69,7 @@ continuation pages.
 
 | Log field | Source |
 |---|---|
-| Name | What you type on the Weekly log screen, printed as entered. Optional. |
+| Name | The name in your approved profile, or what you type over it on the Weekly log screen. |
 | Claimant ID | Always blank; complete it privately on paper. WoMA never asks for ID numbers. |
 | Week (Sunday through Saturday) | The selected week. |
 | Number of activities required | Your requirement entry for that week: a number, "Exempt" or "Unknown". |

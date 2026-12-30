@@ -347,11 +347,18 @@ describe('weekly selection (02-C)', () => {
           week_end: '2026-12-19',
           candidates,
           requirement: { status: 'value', value: 3 },
+          claimant_name: 'Sample Person',
         }),
       ),
       http.post('/api/reports/selections', record()),
     );
     renderAt('/reports/weekly?week=2026-12-13');
+    // The name of the profile stands there, and another can be typed or none.
+    const name = await screen.findByDisplayValue('Sample Person');
+    await user.clear(name);
+    expect(name).toHaveValue('');
+    await user.type(name, 'S. Person');
+    expect(name).toHaveValue('S. Person');
     const birch = await screen.findByRole('checkbox', {
       name: /Include Application: Birch, Example/,
     });

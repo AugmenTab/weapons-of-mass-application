@@ -22,11 +22,14 @@ export function WeeklyPage() {
   const [data, setData] = useState<{
     candidates: WeekCandidate[];
     requirement: { status: string; value: number | null };
+    claimant_name?: string | null;
   } | null>(null);
   const [requirements, setRequirements] = useState<Requirement[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [claimant, setClaimant] = useState('');
+  // The name of the profile, until another one is typed.
+  const [typed, setClaimant] = useState<string | null>(null);
+  const claimant = typed ?? data?.claimant_name ?? '';
   const [reviewed, setReviewed] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async () => {
@@ -234,7 +237,8 @@ export function WeeklyPage() {
             autoComplete="name"
           />
           <p className="muted small">
-            Printed as entered. ID numbers are never asked for; leave them for the printed form.
+            From your profile, and printed as it stands here. ID numbers are never asked for; leave
+            them for the printed form.
           </p>
         </div>
         <button type="button" className="primary" onClick={prepare} disabled={busy !== null}>
