@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { discovery, inference, leads, work } from '@wma/db';
+import { discovery, inference, leads, ledger, work } from '@wma/db';
 import type { CodexPort, Listing, SeenPage } from '@wma/llm';
-import { setStopProbe } from '@wma/shared';
+import { RecordActivityInput, setStopProbe } from '@wma/shared';
 import { ASSESSMENT_PROMPT } from '@wma/shared/assessment';
 import { liveClient } from '../../src/personal/semantic';
 import { FoundFile, importFound } from '../../src/personal/found-import';
@@ -461,6 +461,46 @@ describe('a pass', () => {
       expect((await seen())[0]!.recommendation).toBe('investigate');
     }
     expect(c.asked).toHaveLength(asked);
+  });
+
+  it('has an opening as applied to once the page recorded it, and as new again when taken back', async () => {
+    await go(codex({ linkedin: [page(LI, 'Hazel hiring Tools Engineer | LinkedIn')] }));
+    const [had] = await work.openings(o.handle, o.userId, now());
+    expect(had).toMatchObject({ state: 'ranked' });
+    // What the button "I applied" sends.
+    const r = await ledger.recordActivity(
+      o.handle,
+      o.userId,
+      RecordActivityInput.parse({
+        idempotency_key: 'ui-one-click-0001',
+        status: 'recorded',
+        classification: { type: 'employment', variant: 'primary' },
+        kind: 'application',
+        new_organization: { display_name: 'Hazel Example' },
+        new_opportunity: { role_title: 'Tools Engineer', url: had!.url },
+        duplicate_decision: null,
+        facts: {
+          occurred: { precision: 'date', date: '2026-12-30', zone: 'America/Chicago' },
+          result: 'submitted',
+          method: 'online',
+          mode: 'personal',
+          authorization_ref: null,
+          role_title: 'Tools Engineer',
+          posting_url: had!.url,
+          contact: { organization_name: 'Hazel Example' },
+          terms: null,
+          acceptance_description: null,
+          private_note: null,
+        },
+      }),
+    );
+    expect(await seen()).toMatchObject([{ state: 'applied' }]);
+    await ledger.voidActivity(o.handle, o.userId, r.activity_id, {
+      idempotency_key: 'ui-one-click-0002',
+      expected_revision: r.revision,
+      reason: 'a mistake',
+    });
+    expect(await seen()).toMatchObject([{ state: 'ranked' }]);
   });
 
   it('takes in what the owner collected: boards directly, and nothing they ruled out', async () => {
