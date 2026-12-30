@@ -17,8 +17,16 @@ export function rankOf(c: Checked): number {
   const { match, strengths = [], gaps = [], preferences = [], uncertainties = [] } = c.kept;
   const must = gaps.filter((g) => g.demand === 'mandatory').length;
   const shown = preferences.filter((p) => p.standing === 'shown').length;
+  const { rules = [], central = [] } = c.kept;
+  const fit = central.reduce(
+    (n, x) => n + { shown: 8, agents_do_it: 6, closely_related: 3, not_shown: -4 }[x.standing],
+    0,
+  );
+  const against = rules.filter((r) => r.standing === 'conflicts').length;
   const rest =
-    (match ? MATCH[match] : 30) +
+    fit -
+    against * 10 +
+    (match ? MATCH[match] * 0.75 : 25) +
     Math.min(strengths.length, 6) * 2 +
     Math.min(shown, 4) -
     Math.min(must, 5) * 5 -

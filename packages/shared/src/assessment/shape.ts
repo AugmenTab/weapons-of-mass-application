@@ -35,6 +35,19 @@ export const GROUNDS = {
 export type Ground = keyof typeof GROUNDS;
 const GROUND_NAMES = Object.keys(GROUNDS) as [Ground, ...Ground[]];
 
+/** The owner's rules that are shown beside every opening, each with the words that answer it. */
+export const RULES = {
+  place: 'where the work is done, and whether somebody at the applicant’s home may do it',
+  pay: 'the base salary',
+  on_call: 'on-call duty',
+  code: 'how the code gets written, by hand or by agents, and in what; and what has to be learned',
+  client_contact: 'contact with clients or customers of the employer, and selling to them',
+  leadership: 'leading people or projects',
+  employer: 'who the employer is',
+} as const;
+export type Rule = keyof typeof RULES;
+const RULE_NAMES = Object.keys(RULES) as [Rule, ...Rule[]];
+
 const words = (what: string) => z.string().describe(`Exact words of the ${what}.`);
 export const ProposedExclusion = z.strictObject({
   ground: z.enum(GROUND_NAMES),
@@ -61,6 +74,34 @@ export const ProposedExclusion = z.strictObject({
 export type ProposedExclusion = z.infer<typeof ProposedExclusion>;
 
 export const Assessment = z.strictObject({
+  rules: z
+    .array(
+      z.strictObject({
+        rule: z.enum(RULE_NAMES),
+        standing: z.enum(['fits', 'conflicts', 'unclear', 'not_stated']),
+        posting_quote: z
+          .string()
+          .nullable()
+          .describe('Exact words of the posting that answer it. Null only when it is not stated.'),
+        note: z.string().describe('One short sentence.'),
+      }),
+    )
+    .max(RULE_NAMES.length)
+    .describe('Every rule once.'),
+  central: z
+    .array(
+      z.strictObject({
+        need: z.string(),
+        posting_quote: words('posting'),
+        standing: z.enum(['shown', 'closely_related', 'agents_do_it', 'not_shown']),
+        background_quote: z
+          .string()
+          .nullable()
+          .describe('Exact words of the background that show it, or null.'),
+      }),
+    )
+    .max(4)
+    .describe('The two to four things this job is mostly about.'),
   match: z
     .enum(MATCHES)
     .describe('How well the applicant fits the work, whatever the policy says.'),

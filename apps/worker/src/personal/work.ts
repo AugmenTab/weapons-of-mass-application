@@ -18,7 +18,15 @@ import {
   type Listing,
   type StructuredLlm,
 } from '@wma/llm';
-import { atsJobKey, parseAtsJobUrl, type AtsJobRef, type InferenceReason } from '@wma/shared';
+import {
+  atsJobKey,
+  daysBehind,
+  oldestRecent,
+  parseAtsJobUrl,
+  RECENT_DAYS,
+  type AtsJobRef,
+  type InferenceReason,
+} from '@wma/shared';
 import {
   ASSESSMENT_PROMPT,
   checkAssessment,
@@ -106,16 +114,20 @@ export function boardFits(slug: string, employer: string | null): boolean {
   if (!employer) return false;
   const [a, b] = [slug.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''), squeeze(employer)];
   const short = a.length < b.length ? a : b;
-  return short.length >= 3 && (a.startsWith(b) || b.startsWith(a));
+  // "thinkahead" is the board of AHEAD. A short name inside a longer one says too little.
+  return (
+    (short.length >= 3 && (a.startsWith(b) || b.startsWith(a))) ||
+    (short.length >= 5 && (a.endsWith(b) || b.endsWith(a)))
+  );
 }
 
 /**
  * How far behind the newest one it is, in points of the order. LinkedIn counts up, by about
- * seventeen million a month, and what a search returns is often long closed. It changes the order only.
+ * twelve million a month, and what a search returns is often long closed. It changes the order only.
  */
 export function ageOf(key: string, newest: number): number {
   const n = Number(/^linkedin:(\d+)$/.exec(key)?.[1] ?? NaN);
-  return Number.isNaN(n) ? 15 : Math.min(200, Math.floor((newest - n) / 17e6) * 10);
+  return Number.isNaN(n) ? 15 : Math.min(200, Math.floor((newest - n) / 12e6) * 10);
 }
 
 /** The posting it counts as: the one on the employer's board, one that is here already, or itself. */
@@ -229,10 +241,18 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     step(name).status = 'waiting';
     let answered = 0;
     let postings = 0;
+    const newest = site === 'linkedin' ? await work.newestNumber(h, userId) : 0;
     for (const s of settings.searches) {
       go();
       const { llm, waits } = watched(d.client({ subject: `${name} ${s.name}` }));
-      const r = await searchJobs(llm, site, s.words, slot, options);
+      const r = await searchJobs(
+        llm,
+        site,
+        s.words,
+        slot,
+        options,
+        oldestRecent(newest) > 0 ? oldestRecent(newest) : null,
+      );
       if (!r.ok) {
         step(name).detail = `${s.name}: ${r.reason.replaceAll('_', ' ')}`;
         await missed(name, r.reason, waits());
@@ -271,12 +291,14 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     l && JSON.stringify([titleKey(l.title ?? ''), l.pay, l.workplace, l.employer]);
   const read = async (): Promise<boolean> => {
     const all = await work.dueListings(h, userId, now());
-    const newest = Math.max(0, ...all.map((l) => Number(l.key.split('linkedin:')[1] ?? 0)));
+    const newest = await work.newestNumber(h, userId);
     const points = (l: work.WebListing) =>
       pointsOf(settings, l.title, l.snippet) - ageOf(l.key, newest);
     const due = all
       // A second look is for those that still count. What was never read comes first.
       .filter((l) => !looked.has(l.key))
+      // Too old to be worth a reading. A saved copy of it would only say that it is open.
+      .filter((l) => (daysBehind(l.key, newest) ?? 0) <= RECENT_DAYS)
       .filter(
         (l) => !l.readAt || l.state === 'closed' || (l.sameAs !== null && counting.has(l.sameAs)),
       )
@@ -412,12 +434,18 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     return p.board && p.method === 'api' ? p.board.slice(p.board.indexOf(':') + 1) : null;
   };
   const assess = async (): Promise<boolean> => {
-    const open = (await work.toAssess(h, userId, by)).filter((p) => !tried.has(p.observation_id));
+    // A rejection by the fixed rules stands where the words of the posting plainly say so. Any other
+    // gets a second look here.
+    const newest = await work.newestNumber(h, userId);
+    const open = (await work.toAssess(h, userId, by)).filter(
+      (p) =>
+        (p.key === null || (daysBehind(p.key, newest) ?? 0) <= RECENT_DAYS) &&
+        !tried.has(p.observation_id) &&
+        !(p.ruled && independentEvidence(passages(p.text), settings.exclusions).length),
+    );
     step('assess').counts.left = open.length;
     const rank = (p: work.ToAssess) =>
-      pointsOf(settings, p.label, p.text) +
-      // What LinkedIn and Indeed gave comes before the boards of employers.
-      (p.method === 'search' ? 200 : 0) -
+      pointsOf(settings, p.label, p.text) -
       (p.had ? 20 : 0) -
       // What its own words rule out is still judged, but after everything else.
       (independentEvidence(passages(p.text), settings.exclusions).length ? 500 : 0);

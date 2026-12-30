@@ -3,6 +3,7 @@ import { discovery, inference, leads, work } from '@wma/db';
 import type { CodexPort, Listing, SeenPage } from '@wma/llm';
 import { setStopProbe } from '@wma/shared';
 import { liveClient } from '../../src/personal/semantic';
+import { FoundFile, importFound } from '../../src/personal/found-import';
 import { Settings } from '../../src/personal/settings';
 import {
   ageOf,
@@ -65,6 +66,7 @@ const settings = WorkSettings.parse({
 });
 
 const listing = (over: Partial<Listing> = {}): Listing => ({
+  apply: 'not_stated',
   state: 'open',
   title: 'Tools Engineer',
   employer: 'Hazel Example',
@@ -74,8 +76,14 @@ const listing = (over: Partial<Listing> = {}): Listing => ({
   pay: '$120,000 - $150,000',
   posted: null,
   about: null,
-  duties: ['Write Haskell services.'],
-  required: ['Two years of Haskell.'],
+  duties: [
+    'Write Haskell services that other teams of the company build on, from the first sketch to the day they run.',
+    'Look after the tools that check, build and release them, and make them easier to use.',
+  ],
+  required: [
+    'Two years of Haskell in production, or of another language with types like it.',
+    'Clear writing, and care for the people who read and use what you make every day.',
+  ],
   preferred: [],
   terms: ['Open to residents of any state.'],
   employer_site: null,
@@ -147,6 +155,17 @@ function codex(w: World) {
       return {
         ok: true,
         reply: {
+          rules: [
+            { rule: 'place', standing: 'fits', posting_quote: 'Workplace type: remote', note: '' },
+          ],
+          central: [
+            {
+              need: 'Tools',
+              posting_quote: 'Workplace type: remote',
+              standing: 'shown',
+              background_quote: settings.background.slice(0, 12),
+            },
+          ],
           match: 'strong_match',
           strengths: [],
           gaps: [],
@@ -402,6 +421,80 @@ describe('a pass', () => {
     expect(next.asked.filter((x) => x === 'search linkedin')).toHaveLength(1);
   });
 
+  it('reads nothing that LinkedIn numbered long ago, whatever a copy of it says', async () => {
+    const at = (n: number) => `https://www.linkedin.com/jobs/view/${n}`;
+    const c = codex({
+      linkedin: [page(at(4_505_000_000)), page(at(4_446_000_000))],
+      read: () => ({
+        listing: listing({ posted: '1 day ago' }),
+        pages: [page(at(4_505_000_000)), page(at(4_446_000_000))],
+      }),
+    });
+    await go(c);
+    expect(c.asked.filter((x) => x === 'read')).toHaveLength(1);
+    expect(await seen()).toMatchObject([{ open: 'recent' }]);
+  });
+
+  it('takes in what the owner collected: boards directly, and nothing they ruled out', async () => {
+    const at = (n: number) => `https://www.linkedin.com/jobs/view/${n}`;
+    const own = 'https://hazel.wd5.myworkdayjobs.com/careers/job/Tools-Engineer_R1';
+    const file = FoundFile.parse([
+      { url: at(4_505_000_001), title: 'Tools Engineer', direct: own },
+      {
+        url: at(4_505_000_002),
+        title: 'AI Engineer',
+        direct: 'https://job-boards.greenhouse.io/oakexample/jobs/42',
+      },
+      { url: at(4_505_000_003), title: 'Software Engineer', ruled_out: true },
+      { url: null, title: 'Somewhere', direct: 'https://oak.example/jobs/1' },
+      {
+        url: null,
+        title: 'Backend Engineer (Elm)',
+        direct: 'https://elm.example/careers/backend',
+        text: `Backend Engineer. ${'Write Haskell services with a small team. '.repeat(8)}`,
+      },
+    ]);
+    expect(await importFound(o.handle, o.userId, file, now())).toMatchObject({
+      boards: 2,
+      to_read: 1,
+      ruled_out: 1,
+      no_address: 1,
+    });
+    // A search that finds them again changes nothing.
+    const c = codex({
+      linkedin: [2, 3].map((n) => page(at(4_505_000_000 + n), 'Software Engineer')),
+      read: () => ({ listing: listing(), pages: [page(own)] }),
+    });
+    await go(c);
+    expect(c.asked.filter((x) => x === 'read')).toHaveLength(1);
+    expect(c.sent.join()).toContain(own);
+    expect((await seen()).map((x) => [x.url, x.open, x.gone, x.state]).sort()).toEqual([
+      ['https://elm.example/careers/backend', 'recent', false, 'ranked'],
+      [own, 'recent', false, 'ranked'],
+    ]);
+    expect(await discovery.followed(o.handle, o.userId)).toEqual([
+      { key: 'greenhouse:oakexample/42', board: 'greenhouse:oakexample' },
+    ]);
+  });
+
+  it('puts what one applies to on the site itself first, and says so', async () => {
+    const at = async (apply: Listing['apply']) => {
+      await go(
+        codex({
+          linkedin: [page(LI)],
+          read: () => ({ listing: listing({ apply }), pages: [page(LI)] }),
+        }),
+      );
+      return (await seen())[0]!;
+    };
+    expect(await at('on_site')).toMatchObject({ apply: 'on_site', recommendation: 'pursue' });
+    const { score } = (await seen())[0]!;
+    later(24 * 6);
+    const other = await at('employer_site');
+    expect(other).toMatchObject({ apply: 'employer_site', recommendation: 'pursue' });
+    expect(score! - other.score!).toBe(40);
+  });
+
   it('never rejects on the word of the model alone', async () => {
     await go(codex({ linkedin: [page(LI)], recommend: 'reject' }));
     const [doubted] = await seen();
@@ -514,6 +607,7 @@ describe('telling postings apart', () => {
   it('compares titles without what a site adds, and boards by the name of the employer', () => {
     expect(titleKey('Sr. Backend Engineer (Remote, US)')).toBe('senior backend engineer');
     expect(boardFits('hazelexample', 'Hazel Example, Inc.')).toBe(true);
+    expect(boardFits('thinkhazel', 'Hazel')).toBe(true);
     expect(boardFits('oak', 'Hazel Example')).toBe(false);
     expect(boardFits('oak', null)).toBe(false);
   });
@@ -531,7 +625,7 @@ describe('telling postings apart', () => {
   });
   it('reads the newest first, as far as a number tells', () => {
     expect(ageOf('linkedin:4000000000', 4_000_000_000)).toBe(0);
-    expect(ageOf('linkedin:3900000000', 4_000_000_000)).toBe(50);
+    expect(ageOf('linkedin:3940000000', 4_000_000_000)).toBe(50);
     expect(ageOf('indeed:00000000000000aa', 4_000_000_000)).toBe(15);
   });
   it('goes by whole words of a title', () => {

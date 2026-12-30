@@ -319,6 +319,7 @@ const CHECKS: Partial<Record<Ground, Check>> = {
   must_learn_refused: learns,
   ai_forbidden_in_work: ban,
   hand_coding_required: byHand,
+  employer_not_named: ({ words }) => /^The posting does not name the employer\.?$/.test(words),
   conduct: governments,
   veterans_only: ({ words }, all) =>
     /^(?:only (?:US |U\.S\. |military )?veterans (?:may|can)\b|(?:this|the) (?:role|position|job) is (?:only )?(?:open|restricted|limited) (?:only |exclusively )?to (?:US |U\.S\. |military )?veterans\b)/i.test(

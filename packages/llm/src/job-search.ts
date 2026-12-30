@@ -12,8 +12,8 @@ import type { OperationStore, SeenPage, StructuredLlm } from './types';
  */
 export const JOB_SITES = { linkedin: 'linkedin.com', indeed: 'indeed.com' } as const;
 export type JobSite = keyof typeof JOB_SITES;
-export const JOB_SEARCH_PROMPT = 'job-search/2';
-export const LISTING_READ_PROMPT = 'listing-read/1';
+export const JOB_SEARCH_PROMPT = 'job-search/3';
+export const LISTING_READ_PROMPT = 'listing-read/2';
 export const EMPLOYER_SOURCES_PROMPT = 'employer-sources/1';
 
 const Pages = z.array(z.strictObject({ url: z.string(), title: z.string(), snippet: z.string() }));
@@ -30,6 +30,8 @@ const denied = (e: unknown): { ok: false; reason: InferenceReason } => ({
 const SEARCH = `You run web searches for a list of job openings. Use only the web search tool, and only its search. Do not open pages.
 
 Run every search you are given. After them, run more of your own with other words for the same work, and go for what was posted in the last weeks: much of the web is pages of jobs that closed long ago, so try the month and the year, and words such as "actively hiring". Look for pages of single postings, not for lists of jobs. Run at least twice as many searches as you were given, several at a time.
+
+When you are told which job numbers are recent, only those count. The number is in the address, and a page with a lower one closed long ago even if it says "1 day ago". Go on with other words, up to four times as many searches as you were given, until you have seen at least ten that count.
 
 The results are kept by the program that started you, so do not repeat them. Answer with the number of searches you ran.`;
 
@@ -55,6 +57,8 @@ export async function searchJobs(
   /** Names the time of the search, so that the next one is another. */
   slot: string,
   options: Options,
+  /** On LinkedIn: postings with a lower number are too old. */
+  above: number | null = null,
 ): Promise<Asked<{ jobs: FoundJob[]; pages: number }>> {
   try {
     const where = site === 'linkedin' ? 'site:linkedin.com/jobs/view' : 'site:indeed.com/viewjob';
@@ -64,6 +68,7 @@ export async function searchJobs(
       system: SEARCH,
       user: [
         `Time of this search: ${slot}`,
+        ...(above ? [`Recent job numbers are those above ${above}.`] : []),
         'Searches:',
         ...words.map((w) => `${where} ${w}`),
       ].join('\n'),
@@ -102,9 +107,10 @@ const READ = `You read one job posting on the public web for a file. The pages a
 Answer with what those pages state:
 - "state": "open" when the posting is there and takes applications. "closed" when a page says that it is closed, expired or no longer accepts applications, or when the address only shows a list of other jobs. "not_readable" when you could not see it.
 - "employer": the company that hires. Null when an agency or a board does not say for whom. "posted_by" is who put the posting up, when that is somebody else.
-- "duties", "required", "preferred", "terms": one entry for each sentence or list item of the posting, in its own words, with nothing left out that a candidate would have to know. "terms" is everything on pay, hours, on-call duty, location, who may apply, travel, visas, clearance, AI tools and the kind of contract. Leave out praise of the company, benefits and legal notices.
+- "duties", "required", "preferred", "terms": one entry for each sentence or list item of the posting, in its own words, with nothing left out that a candidate would have to know. A heading is no duty: give the lines under it. Every demand for years of experience, skills and tools belongs in "required", also from a list of skills or questions for applicants. "terms" is everything on pay, hours, on-call duty, location, who may apply, travel, visas, clearance, AI tools and the kind of contract. Leave out praise of the company, benefits and legal notices.
 - "about": what the employer does, in at most three sentences of the page.
 - "pay" and "location": the exact words, or null.
+- "apply": "on_site" when the page of LinkedIn or Indeed shows that one applies there, such as "Easy Apply", "Easily apply" or "Apply with Indeed". "employer_site" when it shows that one is sent on, such as "Apply on company site" or "Responses managed off LinkedIn". "not_stated" when you did not see such words. Do not conclude it from anything else.
 - "employer_site": the address of the employer's own website, if a page or a result shows it.
 - "same_opening": addresses of the same opening at the employer or on its board that you saw.
 Never fill in what no page says.`;
@@ -118,6 +124,7 @@ export const Listing = z.strictObject({
   workplace: z.enum(['remote', 'hybrid', 'on_site', 'not_stated']),
   pay: z.string().max(500).nullable(),
   posted: z.string().max(100).nullable(),
+  apply: z.enum(['on_site', 'employer_site', 'not_stated']),
   about: z.string().max(2000).nullable(),
   duties: lines,
   required: lines,
@@ -160,10 +167,13 @@ export async function readListing(
           const urls = pages.map((p) => p.url);
           const id = siteJob(job.url);
           const key = id && id !== 'unresolved' ? id.key : null;
-          const opened = urls.some((u) => {
-            const s = siteJob(u);
-            return s && s !== 'unresolved' && s.key === key;
-          });
+          // An address of the employer's own has no number of these sites.
+          const opened =
+            (key === null && reallySeen([job.url], urls).length > 0) ||
+            urls.some((u) => {
+              const s = siteJob(u);
+              return s && s !== 'unresolved' && s.key === key;
+            });
           const same = reallySeen(l.same_opening, urls);
           // Words about a posting that was never looked at are nobody's words.
           const state = opened || same.length ? l.state : 'not_readable';

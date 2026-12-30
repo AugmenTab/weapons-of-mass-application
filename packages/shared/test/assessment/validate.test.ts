@@ -37,12 +37,23 @@ interface Proposed {
   quote: string | string[];
   more?: object;
 }
+const line = (s: string) => s.split('\n').find((l) => l.trim().length > 1)!;
 function judge(
   posting: string,
   proposed: Proposed[] = [],
   o: { recommendation?: Recommendation; match?: string } = {},
 ) {
   const output = {
+    // Everything a good opening shows, so that a test turns on what it is about.
+    rules: [{ rule: 'place', standing: 'fits', posting_quote: line(posting), note: '' }],
+    central: [
+      {
+        need: 'Backend',
+        posting_quote: line(posting),
+        standing: 'shown',
+        background_quote: 'Haskell',
+      },
+    ],
     match: o.match ?? 'stretch',
     strengths: [],
     gaps: [],
@@ -449,6 +460,136 @@ it('the instructions reject on an exclusion only, and name every ground', () => 
   expect(ASSESSMENT_INSTRUCTIONS).toContain('- experience_shortfall:');
 });
 
+describe('what makes an opening worth an evening', () => {
+  const text = 'Location: Remote, US\nWe build freight software in Go.\nMeet clients every day.';
+  const run = (over: object, posting = text) =>
+    checkAssessment(
+      {
+        rules: [
+          { rule: 'place', standing: 'fits', posting_quote: 'Location: Remote, US', note: '' },
+        ],
+        central: [need('shown')],
+        match: 'strong_match',
+        strengths: [],
+        gaps: [],
+        preferences: [],
+        exclusions: [],
+        uncertainties: [],
+        research: [],
+        owner_questions: [],
+        ai_assistance: null,
+        recommendation: 'pursue',
+        explanation: 'Because.',
+        ...over,
+      },
+      { posting, background: BACKGROUND },
+      policy,
+    );
+  const need = (standing: string, background_quote: string | null = 'Haskell') => ({
+    need: 'x',
+    posting_quote: 'We build freight software in Go.',
+    standing,
+    background_quote,
+  });
+  const agents = `${text}\nWe all work with Claude Code.`;
+
+  it('needs a place that fits, and the words that say so', () => {
+    expect(run({}).final).toBe('pursue');
+    for (const rules of [
+      [],
+      [{ rule: 'place', standing: 'unclear', posting_quote: 'Location: Remote, US', note: '' }],
+      [{ rule: 'place', standing: 'fits', posting_quote: 'Work from anywhere', note: '' }],
+    ])
+      expect(run({ rules }).final).toBe('investigate');
+  });
+  it('is not one that a rule speaks against', () => {
+    const place = {
+      rule: 'place',
+      standing: 'fits',
+      posting_quote: 'Location: Remote, US',
+      note: '',
+    };
+    const met = {
+      rule: 'client_contact',
+      standing: 'conflicts',
+      posting_quote: 'Meet clients every day.',
+      note: '',
+    };
+    expect(run({ rules: [place, met] }).final).toBe('investigate');
+    expect(run({ rules: [{ ...place, standing: 'conflicts' }] }).final).toBe('deprioritize');
+  });
+  it('decides by the words, and not by a caution about coworkers', () => {
+    const place = {
+      rule: 'place',
+      standing: 'fits',
+      posting_quote: 'Location: Remote, US',
+      note: '',
+    };
+    const met = (posting_quote: string) => ({
+      rule: 'client_contact',
+      standing: 'conflicts',
+      posting_quote,
+      note: '',
+    });
+    const inside = `${text}\nWork with our account teams.`;
+    const o = { recommendation: 'investigate' };
+    const rules = [place, met('Work with our account teams.')];
+    expect(run({ ...o, rules }, inside).final).toBe('pursue');
+    expect(run({ ...o, rules: [place, met('Meet clients every day.')] }).final).toBe('investigate');
+    expect(run({ ...o, match: 'stretch' }).final).toBe('investigate');
+    const near = need('closely_related');
+    expect(run({ ...o, central: [near] }).final).toBe('investigate');
+    expect(run({ ...o, central: [near, near, near] }).final).toBe('pursue');
+    expect(run({ ...o, central: [near, near, need('not_shown')] }).final).toBe('investigate');
+  });
+  it('needs a background that shows most of the work, in words that are there', () => {
+    expect(run({ central: [need('shown'), need('not_shown')] }).final).toBe('investigate');
+    expect(run({ central: [need('shown', 'Ten years of Go')] }).final).toBe('investigate');
+  });
+  it('lets agents write the code only where the posting has them', () => {
+    const central = [need('shown'), need('agents_do_it', null)];
+    expect(run({ central }).final).toBe('investigate');
+    expect(run({ central }, agents).final).toBe('pursue');
+    // Writing code alone is no reason to choose the applicant.
+    expect(run({ central: [need('agents_do_it', null)] }, agents).final).toBe('investigate');
+  });
+  it('does not hold years against an opening where agents write the code', () => {
+    const years = '\nRequirements\n- 7+ years of professional software engineering experience.';
+    expect(run({}, text + years).final).toBe('reject');
+    expect(run({}, agents + years).final).toBe('pursue');
+    // Selling agents is something else than working with them.
+    expect(run({}, `${text}\nWe sell AI agents to banks.${years}`).final).toBe('reject');
+  });
+  it('takes no demand for far more years than there are, in any field', () => {
+    const asks = (n: string, t = text) =>
+      run({}, `${t}\nRequirements\n- ${n} years of experience with Amazon S3.`).final;
+    expect(asks('3+')).toBe('pursue');
+    expect(asks('6+')).toBe('investigate');
+    expect(asks('10+')).toBe('deprioritize');
+    // Where agents write the code a few years are forgiven, and not ten.
+    expect(asks('7+', agents)).toBe('pursue');
+    expect(asks('10+', agents)).toBe('deprioritize');
+    expect(run({}, `${text}\nWe have over 40 years of experience in freight.`).final).toBe(
+      'pursue',
+    );
+    expect(run({}, `${text}\nNice to have\n- 10+ years of experience with S3.`).final).toBe(
+      'pursue',
+    );
+  });
+  it('does not take a copy with bare headings for the whole posting', () => {
+    const part = 'What you will do\n- Data Quality\n- Governance\n\nRequirements\n- SQL\n';
+    const read = 'Read through a web search on 2026-12-29: https://x.example';
+    expect(run({}, `${text}\n${part}\n${read}`).final).toBe('investigate');
+  });
+  it('rules out what our reader found no employer for, and nothing that lists an accepted city', () => {
+    expect(run({}, `The posting does not name the employer.\n${text}`).established).toEqual([
+      'employer_not_named',
+    ]);
+    const l = 'Location: Remote - APAC (Singapore); Dayton; Remote - EMEA (UK)';
+    expect(run({}, `${l}\nWorkplace type: remote`).established).toEqual([]);
+  });
+});
+
 describe('independent policy checks', () => {
   const run = (s: string) => judge(s, [], { recommendation: 'pursue', match: 'strong_match' });
   it.each([
@@ -806,6 +947,15 @@ describe('governments abroad', () => {
     checkAssessment(
       {
         recommendation,
+        rules: [{ rule: 'place', standing: 'fits', posting_quote: line(posting), note: '' }],
+        central: [
+          {
+            need: 'Backend',
+            posting_quote: line(posting),
+            standing: 'shown',
+            background_quote: 'Haskell',
+          },
+        ],
         match: 'reasonable_match',
         explanation: 'Because.',
         exclusions: proposed

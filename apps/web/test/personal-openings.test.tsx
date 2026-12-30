@@ -36,6 +36,7 @@ const show = (steps: unknown[]) => {
             also: ['https://www.linkedin.com/jobs/view/1'],
           },
           { ...opening('board', '2026-12-29T20:00:00.000Z'), source: 'ashby' },
+          { ...opening('stale', '2026-12-30T07:00:00.000Z'), open: 'unknown' },
           {
             ...opening('sent', '2026-12-29T20:00:00.000Z'),
             source: 'greenhouse',
@@ -87,7 +88,7 @@ describe('the openings of a night', () => {
     expect(screen.getByText('Job new')).toBeInTheDocument();
   });
 
-  it('shows LinkedIn and Indeed, by their own addresses, and the boards on request', async () => {
+  it('shows every source in one list, and what may have expired apart from it', async () => {
     show([]);
     expect(await screen.findByRole('link', { name: 'Job both' })).toHaveAttribute(
       'href',
@@ -97,12 +98,12 @@ describe('the openings of a night', () => {
       'href',
       'https://jobs.ashbyhq.com/a/1',
     );
-    expect(screen.getByRole('button', { name: 'Pursue (3)' })).toBeInTheDocument();
-    expect(screen.queryByText('Job board')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Applied (1)' })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: /Employer job boards/ }));
+    expect(screen.getByRole('button', { name: 'Pursue (4)' })).toBeInTheDocument();
     expect(screen.getByText('Job board')).toBeInTheDocument();
-    expect(screen.queryByText('Job both')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Applied (1)' })).toBeInTheDocument();
+    expect(screen.queryByText('Job stale')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'May have expired (1)' }));
+    expect(screen.getByText('Job stale')).toBeInTheDocument();
   });
 
   it('says that a batch is done', async () => {

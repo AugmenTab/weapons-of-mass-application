@@ -3,8 +3,8 @@
  * where the pages of an employer are, and the passes themselves. Leads and their texts go through
  * `discovery` and `leads`. Nothing here reads the network or permits an application.
  */
-import { and, asc, desc, eq, inArray, isNotNull, lte, or, sql } from 'drizzle-orm';
-import { sameJobKey } from '@wma/shared';
+import { and, asc, desc, eq, inArray, isNotNull, lte, ne, or, sql } from 'drizzle-orm';
+import { linkedInNumber, openness, sameJobKey, type Openness } from '@wma/shared';
 import { rankOf } from '@wma/shared/assessment';
 import type { TenantHandle, Tx } from '../client';
 import { employmentPostings } from '../ledger/identity';
@@ -45,6 +45,8 @@ export interface WebJob {
   title: string;
   snippet: string;
 }
+/** In `snippet`: the owner ruled it out, or its employer's own posting is here. No search revives it. */
+export const SETTLED = 'settled by the owner';
 /** Keeps what a search returned. A posting that is known already is only seen again. */
 export async function keepFound(
   h: TenantHandle,
@@ -87,6 +89,7 @@ export async function keepFound(
                 mine(webListings, h, userId),
                 eq(webListings.key, j.key),
                 eq(webListings.state, 'passed_over'),
+                ne(webListings.snippet, SETTLED),
               ),
             );
       }
@@ -119,7 +122,11 @@ export async function dueListings(
             inArray(webListings.state, ['found', 'read']),
             and(eq(webListings.state, 'closed'), eq(webListings.tries, CLOSED_ONCE)),
           ),
-          lte(webListings.nextAt, now),
+          or(
+            lte(webListings.nextAt, now),
+            // Read before it was asked how one applies.
+            and(eq(webListings.state, 'read'), sql`not (${webListings.listing} ? 'apply')`),
+          ),
         ),
       )
       .orderBy(asc(webListings.state), desc(webListings.firstSeenAt), asc(webListings.key)),
@@ -262,6 +269,8 @@ export interface ToAssess {
   url: string | null;
   /** Without one yet, or with one of an earlier text, background or policy. */
   had: boolean;
+  /** The fixed rules rejected it and nobody has judged it since. */
+  ruled: boolean;
 }
 /** The newest text of every listing of a posting that is still there. */
 async function newestTexts(tx: Tx, h: TenantHandle, userId: string) {
@@ -330,7 +339,9 @@ function repeats(rules: Rules, leadId: string): boolean {
   return !(rules.get(d.reference)?.duplicate?.reference === leadId && leadId < d.reference);
 }
 
-const isClosed = (w: { state: string }) => w.state === 'closed';
+/** None at all is a posting whose text the owner brought along: no site says that it is closed. */
+const allClosed = (seen: readonly { state: string }[]) =>
+  seen.length > 0 && seen.every((w) => w.state === 'closed');
 
 /**
  * Open postings whose newest text has no assessment by this prompt and this background and policy.
@@ -367,9 +378,8 @@ export async function toAssess(
         (t) =>
           (t.method === 'api' || t.method === 'search') &&
           t.state !== 'missing' &&
-          !(t.method === 'search' && web.filter((w) => w.same === t.key).every(isClosed)) &&
+          !(t.method === 'search' && allClosed(web.filter((w) => w.same === t.key))) &&
           !current.has(t.observation_id) &&
-          rules.get(t.lead_id)?.action !== 'reject' &&
           rules.get(t.lead_id)?.duplicate?.kind !== 'submitted' &&
           !repeats(rules, t.lead_id),
       )
@@ -383,6 +393,7 @@ export async function toAssess(
         board: t.board,
         url: t.url,
         had: any.has(t.lead_id),
+        ruled: !any.has(t.lead_id) && rules.get(t.lead_id)?.action === 'reject',
       }));
   });
 }
@@ -597,14 +608,35 @@ export interface Opening {
   /** A web search read it, so its words are close to the page and no copy. */
   read_through_search: boolean;
   gone: boolean;
+  /** What shows that it is still open. A search result alone never does. */
+  open: Openness;
+  /** Where one applies: on LinkedIn or Indeed itself with a click or two, or at the employer. */
+  apply: 'on_site' | 'employer_site' | 'not_stated';
   state: 'ranked' | 'excluded' | 'applied' | 'repeat' | 'waiting';
   recommendation: string | null;
   score: number | null;
   assessed_at: string | null;
   body: unknown;
 }
+/** The highest number of LinkedIn that any search returned: how far behind it a posting is, tells its age. */
+async function newestLinkedIn(tx: Tx, h: TenantHandle, userId: string): Promise<number> {
+  const rows = await tx
+    .select({ key: webListings.key })
+    .from(webListings)
+    .where(and(mine(webListings, h, userId), eq(webListings.site, 'linkedin')));
+  return Math.max(0, ...rows.map((r) => linkedInNumber(r.key) ?? 0));
+}
+export const newestNumber = (h: TenantHandle, userId: string) =>
+  h.run((tx) => newestLinkedIn(tx, h, userId));
+
+/** What applying on the site itself is worth in the order. It rules nothing in or out. */
+const ONE_CLICK = 40;
 /** Every posting with a text, the best first. Nothing that was found is left out of the count. */
-export async function openings(h: TenantHandle, userId: string): Promise<Opening[]> {
+export async function openings(
+  h: TenantHandle,
+  userId: string,
+  now = new Date(),
+): Promise<Opening[]> {
   const applied = await appliedTo(h, userId);
   return h.run(async (tx) => {
     const texts = await newestTexts(tx, h, userId);
@@ -623,9 +655,12 @@ export async function openings(h: TenantHandle, userId: string): Promise<Opening
         same: webListings.sameAs,
         state: webListings.state,
         employer: sql<string | null>`${webListings.listing}->>'employer'`,
+        apply: sql<string | null>`${webListings.listing}->>'apply'`,
+        posted: sql<string | null>`${webListings.listing}->>'posted'`,
       })
       .from(webListings)
       .where(and(mine(webListings, h, userId), isNotNull(webListings.sameAs)));
+    const newestNumber = await newestLinkedIn(tx, h, userId);
     const byLead = new Map<string, (typeof texts)[number]>();
     for (const t of texts) {
       const had = byLead.get(t.lead_id);
@@ -646,21 +681,40 @@ export async function openings(h: TenantHandle, userId: string): Promise<Opening
               : a
                 ? 'ranked'
                 : 'waiting';
+      const apply = seen.some((w) => w.apply === 'on_site')
+        ? 'on_site'
+        : seen.some((w) => w.apply === 'employer_site')
+          ? 'employer_site'
+          : 'not_stated';
       return {
         lead_id: t.lead_id,
         key: t.key,
         label: t.label,
         url: t.url,
+        apply,
         also: seen.map((w) => w.url).filter((u) => u !== t.url),
         source: seen[0]?.key.split(':')[0] ?? t.key?.split(':')[0] ?? 'by hand',
         employer: seen.find((w) => w.employer)?.employer ?? null,
         first_seen_at: t.first_seen_at?.toISOString() ?? null,
         read_through_search: t.method === 'search',
-        gone: t.state === 'missing' || (t.method === 'search' && seen.every(isClosed)),
+        gone: t.state === 'missing' || (t.method === 'search' && allClosed(seen)),
+        open: openness({
+          listed: t.method === 'api' && t.state !== 'missing',
+          keys: seen.map((w) => w.key),
+          // What the owner brought along was there on the day they copied it.
+          posted:
+            t.method === 'search' && !seen.length
+              ? [t.observed_at.toISOString().slice(0, 10)]
+              : seen.map((w) => w.posted),
+          newest: newestNumber,
+          now,
+        }),
         state,
         recommendation: a?.recommendation ?? null,
         // By today's order, also for what was assessed under an earlier one.
-        score: a ? rankOf(a.body as Parameters<typeof rankOf>[0]) : null,
+        score: a
+          ? rankOf(a.body as Parameters<typeof rankOf>[0]) + (apply === 'on_site' ? ONE_CLICK : 0)
+          : null,
         assessed_at: a?.createdAt.toISOString() ?? null,
         body: a?.body ?? null,
       };

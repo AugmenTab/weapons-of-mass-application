@@ -1,6 +1,6 @@
 # Searching LinkedIn and Indeed
 
-With the schedule `search` on, WoMA looks for openings on LinkedIn and Indeed, reads them, holds every open posting against your background and policy, and finds out about the employers. Nobody has to start it. The page **Openings** shows what is on LinkedIn and Indeed, best first. Openings from the boards of employers are behind a button of their own.
+With the schedule `search` on, WoMA looks for openings on LinkedIn and Indeed, reads them, holds every open posting against your background and policy, and finds out about the employers. Nobody has to start it. The page **Openings** shows everything in one list, best first, whether it came from LinkedIn, Indeed or the board of an employer. Each says where it is from.
 
 It submits nothing. What it concludes is advice. An application by itself still needs a verified opening and your standing permission, see [applying.md](applying.md).
 
@@ -41,6 +41,24 @@ A pass lasts 80 minutes at most. The clock looks every ten minutes, and goes on 
 What fails is tried again by itself: timeouts a few times, a used-up plan when it has room. A pass that breaks off, also with the machine, loses nothing that was saved. A posting worth it is looked at again after five days, since it may have closed.
 
 An exclusion needs words of the posting that establish it, checked by fixed rules. The model alone excludes nothing. For a posting read through a search those words come from that reading and not from a copy, so look at the page before you rely on one; it stays listed under *Excluded*. A posting that is said to be closed at the first look is asked about once more after two days. A text you pasted yourself is not sent. What it doubts stays on the page.
+
+## Postings you collected yourself
+
+`docker compose run --rm -T evaluation import-found < found.json` takes a list of `{ "url", "title", "direct", "ruled_out" }`, such as from alert mails. `url` is the address on LinkedIn or Indeed, or null. `direct` is the employer's own posting: one at Greenhouse, Lever or Ashby is read there by the next discovery run, and any other takes the place of the advertisement when it is read. With `text`, the words of that page as you copied them, nothing is read any more. What you ruled out is kept and never read. The next pass does the rest.
+
+## Whether a posting is still open
+
+A web search often reads a saved copy, and an old copy says "open" and "1 day ago" for ever. So neither counts. A posting is shown under Pursue, Look into or Low priority only when the employer's board lists it now, or when its LinkedIn number or a date written out in full puts it within 30 days. Everything else is under **May have expired**. LinkedIn postings with an older number are not read or judged at all.
+
+The numbers grow by about twelve million a month. That was measured from August to December 2026 and is in `packages/shared/src/freshness.ts`.
+
+## What Pursue means
+
+The posting says that the place fits, none of your rules speaks against it, and your background shows most of what the job is mostly about. Where engineers work with coding agents, agents count for the code, and a demand for years excludes nothing. A demand for three years more than you have, or for one year where nothing is said of agents, keeps an opening out of Pursue, whatever the field; four years more puts it under Low priority. So does a copy that holds only a part of the posting. Every opening shows the posting's own words for each rule, or `not stated`.
+
+A rejection by the older fixed rules stands only where the words of the posting plainly say so. The others are judged again.
+
+An opening that takes applications on LinkedIn or Indeed itself ranks 40 points higher. The search reads that from the page; what it does not see is `not stated`.
 
 ## `work.json`
 

@@ -14,6 +14,8 @@ interface Opening {
   first_seen_at: string | null;
   read_through_search: boolean;
   gone: boolean;
+  open?: 'listed_now' | 'recent' | 'old' | 'unknown';
+  apply?: 'on_site' | 'employer_site' | 'not_stated';
   state: 'ranked' | 'excluded' | 'applied' | 'repeat' | 'waiting';
   recommendation: string | null;
   score: number | null;
@@ -70,7 +72,6 @@ const SITE: Record<string, string> = {
   lever: 'Lever',
   hn: 'Hacker News',
 };
-const onSite = (o: Opening) => o.source === 'linkedin' || o.source === 'indeed';
 const siteOf = (u: string) =>
   /linkedin\.com/.test(u) ? 'LinkedIn' : /indeed\.com/.test(u) ? 'Indeed' : null;
 /** The address on LinkedIn or Indeed first, then where else it is. */
@@ -83,6 +84,7 @@ const TABS = {
   excluded: 'Excluded',
   waiting: 'Not assessed yet',
   applied: 'Applied',
+  stale: 'May have expired',
   gone: 'Closed',
   repeat: 'Repeats',
 } as const;
@@ -98,9 +100,12 @@ const tabOf = (o: Opening): Tab =>
           ? 'excluded'
           : o.state === 'waiting'
             ? 'waiting'
-            : o.recommendation === 'pursue' || o.recommendation === 'deprioritize'
-              ? o.recommendation
-              : 'investigate';
+            : // Worth it only while something shows that it is open.
+              o.open === 'old' || o.open === 'unknown'
+              ? 'stale'
+              : o.recommendation === 'pursue' || o.recommendation === 'deprioritize'
+                ? o.recommendation
+                : 'investigate';
 
 function List({ title, all }: { title: string; all: string[] | undefined }) {
   if (!all?.length) return null;
@@ -112,6 +117,60 @@ function List({ title, all }: { title: string; all: string[] | undefined }) {
           <li key={i}>{x}</li>
         ))}
       </ul>
+    </>
+  );
+}
+const OPEN = {
+  listed_now: 'Listed on the employer’s board now',
+  recent: 'Posted in the last 30 days',
+  old: 'Older than 30 days, probably expired',
+  unknown: 'Nothing shows that it is still open',
+} as const;
+const RULE: Record<string, string> = {
+  place: 'Place',
+  pay: 'Pay',
+  on_call: 'On-call',
+  code: 'How code is written',
+  client_contact: 'Client contact',
+  leadership: 'Leadership',
+  employer: 'Employer',
+};
+const STANDING: Record<string, string> = {
+  fits: 'fits',
+  conflicts: 'against your rules',
+  unclear: 'unclear',
+  not_stated: 'not stated',
+};
+const NEED: Record<string, string> = {
+  shown: 'you have it',
+  closely_related: 'you have something close',
+  agents_do_it: 'agents write it',
+  not_shown: 'not in your background',
+};
+/** Every rule with the words that answer it, so that each can be looked up in the posting. */
+function Proof({ kept }: { kept: Checked['kept'] | undefined }) {
+  if (!kept?.rules?.length) return null;
+  return (
+    <>
+      <h4>Your rules, in the posting’s words</h4>
+      <dl className="facts">
+        {Object.entries(RULE).map(([k, name]) => {
+          const r = kept.rules!.find((x) => x.rule === k);
+          return (
+            <div key={k} style={{ display: 'contents' }}>
+              <dt>{name}</dt>
+              <dd>
+                <strong>{STANDING[r?.standing ?? 'not_stated']}</strong>
+                {r?.posting_quote && `: “${r.posting_quote}”`}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+      <List
+        title="What the job is mostly about"
+        all={kept.central?.map((c) => `${c.need}: ${NEED[c.standing]} (“${c.posting_quote}”)`)}
+      />
     </>
   );
 }
@@ -140,6 +199,9 @@ function One({ o, fresh }: { o: Opening; fresh: boolean }) {
       </h3>
       <p className="muted">
         {fresh && <strong>New · </strong>}
+        {o.open && `${OPEN[o.open]} · `}
+        {o.apply === 'on_site' && <strong>One-click apply · </strong>}
+        {o.apply === 'employer_site' && 'Applies on the employer’s site · '}
         {SITE[o.source.replace(/-eu$/, '')] ?? o.source}
         {o.score !== null && ` · rank ${o.score}`}
         {k?.match && ` · ${words(k.match)}`}
@@ -156,6 +218,7 @@ function One({ o, fresh }: { o: Opening; fresh: boolean }) {
         <Link to={`/leads/${o.lead_id}`}>record</Link>
       </p>
       {k?.explanation && <p>{k.explanation}</p>}
+      <Proof kept={k} />
       {o.state === 'excluded' && (
         <List
           title="Why it is excluded"
@@ -211,8 +274,7 @@ export function OpeningsPage() {
   const [tab, setTab] = useState<Tab>('pursue');
   const [most, setMost] = useState(40);
   const [onlyNew, setOnlyNew] = useState(false);
-  /** LinkedIn and Indeed are what the search is for. The rest is there on request. */
-  const [boards, setBoards] = useState(false);
+  const [oneClick, setOneClick] = useState(false);
   useEffect(() => {
     request<Work>('GET', '/api/work').then(setData, (e) => setError(errorMessage(e)));
   }, []);
@@ -222,12 +284,10 @@ export function OpeningsPage() {
       Opening[]
     >;
     for (const o of data?.openings ?? []) {
-      const t = tabOf(o);
-      // What was applied to is shown wherever it came from.
-      if (t === 'applied' || onSite(o) !== boards) g[t].push(o);
+      g[tabOf(o)].push(o);
     }
     return g;
-  }, [data, boards]);
+  }, [data]);
   if (error)
     return (
       <p role="alert" className="banner error">
@@ -244,7 +304,9 @@ export function OpeningsPage() {
   const ready = last?.steps.some((s) => s.step === 'postings');
   const isNew = (o: Opening) =>
     !!batch?.detail && !!o.assessed_at && new Date(o.assessed_at) >= new Date(batch.detail);
-  const shown = groups[tab].filter((o) => !onlyNew || isNew(o));
+  const shown = groups[tab].filter(
+    (o) => (!onlyNew || isNew(o)) && (!oneClick || o.apply === 'on_site'),
+  );
   const failed = [
     ...(last?.steps ?? [])
       .filter((s) => s.status !== 'ok' && s.step !== 'batch')
@@ -311,22 +373,6 @@ export function OpeningsPage() {
           </details>
         )}
       </section>
-      <div className="tabs" role="group" aria-label="Where from">
-        {[false, true].map((b) => (
-          <button
-            key={String(b)}
-            type="button"
-            className={b === boards ? 'active' : ''}
-            aria-pressed={b === boards}
-            onClick={() => {
-              setBoards(b);
-              setMost(40);
-            }}
-          >
-            {b ? 'Employer job boards and others' : 'LinkedIn and Indeed'}
-          </button>
-        ))}
-      </div>
       <div className="tabs" role="group" aria-label="Which openings">
         {(Object.keys(TABS) as Tab[]).map((t) => (
           <button
@@ -346,6 +392,10 @@ export function OpeningsPage() {
       <label>
         <input type="checkbox" checked={onlyNew} onChange={(e) => setOnlyNew(e.target.checked)} />{' '}
         Only new in the last batch ({groups[tab].filter(isNew).length})
+      </label>
+      <label>
+        <input type="checkbox" checked={oneClick} onChange={(e) => setOneClick(e.target.checked)} />{' '}
+        Only one-click apply ({groups[tab].filter((o) => o.apply === 'on_site').length})
       </label>
       {!shown.length && <p>None.</p>}
       <ul className="stack" style={{ listStyle: 'none', padding: 0 }}>

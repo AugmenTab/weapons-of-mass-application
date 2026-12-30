@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { json } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
 import { createDb, inference, leads } from '@wma/db';
 import {
@@ -19,6 +20,7 @@ import {
   researchOn,
   researchStatus,
 } from './research/commands';
+import { FoundFile, importFound } from './found-import';
 import { report } from './report';
 import { readSettings } from './settings';
 import { runWork } from './work';
@@ -28,6 +30,10 @@ import { countingUse, liveClient, readOpenPostings, runLimit } from './semantic'
 export class EvaluationError extends Error {
   override name = 'EvaluationError';
 }
+const fromStdin = () =>
+  json(process.stdin).catch(() => {
+    throw new EvaluationError('give the file on standard input: ... < found.json');
+  });
 const out = (s: string) => process.stdout.write(`${s}\n`);
 const USAGE = `usage: docker compose run --rm evaluation <command>
   status
@@ -39,6 +45,7 @@ const USAGE = `usage: docker compose run --rm evaluation <command>
   resume
   disable
   work [--minutes N]
+  import-found < found.json
   report
   research
   research-import < dossier.json
@@ -126,6 +133,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
       'run',
       'employers',
       'work',
+      'import-found',
       'report',
       'resume',
       'disable',
@@ -148,6 +156,15 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
     const h = db.forTenant(owner.tenantId);
     const me = owner.userId;
     if (command === 'report') return await report(h, me, paths);
+    if (command === 'import-found') {
+      const file = FoundFile.safeParse(await fromStdin());
+      if (!file.success) {
+        const i = file.error.issues[0]!;
+        throw new EvaluationError(`this file does not fit: ${i.path.join('.')}, ${i.message}`);
+      }
+      out(`kept: ${list(await importFound(h, me, file.data, now()))}`);
+      return 0;
+    }
     if (command === 'research') return await researchStatus(h, me);
     if (command === 'research-import') return await researchImport(h, me);
     if (command === 'research-compare') return await researchCompare(h, me, now);

@@ -1,9 +1,15 @@
-import { establishes } from './grounds';
+import { agentsCode, establishes, yearsShort } from './grounds';
 import { independentEvidence, toLookInto, type Evidence } from './independent';
 import { around, findQuote, passages, type Found } from './passages';
 import type { ExclusionPolicy } from './policy';
 import { needless } from './questions';
-import { Assessment, ProposedExclusion, type Ground, type Recommendation } from './shape';
+import {
+  Assessment,
+  ProposedExclusion,
+  type Ground,
+  type Recommendation,
+  type Rule,
+} from './shape';
 
 /**
  * What WoMA makes of an assessment. A rejection needs a ground that the policy has and that the
@@ -35,6 +41,42 @@ export interface Checked {
 const NOT_THERE = 'the quoted words are not in the posting';
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Words without which a sentence is about coworkers, or about looking after one's own work. */
+const SPEAKS_OF: Partial<Record<Rule, RegExp>> = {
+  client_contact: /\b(?:clients?|customers?|sales|selling|prospects?|pre-?sales)\b/i,
+  leadership:
+    /\b(?:direct reports|people manage\w*|manag\w+ (?:a |the |an )?(?:\w+ )?(?:team|people|engineers)|(?:lead|leading|build|building|hire|hiring) (?:a |the |an |our |your )?(?:\w+ ){0,2}(?:team|engineers|organization)|head of|founding)\b/i,
+};
+/** What our reader kept of the duties or of the requirements is a few words, such as bare headings. */
+function isPartial(posting: string): boolean {
+  if (!/^Read through a web search on /m.test(posting)) return false;
+  const under = (heading: string) =>
+    (new RegExp(`^${heading}\\n((?:- .*\\n?)+)`, 'm').exec(posting)?.[1] ?? '')
+      .split(/\s+/)
+      .filter((w) => /\w/.test(w)).length;
+  return under('What you will do') < 25 || under('Requirements') < 25;
+}
+/** What an opening lacks to be worth an evening, or null. */
+function shortOf(a: Partial<Assessment>, agents: boolean): string | null {
+  const rule = (r: Rule) => a.rules?.find((x) => x.rule === r);
+  if (rule('place')?.standing !== 'fits') return 'the posting does not say that the place fits';
+  const bad = a.rules?.find((r) => r.standing === 'conflicts');
+  if (bad) return `${bad.rule} speaks against it: “${bad.posting_quote}”`;
+  const needs = a.central ?? [];
+  const met = needs.filter(
+    (c) =>
+      c.standing === 'shown' ||
+      c.standing === 'closely_related' ||
+      (c.standing === 'agents_do_it' && agents),
+  );
+  // Agents write code. That alone does not make the applicant the one who is chosen.
+  if (!needs.some((c) => c.standing === 'shown' || c.standing === 'closely_related'))
+    return 'the background shows nothing of what the job is mostly about';
+  return met.length * 2 > needs.length
+    ? null
+    : 'the background does not show most of what the job is about';
+}
 
 export function checkAssessment(
   output: unknown,
@@ -79,6 +121,28 @@ export function checkAssessment(
   a.preferences?.forEach((p, i) =>
     look(p.posting_quote, 'posting', `preferences[${i}].posting_quote`),
   );
+
+  // A rule or a need without its words says nothing. It is shown as not stated, and never as met.
+  a.rules = a.rules
+    ?.filter((r, i, l) => l.findIndex((x) => x.rule === r.rule) === i)
+    .map((r, i) =>
+      r.standing === 'not_stated'
+        ? { ...r, posting_quote: null }
+        : r.posting_quote && look(r.posting_quote, 'posting', `rules[${i}]`) !== 'missing'
+          ? r.standing === 'conflicts' && !SPEAKS_OF[r.rule]?.test(r.posting_quote)
+            ? { ...r, standing: SPEAKS_OF[r.rule] ? ('unclear' as const) : r.standing }
+            : r
+          : { ...r, standing: 'not_stated' as const, posting_quote: null },
+    );
+  a.central = a.central?.map((c, i) => {
+    const there = look(c.posting_quote, 'posting', `central[${i}].posting_quote`) !== 'missing';
+    const shown =
+      c.standing === 'agents_do_it' ||
+      c.standing === 'not_shown' ||
+      (!!c.background_quote &&
+        look(c.background_quote, 'background', `central[${i}].background_quote`) !== 'missing');
+    return there && shown ? c : { ...c, standing: 'not_shown' as const, background_quote: null };
+  });
 
   const all = passages(text.posting);
   const established: Ground[] = [];
@@ -170,6 +234,10 @@ export function checkAssessment(
       else if (a.match === 'poor_match') change('deprioritize', 'it calls the match poor');
       else if (a.match === 'insufficient_evidence')
         change('investigate', 'it could not judge the match');
+      else {
+        const why = shortOf(a, agentsCode(all));
+        if (why) change('investigate', why);
+      }
     }
   }
   // A weak ranking needs a material weakness. Resolve inconsistent rankings
@@ -189,6 +257,40 @@ export function checkAssessment(
         )))
   )
     change('investigate', 'check whether the gaps actually outweigh the fit');
+  const needs = a.central?.length ?? 0;
+  // The words that are there settle it, and not a reader's caution about something ordinary.
+  if (
+    final === 'investigate' &&
+    recommendation === 'investigate' &&
+    !notes.length &&
+    !refused.length &&
+    (a.match === 'strong_match' || a.match === 'reasonable_match') &&
+    // One thing that is shown, or something near to everything the job is about.
+    (a.central?.some((c) => c.standing === 'shown') ||
+      (needs >= 3 && a.central!.every((c) => c.standing === 'closely_related'))) &&
+    !shortOf(a, agentsCode(all))
+  )
+    change(
+      'pursue',
+      'the place fits, no rule speaks against it, and the background shows the work',
+    );
+  // Years that nobody makes up for, in any field. Where agents write the code a few are forgiven.
+  const short = yearsShort(all, policy);
+  if (short && (final === 'pursue' || final === 'investigate')) {
+    const why = `it asks for ${Math.ceil(short.years)} years more than you have: “${short.words}”`;
+    if (short.years >= 4) change('deprioritize', why);
+    else if (final === 'pursue' && short.years >= (agentsCode(all) ? 3 : 1))
+      change('investigate', why);
+  }
+  // Headings without what stands under them: the copy that was read is not the whole posting.
+  if (final === 'pursue' && isPartial(text.posting))
+    change('investigate', 'only a part of the posting could be read');
+  // Words of the posting put it somewhere else or hide the employer, though not beyond doubt.
+  const against = a.rules?.find(
+    (r) => r.standing === 'conflicts' && (r.rule === 'place' || r.rule === 'employer'),
+  );
+  if (against && final === 'investigate')
+    change('deprioritize', `${against.rule} speaks against it: “${against.posting_quote}”`);
   if (final === null) notes.push('no recommendation');
   const originalQuestions = a.owner_questions ?? [];
   const suppressed: Checked['suppressed'] = [];

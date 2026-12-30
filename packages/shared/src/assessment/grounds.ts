@@ -149,6 +149,9 @@ const office = (c: Case): Verdict => {
 };
 const residence = (c: Case): Verdict => {
   if (!c.policy.home) return no('the policy names no home');
+  const accepted = c.policy.offices.map((o) => o.split(',')[0]!.trim());
+  if (c.all.some((p) => FIELD.test(p.line) && names(p.words, accepted).length))
+    return no('an accepted office is named');
   const field = (p: Passage) => FIELD.test(p.line);
   if (
     c.all.some(
@@ -295,8 +298,25 @@ export const ANOTHER_WAY =
   /\b(?:or equivalent(?! (?:roles?|positions?|titles?|jobs?|functions?)\b)|equivalent (?:experience|combination|practical)|or (?:an? )?(?:master|bachelor|ph\.?d|degree)\w*|in lieu|or \d+\+? years?|or comparable|combination of)\b/i;
 const SOFT =
   /\b(?:typically|usually|generally|around|about|approximately|roughly|ideally|ideal|preferr?\w*|prefer(?:ably)?|desir\w+|nice|a plus|bonus|recommended|suggested|or so)\b|~\s?\d/i;
+/**
+ * Engineers here have agents or AI tools write code. Building agents for customers is something else,
+ * so "AI agents" alone does not show it.
+ */
+const AGENTS_CODE =
+  /\b(?:claude code|codex|(?:github |microsoft )?copilot|cursor|windsurf|(?:coding|code) (?:agents?|assistants?|harness\w*)|agentic (?:coding|engineering|development|software development)|AI[- ](?:assisted|native|driven|augmented|powered|first) (?:(?:software|product) )?(?:development|engineering|coding|developer|engineer|SDLC)|AI (?:coding|development|developer|engineering) tools?|agent[- ](?:directed|written|assisted) (?:code|development)|vibe[- ]cod\w+)\b/i;
+export const agentsCode = (all: readonly Passage[]): boolean =>
+  all.some(
+    (p) =>
+      AGENTS_CODE.test(p.words) &&
+      !NEGATED.test(p.words) &&
+      !UNBANNED.test(p.words) &&
+      !forHiring(p) &&
+      !/\b(?:database|SQL|mouse|text) cursor|\bcursors\b/i.test(p.words),
+  );
 const experience = ({ said, all, policy }: Case): Verdict => {
   const known = policy.experience;
+  if (agentsCode(all))
+    return no('agents write code there, and the policy accepts a gap in years for that');
   return oneOf(said, (p) => {
     const found = [...p.words.matchAll(YEARS)];
     if (!found.length) return 'the quoted words state no length of experience';
@@ -329,6 +349,34 @@ const experience = ({ said, all, policy }: Case): Verdict => {
     return why;
   });
 };
+
+/**
+ * The longest experience the posting demands, in whatever field, and by how many years it is more
+ * than all of the applicant's. For a field that the background does not record this excludes
+ * nothing, but nobody is chosen for "10+ years" of anything with half of that in all.
+ */
+export function yearsShort(
+  all: readonly Passage[],
+  { experience: { engineering_months: have } }: ExclusionPolicy,
+): { years: number; words: string } | null {
+  if (have === null) return null;
+  let most: { years: number; words: string } | null = null;
+  for (const p of all) {
+    if (p.wished || SOFT.test(p.words) || OPTIONAL.test(p.words) || NEGATED.test(p.words)) continue;
+    if (!/\bexperienc\w*|\brequire\w*|\bbackground\b/i.test(`${p.heading} ${p.words}`)) continue;
+    if (
+      /\b(?:years? of age|years? old|guidelines?|our \w+ (?:years|team)|we (?:have|bring)|founded|in business|combined|leaders having|staffing|(?:company|firm) (?:with|has))\b/i.test(
+        p.words,
+      )
+    )
+      continue;
+    for (const m of p.words.matchAll(YEARS)) {
+      const years = (NUMBER[m[1]!.toLowerCase()] ?? Number(m[1])) - have / 12;
+      if (years > 0 && years < 20 && years > (most?.years ?? 0)) most = { years, words: p.words };
+    }
+  }
+  return most;
+}
 
 const AI = String.raw`(?:AI|A\.I\.|artificial intelligence|LLMs?|Copilot|ChatGPT|Claude|Cursor|coding (?:agents?|assistants?)|generative (?:AI|tools)|AI-(?:generated|assisted|written))`;
 const FORBIDS = new RegExp(
@@ -517,9 +565,12 @@ export function establishes(ground: Ground, c: Case): Verdict {
     case 'employer_not_named':
       if (!policy.refuses_unnamed_employer) return no('the policy has no such rule');
       return oneOf(said, (p) =>
-        /\b(?:our|a|my) (?:[\w-]+ ){0,3}client\b|\bon behalf of (?:a|an|our)\b|\b(?:confidential|undisclosed|unnamed) (?:client|company|employer)\b/i.test(
+        // The line that WoMA's own reader writes when a posting names nobody.
+        /^The posting does not name the employer\.?$/.test(p.words) ||
+        (/\b(?:our|a|my) (?:[\w-]+ ){0,3}client\b|\bon behalf of (?:a|an|our)\b|\b(?:confidential|undisclosed|unnamed) (?:client|company|employer)\b/i.test(
           p.words,
-        ) && !/\b(?:for|with|to) our clients?\b/i.test(p.words)
+        ) &&
+          !/\b(?:for|with|to) our clients?\b/i.test(p.words))
           ? null
           : 'the quoted words do not say that somebody else is the employer',
       );
