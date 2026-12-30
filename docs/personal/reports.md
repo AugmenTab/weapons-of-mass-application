@@ -75,7 +75,7 @@ the other files hold more.
 | Contact | The person, and mail, email or fax when that was the way. Empty for an online application. |
 | Result | The result in words, such as "Application filed". |
 
-When you record that you applied, WoMA looks up the employer's phone number and address with its next turn of the clock, usually within some ten minutes, and adds them to the entry as a revision of its own. It takes only what the employer's own site says, or two other sites, and changes nothing that you wrote. They are kept on the record of the employer too, so the next application there needs no search, and a number that you correct in an entry counts from then on. Prepare the log after that. The screen names what is still blank after a download.
+When you record that you applied, WoMA looks up the employer's phone number and address with its next turn of the clock, usually within some ten minutes, and adds them to the entry as a revision of its own. It takes only what the employer's own site says, or two other sites, and changes nothing that you wrote. They are kept on the record of the employer too, so the next application there needs no search, and a number that you correct in an entry counts from then on. An interview or a talk with an employer that you record gets the same details; the number of a person you name there stays on that entry. Download the log after that. The screen names what is still blank after a download.
 
 ## What files contain
 

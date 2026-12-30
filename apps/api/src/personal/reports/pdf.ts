@@ -16,7 +16,6 @@ const FONT_BOLD = readFileSync(require.resolve('dejavu-fonts-ttf/ttf/DejaVuSans-
 
 const PAGE: [number, number] = [612, 792];
 const MARGIN = { top: 54, bottom: 54, left: 54, right: 54 };
-const WIDTH = PAGE[0] - MARGIN.left - MARGIN.right;
 const INK = rgb(0.1, 0.1, 0.1);
 const MUTED = rgb(0.38, 0.38, 0.38);
 const RULE = rgb(0.75, 0.75, 0.75);
@@ -44,6 +43,10 @@ class Layout {
   regular!: PDFFont;
   bold!: PDFFont;
   page!: PDFPage;
+  size = PAGE;
+  get width() {
+    return this.size[0] - MARGIN.left - MARGIN.right;
+  }
   y = 0;
   pages: PDFPage[] = [];
   replaced = 0;
@@ -56,8 +59,10 @@ class Layout {
     title: string,
     generatedAt: Date,
     draftLabel: string | null = null,
+    landscape = false,
   ): Promise<Layout> {
     const l = new Layout();
+    if (landscape) l.size = [PAGE[1], PAGE[0]];
     l.draftLabel = draftLabel;
     l.doc = await PDFDocument.create();
     l.doc.registerFontkit(fontkit);
@@ -93,9 +98,9 @@ class Layout {
   }
 
   newPage(continued = true) {
-    this.page = this.doc.addPage(PAGE);
+    this.page = this.doc.addPage(this.size);
     this.pages.push(this.page);
-    this.y = PAGE[1] - MARGIN.top;
+    this.y = this.size[1] - MARGIN.top;
     if (this.draftLabel) {
       this.text(this.draftLabel, { size: 9, font: this.bold, color: rgb(0.6, 0.1, 0.05) });
     }
@@ -153,7 +158,7 @@ class Layout {
     const size = opts.size ?? 10;
     const font = opts.font ?? this.regular;
     const indent = opts.indent ?? 0;
-    for (const line of this.wrap(raw, WIDTH - indent, size, font)) {
+    for (const line of this.wrap(raw, this.width - indent, size, font)) {
       this.ensure(size * 1.35);
       this.page.drawText(line, {
         x: MARGIN.left + indent,
@@ -177,7 +182,7 @@ class Layout {
     this.ensure(6);
     this.page.drawLine({
       start: { x: MARGIN.left, y: this.y },
-      end: { x: MARGIN.left + WIDTH, y: this.y },
+      end: { x: MARGIN.left + this.width, y: this.y },
       thickness: 0.5,
       color: RULE,
     });
@@ -186,7 +191,7 @@ class Layout {
 
   table<R>(cols: Column<R>[], rows: R[], size = 8.5, empty = '—') {
     const total = cols.reduce((a, c) => a + c.width, 0);
-    const widths = cols.map((c) => (c.width / total) * WIDTH);
+    const widths = cols.map((c) => (c.width / total) * this.width);
     const lineH = size * 1.3;
     const drawHeader = () => {
       this.ensure(lineH * 2);
@@ -230,7 +235,7 @@ class Layout {
       this.y -= height;
       this.page.drawLine({
         start: { x: MARGIN.left, y: this.y + 1 },
-        end: { x: MARGIN.left + WIDTH, y: this.y + 1 },
+        end: { x: MARGIN.left + this.width, y: this.y + 1 },
         thickness: 0.3,
         color: RULE,
       });
@@ -387,12 +392,12 @@ async function employmentPdf(data: ReportData): Promise<{ bytes: Uint8Array; rep
 type LogRow = ReturnType<typeof logRow>;
 const lines = (parts: Array<string | null | false>) => parts.filter(Boolean).join('\n');
 const LOG_COLUMNS: Column<LogRow>[] = [
-  { title: 'Date', width: 12, get: (r) => r.date },
-  { title: 'Activity', width: 15, get: (r) => r.activity },
-  { title: 'Type of Job', width: 20, get: (r) => r.job },
+  { title: 'Date', width: 10, get: (r) => r.date },
+  { title: 'Activity', width: 14, get: (r) => r.activity },
+  { title: 'Type of Job', width: 19, get: (r) => r.job },
   { title: 'Employer/Service/Agency', width: 28, get: (r) => lines(r.employer) },
-  { title: 'Contact', width: 14, get: (r) => lines(r.contact) },
-  { title: 'Result', width: 11, get: (r) => r.result },
+  { title: 'Contact', width: 19, get: (r) => lines(r.contact) },
+  { title: 'Result', width: 10, get: (r) => r.result },
 ];
 
 /**
@@ -401,12 +406,12 @@ const LOG_COLUMNS: Column<LogRow>[] = [
  * Social Security number, which WoMA never has, and the number of required searches.
  */
 async function weeklyPdf(data: ReportData): Promise<{ bytes: Uint8Array; replaced: number }> {
-  const l = await Layout.create(TYPE_TITLE.weekly!, new Date(data.generated_at));
+  const l = await Layout.create(TYPE_TITLE.weekly!, new Date(data.generated_at), null, true);
   const us = (d: string) => `${d.slice(5, 7)}/${d.slice(8)}/${d.slice(0, 4)}`;
   const week = `${us(data.range.start)} to ${us(data.range.end)}`;
   const name = data.claimant_name ?? '';
   const form = l.doc.getForm();
-  const half = WIDTH / 2;
+  const half = l.width / 2;
   const cell = (label: string, x: number, value: string | null, box?: string, max = 0) => {
     const text = `${label}:`;
     l.page.drawText(text, { x, y: l.y - 11, size: 9.5, font: l.bold, color: INK });

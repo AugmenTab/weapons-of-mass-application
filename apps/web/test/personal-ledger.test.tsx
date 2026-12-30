@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { server } from './server';
 
@@ -145,6 +145,17 @@ describe('quick add (01.3)', () => {
     await waitFor(() => expect(posted).toHaveLength(2));
     expect(posted[1]!.duplicate_decision).toEqual({ confirm_new: true });
     expect(posted[1]!.idempotency_key).not.toBe(posted[0]!.idempotency_key);
+  });
+
+  it('an evening entry has the day of the owner, and how an interview was held is not assumed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-31T02:00:00Z') });
+    try {
+      renderAt('/ledger/new?kind=interview&type=employment:primary&subject_id=s1');
+      expect(await screen.findByLabelText('Date')).toHaveValue('2026-12-30');
+      expect(screen.getByLabelText('How')).toHaveValue('unknown');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('an unknown date is a choice, not today', async () => {

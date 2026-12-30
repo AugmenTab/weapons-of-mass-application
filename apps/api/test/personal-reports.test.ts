@@ -421,7 +421,7 @@ describe('work-search log (02-C, 02-D)', () => {
     const { pages, info, fields } = await pdfText(pdf.bytes);
     // Word for word: anything added to the page fails here.
     expect(pages.join('\n').trim()).toMatchInlineSnapshot(
-      `"Work Search Activity Log Name: Sample Ñame Person Week of: 12/13/2026 to 12/19/2026 Social Security #: Number of Required Searches: Date Activity Type of Job Employer/Service/Agency Contact Result 12/13/2026 Applied for job online Developer Birch, Example https://birch.example/openings/ B Application filed"`,
+      `"Work Search Activity Log Name: Sample Ñame Person Week of: 12/13/2026 to 12/19/2026 Social Security #: Number of Required Searches: Date Activity Type of Job Employer/Service/Agency Contact Result 12/13/2026 Applied for job online Developer Birch, Example https://birch.example/openings/B Application filed"`,
     );
     expect(fields).toEqual({ 'Social Security Number': '', 'Number of Required Searches': '3' });
     expect(info.Title).toBe('Work Search Activity Log');

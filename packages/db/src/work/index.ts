@@ -259,6 +259,7 @@ export async function appliedTo(h: TenantHandle, userId: string) {
 }
 
 export interface Uncontacted {
+  kind: string;
   activity_id: string;
   revision: number;
   employer: string;
@@ -272,7 +273,10 @@ export interface Uncontacted {
   known: Contact;
 }
 export type Contact = Record<string, string | null>;
-/** Applications sent since a day, each with what is on record about how to reach the employer. */
+/**
+ * Applications sent since a day, and interviews and talks held, which the log lists with the same
+ * details of the employer, each with what is on record about how to reach the employer.
+ */
 export async function applicationsSince(
   h: TenantHandle,
   userId: string,
@@ -316,10 +320,10 @@ export async function applicationsSince(
           eq(ledgerActivities.tenantId, h.tenantId),
           eq(ledgerActivities.userId, userId),
           eq(ledgerActivities.domain, 'employment'),
-          eq(ledgerActivities.kind, 'application'),
           eq(ledgerActivities.status, 'recorded'),
           eq(ledgerActivities.voided, false),
-          eq(ledgerActivities.result, 'submitted'),
+          sql`(${ledgerActivities.kind}, ${ledgerActivities.result}) in
+            (('application', 'submitted'), ('interview', 'completed'), ('employer_contact', 'completed'))`,
           sql`${ledgerActivities.localDate} >= ${day}`,
         ),
       )
@@ -327,6 +331,7 @@ export async function applicationsSince(
   );
   return rows.map(({ a, e, org, ever, email }) => ({
     activity_id: a.id,
+    kind: a.kind,
     revision: a.currentRevision,
     employer: org.displayName,
     title: e.roleTitle,

@@ -612,6 +612,50 @@ describe('a pass', () => {
       expect((await newest(b.activity_id)).phone).toBeNull();
     });
 
+    it('is on the entry of an interview too, whose own person and number stay there', async () => {
+      const c = codex({ linkedin: [page(LI)], indeed: [page(IN)], contact: hazel });
+      await go(c, true);
+      const a = await applied('Hazel Example', 'Tools Engineer');
+      await go(c, true);
+      const asked = c.asked.length;
+      const { subject } = await ledger.getActivityDetail(o.handle, o.userId, a.activity_id);
+      const talk = (n: number, contact: object, result = 'completed') =>
+        ledger.recordActivity(o.handle, o.userId, {
+          idempotency_key: `ui-interview-${n}`,
+          classification: { type: 'employment', variant: 'primary' },
+          kind: 'interview',
+          subject_id: subject!.id,
+          facts: {
+            occurred: { precision: 'date', date: now().toISOString().slice(0, 10), zone: 'UTC' },
+            result,
+            method: 'video',
+            mode: 'personal',
+            contact,
+          },
+        });
+      const one = await talk(1, { person: 'Robin Sample' });
+      const two = await talk(2, { person: 'Kim Sample', phone: '555-222-3333' });
+      const planned = await talk(3, {}, 'scheduled');
+      await go(c, true);
+      expect(c.asked).toHaveLength(asked);
+      const newest = async (id: string) =>
+        (await facts(id)).sort((x, y) => x.revision - y.revision).at(-1)!.facts.contact;
+      expect(await newest(one.activity_id)).toMatchObject({
+        person: 'Robin Sample',
+        phone: '(555) 201-3000',
+        city: 'Dayton',
+      });
+      expect(await newest(two.activity_id)).toMatchObject({
+        phone: '555-222-3333',
+        city: 'Dayton',
+      });
+      expect(await facts(planned.activity_id)).toHaveLength(1);
+      // The next application gets the number of the employer, and not of the interviewer.
+      const b = await applied('Hazel Example', 'Backend Engineer');
+      await go(c, true);
+      expect(await newest(b.activity_id)).toMatchObject({ phone: '(555) 201-3000' });
+    });
+
     it('is left blank when nobody says it, and is not asked about without end', async () => {
       const w: World = {
         linkedin: [page(LI)],

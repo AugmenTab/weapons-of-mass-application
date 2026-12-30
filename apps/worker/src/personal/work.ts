@@ -194,7 +194,8 @@ function toAdd(a: work.Uncontacted, known: work.Contact): work.Contact {
   const had = (f: string) => [a.contact, ...a.ever].some((c) => c[f]);
   const placed = PLACE.some(had);
   return Object.fromEntries(
-    [...PLACE, 'phone', 'email']
+    // An interview has the address of a person, and not the general one.
+    [...PLACE, 'phone', ...(a.kind === 'application' ? ['email'] : [])]
       .filter((f) => known[f] && !(PLACE.includes(f) ? placed : had(f)))
       .map((f) => [f, known[f]!]),
   );
@@ -224,7 +225,8 @@ async function unreached(d: WorkDeps): Promise<Reachable[]> {
   for (const mine of by.values()) {
     const known = { ...mine[0]!.known };
     // The latest entry that says it counts, so that a correction by the owner reaches the record.
-    for (const a of mine) {
+    // The number of an interviewer is not that of the employer.
+    for (const a of mine.filter((x) => x.kind === 'application')) {
       if (a.contact.phone) known.phone = a.contact.phone;
       if (a.contact.email) known.email = a.contact.email;
       if (a.contact.city) for (const f of PLACE) known[f] = a.contact[f] ?? null;
@@ -659,7 +661,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
   const reach = async () => {
     for (const { mine, known, ask } of await unreached(d)) {
       go();
-      const { employer, title, posting } = mine[0]!;
+      const { employer, title, posting } = mine.find((a) => a.kind === 'application') ?? mine[0]!;
       const name = contactStep(employer);
       let got = known;
       let reason = 'Contact details taken from the record of this employer';
