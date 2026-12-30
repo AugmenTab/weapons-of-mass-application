@@ -264,8 +264,14 @@ export interface Uncontacted {
   employer: string;
   title: string | null;
   posting: string | null;
-  contact: Record<string, string | null>;
+  contact: Contact;
+  /** What an earlier revision had and the owner took out again. It is not put back. */
+  ever: Contact[];
+  organization_id: string;
+  /** What the record of the employer says, with the e-mail address of the latest application. */
+  known: Contact;
 }
+export type Contact = Record<string, string | null>;
 /** Applications sent since a day, each with what is on record about how to reach the employer. */
 export async function applicationsSince(
   h: TenantHandle,
@@ -274,7 +280,22 @@ export async function applicationsSince(
 ): Promise<Uncontacted[]> {
   const rows = await h.run((tx) =>
     tx
-      .select({ a: ledgerActivities, e: ledgerEvents, employer: ledgerOrganizations.displayName })
+      .select({
+        a: ledgerActivities,
+        e: ledgerEvents,
+        org: ledgerOrganizations,
+        ever: sql<Contact[]>`(
+          select coalesce(jsonb_agg(x.contact), '[]') from ledger_events x
+           where x.tenant_id = ${ledgerActivities.tenantId} and x.activity_id = ${ledgerActivities.id}
+             and x.revision < ${ledgerActivities.currentRevision})`,
+        email: sql<string | null>`(
+          select x.contact->>'email' from ledger_activities b
+            join ledger_events x on x.tenant_id = b.tenant_id and x.id = b.current_event_id
+           where b.tenant_id = ${ledgerActivities.tenantId} and b.user_id = ${ledgerActivities.userId}
+             and b.organization_id = ${ledgerActivities.organizationId}
+             and b.kind = 'application' and not b.voided and x.contact->>'email' is not null
+           order by b.updated_seq desc limit 1)`,
+      })
       .from(ledgerActivities)
       .innerJoin(
         ledgerEvents,
@@ -304,14 +325,51 @@ export async function applicationsSince(
       )
       .orderBy(asc(ledgerActivities.updatedSeq)),
   );
-  return rows.map(({ a, e, employer }) => ({
+  return rows.map(({ a, e, org, ever, email }) => ({
     activity_id: a.id,
     revision: a.currentRevision,
-    employer,
+    employer: org.displayName,
     title: e.roleTitle,
     posting: e.postingUrl,
-    contact: e.contact as Record<string, string | null>,
+    contact: e.contact as Contact,
+    ever,
+    organization_id: org.id,
+    known: {
+      street: org.street,
+      city: org.city,
+      state: org.state,
+      postal_code: org.postalCode,
+      phone: org.phone,
+      email,
+    },
   }));
+}
+/** Keeps on the record of an employer how it can be reached, for every later application there. */
+export async function keepContact(
+  h: TenantHandle,
+  userId: string,
+  organizationId: string,
+  c: Contact,
+): Promise<void> {
+  const set = {
+    ...(c.phone ? { phone: c.phone } : {}),
+    ...(c.city
+      ? { street: c.street, city: c.city, state: c.state, postalCode: c.postal_code }
+      : {}),
+  };
+  if (!Object.keys(set).length) return;
+  await h.run((tx) =>
+    tx
+      .update(ledgerOrganizations)
+      .set(set)
+      .where(
+        and(
+          eq(ledgerOrganizations.tenantId, h.tenantId),
+          eq(ledgerOrganizations.userId, userId),
+          eq(ledgerOrganizations.id, organizationId),
+        ),
+      ),
+  );
 }
 
 // Assessments -----------------------------------------------------------------------------------

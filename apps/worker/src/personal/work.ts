@@ -183,41 +183,68 @@ class Ended extends Error {
   }
 }
 
-/** For so many days after an application its employer is looked up, and so long an answer holds. */
+/** For so many days after an application its employer is looked up, and so long a look holds. */
 const CONTACT_DAYS = 14;
 const contactStep = (employer: string) => `contact ${employer}`;
-const lacks = (a: work.Uncontacted) => !a.contact.phone || !a.contact.city;
-/** Employers of late applications that nobody knows how to reach, and that were not looked up. */
-async function unreached(d: WorkDeps): Promise<{ mine: work.Uncontacted[]; asked: boolean }[]> {
+const PLACE = ['street', 'city', 'state', 'postal_code'];
+const lacks = (c: work.Contact) => !c.phone || !c.city;
+/** What is known and not in the entry. What the owner wrote or took out stays so. */
+function toAdd(a: work.Uncontacted, known: work.Contact): work.Contact {
+  // An address is one thing: nothing is mixed into one that is there in part.
+  const had = (f: string) => [a.contact, ...a.ever].some((c) => c[f]);
+  const placed = PLACE.some(had);
+  return Object.fromEntries(
+    [...PLACE, 'phone', 'email']
+      .filter((f) => known[f] && !(PLACE.includes(f) ? placed : had(f)))
+      .map((f) => [f, known[f]!]),
+  );
+}
+interface Reachable {
+  mine: work.Uncontacted[];
+  known: work.Contact;
+  /** The web is searched only for what the record of the employer does not have. */
+  ask: boolean;
+}
+/** Late applications by employer whose entries can be filled in, or whose employer is to be looked up. */
+async function unreached(d: WorkDeps): Promise<Reachable[]> {
   const since = d.now().getTime() - CONTACT_DAYS * DAY;
-  const all = await work.applicationsSince(
+  const by = new Map<string, work.Uncontacted[]>();
+  for (const a of await work.applicationsSince(
     d.handle,
     d.userId,
     new Date(since).toISOString().slice(0, 10),
-  );
-  const by = new Map<string, work.Uncontacted[]>();
-  for (const a of all) {
+  )) {
     const k = partyKey(a.employer);
     by.set(k, [...(by.get(k) ?? []), a]);
   }
   const late = (await work.latestPasses(d.handle, d.userId)).filter(
     (p) => Date.parse(p.started_at) > d.now().getTime() - DAY,
   );
-  const out: Awaited<ReturnType<typeof unreached>> = [];
+  const out: Reachable[] = [];
   for (const mine of by.values()) {
-    if (!mine.some(lacks)) continue;
+    const known = { ...mine[0]!.known };
+    // The latest entry that says it counts, so that a correction by the owner reaches the record.
+    for (const a of mine) {
+      if (a.contact.phone) known.phone = a.contact.phone;
+      if (a.contact.email) known.email = a.contact.email;
+      if (a.contact.city) for (const f of PLACE) known[f] = a.contact[f] ?? null;
+    }
+    for (const a of new Map(mine.map((x) => [x.organization_id, x])).values())
+      if ([...PLACE, 'phone'].some((f) => known[f] && known[f] !== a.known[f]))
+        await work.keepContact(d.handle, d.userId, a.organization_id, known);
     const name = contactStep(mine[0]!.employer);
     const asked = await work.lastDone(d.handle, d.userId, name);
     // What goes wrong again and again rests for a day.
     const failed = late.filter((p) =>
       p.steps.some((s) => s.step === name && s.status === 'failed'),
     );
-    if (failed.length >= BATCH_TRIES) continue;
-    const fresh = asked !== null && asked.getTime() >= since;
-    // One that was added after the look takes over what is known of the others.
-    const known = mine.some((a) => a.contact.phone || a.contact.city);
-    const empty = mine.some((a) => !a.contact.phone && !a.contact.city);
-    if (!fresh || (known && empty)) out.push({ mine, asked: fresh });
+    const ask =
+      lacks(known) &&
+      mine.some((a) => lacks(a.contact)) &&
+      (asked === null || asked.getTime() < since) &&
+      failed.length < BATCH_TRIES;
+    if (ask || mine.some((a) => Object.keys(toAdd(a, known)).length))
+      out.push({ mine, known, ask });
   }
   return out;
 }
@@ -630,20 +657,13 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
 
   /** The log of a job search asks how each employer can be reached. What the owner wrote stays. */
   const reach = async () => {
-    for (const { mine, asked } of await unreached(d)) {
+    for (const { mine, known, ask } of await unreached(d)) {
       go();
       const { employer, title, posting } = mine[0]!;
       const name = contactStep(employer);
-      const had =
-        mine.find((a) => !lacks(a))?.contact ??
-        (asked ? mine.find((a) => a.contact.phone || a.contact.city)?.contact : undefined);
-      let got: Record<string, string | null>;
-      let reason: string;
-      if (had) {
-        const fields = ['street', 'city', 'state', 'postal_code', 'phone', 'email'];
-        got = Object.fromEntries(fields.map((f) => [f, had[f] ?? null]));
-        reason = 'Contact details taken over from another application to this employer';
-      } else {
+      let got = known;
+      let reason = 'Contact details taken from the record of this employer';
+      if (ask) {
         const { llm, waits } = watched(d.client({ subject: name }));
         const about = [title, posting?.replace(/[?#].*$/, '')].filter(Boolean).join(' ');
         const r = await findEmployerContact(llm, { name: employer, posting: about }, day, options);
@@ -654,19 +674,20 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
         }
         broken = 0;
         const { phone, email, address, pages } = r.contact;
-        got = { ...address, phone, email };
+        // What is on record already is better known than what a search says.
+        got = {
+          ...(known.city ? known : address),
+          phone: known.phone ?? phone,
+          email: known.email ?? email,
+        };
         reason = `Contact details found by a web search: ${pages.join(' ')}`.slice(0, 2000);
+        for (const id of new Set(mine.map((a) => a.organization_id)))
+          await work.keepContact(h, userId, id, got);
+        step(name);
       }
-      for (const [f, v] of Object.entries(got)) if (v) add(name, f);
+      const added = ask ? name : 'contacts';
       for (const a of mine) {
-        // An address is one thing: nothing is mixed into one that is there in part.
-        const place = ['street', 'city', 'state', 'postal_code'];
-        const placed = place.some((f) => a.contact[f]);
-        const extra = Object.fromEntries(
-          Object.entries(got).filter(
-            ([f, v]) => v && !a.contact[f] && !(placed && place.includes(f)),
-          ),
-        );
+        const extra = toAdd(a, got);
         if (!Object.keys(extra).length) continue;
         try {
           await ledger.correctActivity(
@@ -682,12 +703,12 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
             { now },
             'agent',
           );
+          add(added, 'entries_filled_in');
         } catch (e) {
           // The owner was at it in the same moment. What they wrote counts.
           if (!(e instanceof ledger.LedgerConflictError)) throw e;
         }
       }
-      step(name);
       await save();
     }
   };

@@ -83,7 +83,7 @@ continuation pages.
 | Contact method | Online, Email, Phone, In person, Mail, Fax, Video, Other or Unknown. |
 | Result | The action's result in words. |
 
-When you record that you applied, WoMA looks up the employer's phone number and address with its next turn of the clock, usually within some ten minutes, and adds them to the entry as a revision of its own. It takes only what the employer's own site says, or two other sites, and changes nothing that you wrote. Tick the entry for the week after that, or confirm it again. The notes of the log name what is still blank: your name, a phone number, or the city, state and ZIP.
+When you record that you applied, WoMA looks up the employer's phone number and address with its next turn of the clock, usually within some ten minutes, and adds them to the entry as a revision of its own. It takes only what the employer's own site says, or two other sites, and changes nothing that you wrote. They are kept on the record of the employer too, so the next application there needs no search, and a number that you correct in an entry counts from then on. Tick the entry for the week after that, or confirm it again. The notes of the log name what is still blank: your name, a phone number, or the city, state and ZIP.
 
 The footer reads "prepared by you; not filed or certified", and no page claims approval,
 eligibility or compliance.

@@ -514,12 +514,14 @@ describe('a pass', () => {
   describe('how an employer can be reached', () => {
     const nothing = { value: null, pages: [] };
     const own = 'https://hazel.example/contact';
-    const applied = async (employer: string, title: string, contact: object = {}) =>
-      ledger.recordActivity(o.handle, o.userId, {
+    const applied = async (employer: string, title: string, contact: object = {}) => {
+      // As the page does it: an employer that is on record is taken from there.
+      const [org] = await ledger.listOrganizations(o.handle, o.userId, employer);
+      return ledger.recordActivity(o.handle, o.userId, {
         idempotency_key: `ui-${title}`.replaceAll(' ', '-'),
         classification: { type: 'employment', variant: 'primary' },
         kind: 'application',
-        new_organization: { display_name: employer },
+        ...(org ? { organization_id: org.id } : { new_organization: { display_name: employer } }),
         new_opportunity: { role_title: title, url: `https://hazel.example/jobs/${title.length}` },
         duplicate_decision: { confirm_new: true },
         facts: {
@@ -531,6 +533,7 @@ describe('a pass', () => {
           contact,
         },
       });
+    };
     const facts = async (id: string) =>
       (await ledger.getActivityDetail(o.handle, o.userId, id)).revisions;
     const hazel = {
@@ -559,7 +562,8 @@ describe('a pass', () => {
       const [first, last] = [await facts(a.activity_id), await facts(b.activity_id)];
       const newest = first.sort((x, y) => x.revision - y.revision).at(-1)!;
       expect(newest).toMatchObject({ revision: 2, actor: 'agent' });
-      expect(newest.facts.contact).toMatchObject({ phone: '(555) 201-3000', city: 'Dayton' });
+      // The number that the owner had goes before the one from the web.
+      expect(newest.facts.contact).toMatchObject({ phone: '555-000-1111', city: 'Dayton' });
       expect(last.sort((x, y) => x.revision - y.revision).at(-1)!.facts.contact).toMatchObject({
         phone: '555-000-1111',
         city: 'Dayton',
@@ -573,6 +577,39 @@ describe('a pass', () => {
       expect(c.asked).toHaveLength(before + 1);
       expect((await facts(third.activity_id)).length).toBe(2);
       expect(await go(c, true)).toMatchObject({ pass: null, status: 'resting' });
+    });
+
+    it('stays on the record of the employer, with the owner’s own word before any other', async () => {
+      const c = codex({ linkedin: [page(LI)], indeed: [page(IN)], contact: hazel });
+      await go(c, true);
+      const a = await applied('Hazel Example', 'Tools Engineer');
+      await go(c, true);
+      const change = async (id: string, contact: object) => {
+        const all = (await facts(id)).sort((x, y) => x.revision - y.revision);
+        const { revision, facts: f } = all.at(-1)!;
+        await ledger.correctActivity(o.handle, o.userId, id, {
+          idempotency_key: `own-${id}-${revision}`,
+          expected_revision: revision,
+          reason: 'my own look',
+          changes: { contact: { ...f.contact, ...contact } },
+        });
+      };
+      await change(a.activity_id, { phone: '555-777-8888' });
+      expect(await go(c, true)).toMatchObject({ pass: null, status: 'resting' });
+      // Months later the search has nothing more to say.
+      const asked = c.asked.filter((x) => x === 'contact').length;
+      later(24 * 60);
+      const b = await applied('Hazel Example', 'Backend Engineer');
+      await go(c, true);
+      await go(c, true);
+      const newest = async (id: string) =>
+        (await facts(id)).sort((x, y) => x.revision - y.revision).at(-1)!.facts.contact;
+      expect(await newest(b.activity_id)).toMatchObject({ phone: '555-777-8888', city: 'Dayton' });
+      expect(c.asked.filter((x) => x === 'contact')).toHaveLength(asked);
+      // What the owner takes out is not put back.
+      await change(b.activity_id, { phone: null });
+      await go(c, true);
+      expect((await newest(b.activity_id)).phone).toBeNull();
     });
 
     it('is left blank when nobody says it, and is not asked about without end', async () => {
