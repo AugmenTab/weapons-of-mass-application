@@ -14,7 +14,7 @@ import { seedOracle } from './report-fixture';
 /**
  * A screening decision is never an application, an activity or a report entry. The screen has no
  * database access at all; this shows the effect: a full replay beside a real history leaves every
- * stored row, frozen report, weekly candidate and suppression key exactly as it was.
+ * stored row, frozen report, log candidate and suppression key exactly as it was.
  */
 let env: TestEnv;
 let root: string;
@@ -71,7 +71,12 @@ it('a full screening replay writes nothing and changes no count', async () => {
   const read = async () => ({
     stored: await everyRow(o.id),
     frozen: await reports.getReport(o.handle, o.userId, first.id),
-    candidates: await reports.weekCandidates(o.handle, o.userId, '2026-12-13', 'America/Chicago'),
+    candidates: await reports.logCandidates(
+      o.handle,
+      o.userId,
+      { start: '2026-12-13', end: '2026-12-19' },
+      'America/Chicago',
+    ),
     suppressed: await ledger.listLedgerSubmittedJobKeys(o.handle, o.userId),
   });
   const before = await read();

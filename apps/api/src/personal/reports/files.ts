@@ -38,8 +38,7 @@ const EMPLOYMENT_HEADERS: Array<[string, (r: PublicRow) => string | number | nul
   ['evidence_files', (r) => r.evidence_files],
 ];
 
-const WEEKLY_HEADERS: Array<[string, (r: PublicRow, week: string) => string | number | null]> = [
-  ['week_start', (_r, w) => w],
+const WEEKLY_HEADERS: Array<[string, (r: PublicRow) => string | number | null]> = [
   ['date', (r) => r.date],
   ['activity', (r) => r.action],
   ['type_of_job', (r) => r.title],
@@ -84,13 +83,10 @@ export function renderCsv(data: ReportData): Uint8Array {
   const cell = (v: string | number | null) => quote(v === null || v === undefined ? '' : String(v));
   if (data.type === 'weekly') {
     lines.push(WEEKLY_HEADERS.map(([h]) => h).join(','));
-    const rows = new Map(data.rows.map((r) => [r.row_id, publicRow('weekly', r, false)]));
-    for (const w of data.weeks) {
-      for (const id of w.row_ids)
-        lines.push(
-          WEEKLY_HEADERS.map(([, get]) => cell(get(rows.get(id)!, w.week_start))).join(','),
-        );
-    }
+    for (const r of data.rows)
+      lines.push(
+        WEEKLY_HEADERS.map(([, get]) => cell(get(publicRow('weekly', r, false)))).join(','),
+      );
   } else if (data.type === 'employment') {
     lines.push(EMPLOYMENT_HEADERS.map(([h]) => h).join(','));
     for (const r of data.rows)
@@ -129,7 +125,12 @@ export function reportJson(data: ReportData, revision: number) {
       label: data.range.label ?? null,
     },
     filters: publicFilters(data.filters),
-    ...(data.type === 'weekly' ? { claimant_name: data.claimant_name ?? null } : {}),
+    ...(data.type === 'weekly'
+      ? {
+          claimant_name: data.claimant_name ?? null,
+          requirement: data.requirement ?? data.weeks[0]?.requirement ?? null,
+        }
+      : {}),
     ...(data.type === 'commercial' ? { include_terms: terms } : {}),
     counts:
       data.type === 'commercial'
@@ -145,13 +146,6 @@ export function reportJson(data: ReportData, revision: number) {
       partial: w.partial,
       row_ids: w.row_ids,
       ...(w.metrics ? { counts: w.metrics } : {}),
-      ...(data.type === 'weekly'
-        ? {
-            requirement: w.requirement ?? null,
-            selected: w.selected ?? 0,
-            difference: w.difference ?? null,
-          }
-        : {}),
     })),
     rows,
     undated: data.type === 'weekly' ? [] : data.undated.map((r) => publicRow(data.type, r, terms)),

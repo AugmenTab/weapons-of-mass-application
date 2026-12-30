@@ -4,7 +4,7 @@ import { DEFAULT_ZONE, isRealDate, isValidZone, weekdayOf } from './ledger-time'
 
 /**
  * Report contracts (phase 02). A report has exactly one scope, resolved on the server from the
- * closed `type`: employment history, the reviewed weekly work-search log (a strict subset of
+ * closed `type`: employment history, the work-search log (`weekly`, a strict subset of
  * employment), or private commercial history. There is no combined type.
  */
 export const REPORT_SCHEMA_VERSION = 1;
@@ -13,8 +13,8 @@ export type ReportType = z.infer<typeof ReportType>;
 
 /** Template revisions; bump when a rendered layout or field mapping changes. */
 export const TEMPLATE_VERSIONS: Record<ReportType, string> = {
-  employment: 'employment-history/1',
-  weekly: 'work-search-log/1',
+  employment: 'employment-history/2',
+  weekly: 'work-search-log/2',
   commercial: 'commercial-history/1',
 };
 
@@ -80,6 +80,10 @@ export const ReportRequest = z
         type: z.literal('weekly'),
         /** Printed as entered; never an identifier. */
         claimant_name: z.string().trim().max(120).nullable().default(null),
+        /** Everything the owner did in the period is listed, but for what they take out here. */
+        leave_out: z.array(id).max(500).default([]),
+        /** Assisted entries, which are listed only when the owner ticked them. */
+        reviewed: z.array(id).max(500).default([]),
       })
       .strict(),
     z
@@ -105,27 +109,26 @@ export const ReportRequest = z
 export type ReportRequest = z.infer<typeof ReportRequest>;
 export type ReportRequestInput = z.input<typeof ReportRequest>;
 
-export const ExportFormat = z.enum(['pdf', 'csv', 'json']);
-export type ExportFormat = z.infer<typeof ExportFormat>;
+export const DownloadFormat = z.enum(['pdf', 'csv', 'json', 'zip']);
+export type DownloadFormat = z.infer<typeof DownloadFormat>;
 
-export const ExportRequest = z
+/** One file, drawn from the frozen report when it is asked for. Nothing of it is stored. */
+export const DownloadRequest = z
   .object({
-    request_key: key,
-    formats: z.array(ExportFormat).min(1).max(3),
-    /** Bundle the files (and any selected evidence) in one ZIP. */
-    zip: z.boolean().default(false),
-    /** Exact evidence associations from this report's preview; only with zip. */
+    /** A ZIP holds the other three and any selected evidence. */
+    format: DownloadFormat,
+    /** Exact evidence associations from this report's preview; only in a ZIP. */
     evidence_link_ids: z.array(id).max(200).default([]),
-    /** Explicit decision to export an incomplete report with its omissions listed. */
+    /** Explicit decision to take an incomplete report with its omissions listed. */
     accept_incomplete: z.boolean().default(false),
   })
   .strict()
-  .refine((r) => r.zip || r.evidence_link_ids.length === 0, {
+  .refine((r) => r.format === 'zip' || r.evidence_link_ids.length === 0, {
     path: ['evidence_link_ids'],
     message: 'Evidence is only included in a ZIP.',
   });
-export type ExportRequest = z.infer<typeof ExportRequest>;
-export type ExportRequestInput = z.input<typeof ExportRequest>;
+export type DownloadRequest = z.infer<typeof DownloadRequest>;
+export type DownloadRequestInput = z.input<typeof DownloadRequest>;
 
 export const SnapshotNotes = z
   .object({
@@ -135,18 +138,6 @@ export const SnapshotNotes = z
     hold: z.boolean().default(false),
   })
   .strict();
-
-export const SelectionInput = z
-  .object({
-    week_start: date.refine((d) => weekdayOf(d) === 0, 'Weeks start on Sunday.'),
-    activity_id: id,
-    /** The revision you reviewed; a later correction makes the selection stale. */
-    revision: z.number().int().min(1),
-    /** Required for assisted entries: you reviewed this one individually. */
-    reviewed_assisted: z.boolean().default(false),
-  })
-  .strict();
-export type SelectionInput = z.infer<typeof SelectionInput>;
 
 export const RequirementInput = z
   .object({
@@ -297,6 +288,8 @@ export interface EmploymentMetrics {
   hired: number;
 }
 
+export type RequirementStatus = 'value' | 'unknown' | 'exempt' | 'none' | 'varies';
+
 export interface WeekSection {
   week_start: string;
   week_end: string;
@@ -305,8 +298,8 @@ export interface WeekSection {
   partial: boolean;
   row_ids: string[];
   metrics?: EmploymentMetrics;
-  /** Weekly log only. */
-  requirement?: { status: 'value' | 'unknown' | 'exempt' | 'none'; value: number | null };
+  /** These three only in a log frozen before `work-search-log/2`, which went week by week. */
+  requirement?: { status: RequirementStatus; value: number | null };
   selected?: number;
   /** value - selected when a number is known and positive, else null. */
   difference?: number | null;
@@ -328,6 +321,8 @@ export interface ReportData {
   filters: Record<string, unknown>;
   generated_at: string;
   claimant_name?: string | null;
+  /** Work-search log only: the number of searches a week, as entered. */
+  requirement?: { status: RequirementStatus; value: number | null };
   include_terms?: boolean;
   rows: ReportRow[];
   undated: ReportRow[];
@@ -367,3 +362,11 @@ export const CATEGORY_LABEL: Record<string, string> = {
   experiment: 'Experiment',
   decision: 'Decision',
 };
+
+/** The number of searches asked for, in words, as the log prints it. */
+export function requirementText(data: ReportData): string {
+  const r = data.requirement ?? data.weeks[0]?.requirement;
+  if (r?.status === 'value') return `${r.value} per week`;
+  if (r?.status === 'exempt') return 'Exempt (as you entered)';
+  return r?.status === 'varies' ? 'Differs from week to week' : 'Unknown';
+}

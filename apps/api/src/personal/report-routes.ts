@@ -4,16 +4,15 @@ import { z } from 'zod';
 import { ownerProfile, reports } from '@wma/db';
 import {
   DEFAULT_ZONE,
-  ExportRequest,
+  DownloadRequest,
   isValidZone,
   ReminderInput,
   RequirementInput,
-  SelectionInput,
   SnapshotNotes,
 } from '@wma/shared';
 import type { PersonalEnv } from './app';
 import { BadRequestError, jsonBody, ledgerError } from './ledger-routes';
-import { exportReport, RenderError } from './reports/export';
+import { downloadReport, RenderError } from './reports/export';
 
 const UUID = z.uuid();
 const KEY = z
@@ -77,35 +76,19 @@ export function reportRoutes(filesDir: string | null | undefined): Hono<Personal
     return c.json(await reports.dashboard(handle, userId, zoneOf(c), deps(c)));
   });
 
-  r.get('/weeks/:sunday', async (c) => {
+  r.get('/log', async (c) => {
     const { handle, userId } = session(c);
-    const sunday = z.iso.date().parse(c.req.param('sunday'));
-    const [week, facts] = await Promise.all([
-      reports.weekCandidates(handle, userId, sunday, zoneOf(c)),
+    const day = z.iso.date();
+    const range = { start: day.parse(c.req.query('start')), end: day.parse(c.req.query('end')) };
+    const [log, facts] = await Promise.all([
+      reports.logCandidates(handle, userId, range, zoneOf(c)),
       ownerProfile.getSection(handle, userId, 'facts'),
     ]);
     // Only a name that the owner approved is offered, and they can print another.
     const name = facts.approved?.items.find(
       (x) => x.kind === 'identity' && x.field === 'name' && x.state === 'stated',
     );
-    return c.json({ ...week, claimant_name: name?.kind === 'identity' ? name.value : null });
-  });
-
-  r.post('/selections', async (c) => {
-    const { handle, userId } = session(c);
-    const input = SelectionInput.parse(await jsonBody(c));
-    await reports.selectForWeek(handle, userId, input, zoneOf(c), deps(c));
-    return c.body(null, 204);
-  });
-
-  r.post('/selections/remove', async (c) => {
-    const { handle, userId } = session(c);
-    const input = z
-      .object({ week_start: z.iso.date(), activity_id: UUID })
-      .strict()
-      .parse(await jsonBody(c));
-    await reports.deselectForWeek(handle, userId, input.week_start, input.activity_id);
-    return c.body(null, 204);
+    return c.json({ ...log, claimant_name: name?.kind === 'identity' ? name.value : null });
   });
 
   r.get('/requirements', async (c) => {
@@ -141,16 +124,17 @@ export function reportRoutes(filesDir: string | null | undefined): Hono<Personal
     return c.body(null, 204);
   });
 
-  r.get('/files/:id', async (c) => {
+  r.post('/:id/download', async (c) => {
     const { handle, userId } = session(c);
-    const f = await reports.openReportFile(handle, userId, UUID.parse(c.req.param('id')), deps(c));
-    const type =
-      {
-        pdf: 'application/pdf',
-        csv: 'text/csv; charset=utf-8',
-        json: 'application/json',
-        zip: 'application/zip',
-      }[f.format] ?? 'application/octet-stream';
+    const input = DownloadRequest.parse(await jsonBody(c));
+    const id = UUID.parse(c.req.param('id'));
+    const f = await downloadReport(handle, userId, id, input, deps(c));
+    const type = {
+      pdf: 'application/pdf',
+      csv: 'text/csv; charset=utf-8',
+      json: 'application/json',
+      zip: 'application/zip',
+    }[input.format];
     c.header('Content-Type', type);
     c.header('Content-Length', String(f.bytes.byteLength));
     c.header(
@@ -160,21 +144,7 @@ export function reportRoutes(filesDir: string | null | undefined): Hono<Personal
     c.header('Cache-Control', 'private, no-store');
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Content-Security-Policy', "sandbox; default-src 'none'");
-    c.header('X-Checksum-Sha256', f.sha256);
     return c.body(new Uint8Array(f.bytes));
-  });
-
-  r.post('/:id/exports', async (c) => {
-    const { handle, userId } = session(c);
-    const input = ExportRequest.parse(await jsonBody(c));
-    const result = await exportReport(
-      handle,
-      userId,
-      UUID.parse(c.req.param('id')),
-      input,
-      deps(c),
-    );
-    return c.json(result, result.replayed ? 200 : 201);
   });
 
   r.get('/:id', async (c) => {

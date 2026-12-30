@@ -1,7 +1,7 @@
 /**
  * Local PDF rendering with pdf-lib and the bundled DejaVu fonts (embedded and subset): real,
  * searchable text, US Letter, no remote assets, no scripts, no form fields. Three templates:
- * employment history, the weekly work-search log and private commercial history.
+ * employment history, the work-search log and private commercial history.
  */
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -11,7 +11,7 @@ import {
   CATEGORY_LABEL,
   type EmploymentMetrics,
   type ReportData,
-  type WeekSection,
+  requirementText,
 } from '@wma/shared';
 import { publicRow, publicWarnings, TYPE_TITLE, type PublicRow } from './project';
 
@@ -384,7 +384,7 @@ async function employmentPdf(
     new Date(data.generated_at),
     data.incomplete ? INCOMPLETE_BANNER : null,
   );
-  const rows = new Map(data.rows.map((r) => [r.row_id, publicRow('employment', r, false)]));
+  const rows = data.rows.map((r) => publicRow('employment', r, false));
   header(
     l,
     data,
@@ -392,23 +392,9 @@ async function employmentPdf(
     `${showRange(data.range.start, data.range.end)}${data.range.label ? ` (${data.range.label})` : ''}`,
   );
   l.continuation = [`${TYPE_TITLE.employment}: ${showRange(data.range.start, data.range.end)}`];
-  l.heading('Whole period', 12);
   l.text(metricsLine(data.employment!), { size: 9.5 });
-  for (const w of data.weeks as WeekSection[]) {
-    l.heading(
-      `Week of ${showRange(w.week_start, w.week_end)}${w.partial ? ` — partial: ${showRange(w.slice_start, w.slice_end)} only` : ''}`,
-      11.5,
-    );
-    l.continuation = [
-      `${TYPE_TITLE.employment}: ${showRange(data.range.start, data.range.end)}`,
-      `Week of ${showRange(w.week_start, w.week_end)}`,
-    ];
-    l.text(metricsLine(w.metrics!), { size: 9 });
-    const weekRows = w.row_ids.map((id) => rows.get(id)!).filter(Boolean);
-    if (weekRows.length) l.table(EMP_COLUMNS, weekRows);
-    else l.text('Nothing recorded in this week.', { size: 9, color: MUTED });
-  }
-  l.continuation = [`${TYPE_TITLE.employment}: ${showRange(data.range.start, data.range.end)}`];
+  if (rows.length) l.table(EMP_COLUMNS, rows);
+  else l.text('Nothing recorded in this period.', { size: 9, color: MUTED });
   if (data.undated.length) {
     l.heading('Undated: not in any dated total', 11.5);
     l.table(
@@ -438,112 +424,90 @@ async function weeklyPdf(
     new Date(data.generated_at),
     data.incomplete ? INCOMPLETE_BANNER : null,
   );
-  const rows = new Map(data.rows.map((r) => [r.row_id, publicRow('weekly', r, false)]));
+  const rows = data.rows.map((r) => publicRow('weekly', r, false));
   const name = data.claimant_name ?? null;
   const notes = publicWarnings(data);
-  data.weeks.forEach((w, wi) => {
-    if (wi > 0) l.newPage(false);
-    const week = `Week: ${showRange(w.week_start, w.week_end)}${w.partial ? ` (partial: ${showRange(w.slice_start, w.slice_end)} only)` : ''}`;
-    l.continuation = [`${TYPE_TITLE.weekly} · ${week} · Name: ${name ?? '(blank)'}`];
-    l.heading(TYPE_TITLE.weekly!, 16);
-    l.text(
-      'A personal record of work-search activities, prepared by you with WoMA for your own review. Not an agency form; not filed, reviewed, endorsed or certified by any agency or by WoMA.',
-      { size: 8, color: MUTED },
-    );
-    l.gap(4);
-    const top = l.y;
-    const h1 = l.field('Name (as you will print it)', name, WIDTH * 0.5, MARGIN.left);
-    l.field(
-      'Claimant ID (leave blank; complete privately)',
-      null,
-      WIDTH * 0.5,
-      MARGIN.left + WIDTH * 0.5,
-    );
-    l.y = top - h1 - 4;
-    const top2 = l.y;
-    const req = w.requirement;
-    const reqText =
-      req?.status === 'value'
-        ? String(req.value)
-        : req?.status === 'exempt'
-          ? 'Exempt (as you entered)'
-          : 'Unknown';
-    const h2 = l.field(
-      'Week (Sunday through Saturday)',
-      `${showDay(w.week_start)} – ${showDay(w.week_end)}`,
-      WIDTH * 0.5,
-      MARGIN.left,
-    );
-    l.field(
-      'Number of work-search activities required, if known',
-      reqText,
-      WIDTH * 0.5,
-      MARGIN.left + WIDTH * 0.5,
-    );
-    l.y = top2 - h2 - 4;
-    l.text(
-      `Activities listed: ${w.selected ?? 0}${w.difference ? ` · ${w.difference} fewer than the number you entered` : ''}. This record does not say whether a week meets any requirement.`,
-      { size: 8.5 },
-    );
-    if (wi === 0 && notes.length) {
-      l.text('Notes', { size: 9, font: l.bold });
-      for (const x of notes) l.text(`• ${x.message}`, { size: 8.5, indent: 6 });
-    }
-    l.rule();
-    const list = w.row_ids.map((id) => rows.get(id)!).filter(Boolean);
-    if (!list.length) {
-      l.text('No activities are listed for this week.', { size: 10 });
-      return;
-    }
-    list.forEach((r, i) => {
-      l.ensure(150);
-      l.text(`Activity ${i + 1}`, { size: 9.5, font: l.bold });
-      const c = r.contact!;
-      const grid: Array<Array<[string, string | null, number]>> = [
+  const period = showRange(data.range.start, data.range.end);
+  l.continuation = [`${TYPE_TITLE.weekly} · ${period} · Name: ${name ?? '(blank)'}`];
+  l.heading(TYPE_TITLE.weekly!, 16);
+  l.text(
+    'A personal record of work-search activities, prepared by you with WoMA for your own review. Not an agency form; not filed, reviewed, endorsed or certified by any agency or by WoMA.',
+    { size: 8, color: MUTED },
+  );
+  l.gap(4);
+  const top = l.y;
+  const h1 = l.field('Name (as you will print it)', name, WIDTH * 0.5, MARGIN.left);
+  l.field(
+    'Claimant ID (leave blank; complete privately)',
+    null,
+    WIDTH * 0.5,
+    MARGIN.left + WIDTH * 0.5,
+  );
+  l.y = top - h1 - 4;
+  const top2 = l.y;
+  const h2 = l.field('Period', period, WIDTH * 0.5, MARGIN.left);
+  l.field(
+    'Number of work-search activities required, if known',
+    requirementText(data),
+    WIDTH * 0.5,
+    MARGIN.left + WIDTH * 0.5,
+  );
+  l.y = top2 - h2 - 4;
+  l.text(`Activities listed: ${rows.length}`, { size: 8.5 });
+  if (notes.length) {
+    l.text('Notes', { size: 9, font: l.bold });
+    for (const x of notes) l.text(`• ${x.message}`, { size: 8.5, indent: 6 });
+  }
+  l.rule();
+  if (!rows.length) l.text('No activities are listed for this period.', { size: 10 });
+  rows.forEach((r, i) => {
+    l.ensure(150);
+    l.text(`Activity ${i + 1}`, { size: 9.5, font: l.bold });
+    const c = r.contact!;
+    const grid: Array<Array<[string, string | null, number]>> = [
+      [
+        ['Date of activity', showDay(r.date), 0.25],
+        ['Activity', r.action, 0.3],
+        ['Type of job', r.title, 0.45],
+      ],
+      [
+        ['Employer, service or agency', r.organization, 0.5],
+        ['Street or internet address', c.street ?? r.address ?? c.web_address, 0.5],
+      ],
+      [
+        ['City', c.city, 0.35],
+        ['State', c.state, 0.15],
+        ['ZIP', c.postal_code, 0.2],
+        ['Phone', c.phone, 0.3],
+      ],
+      [
+        ['Person contacted, if known', c.person, 0.35],
+        ['Contact method', r.method, 0.2],
         [
-          ['Date of activity', showDay(r.date), 0.25],
-          ['Activity', r.action, 0.3],
-          ['Type of job', r.title, 0.45],
+          'Email, fax or website',
+          [c.email, c.fax, c.web_address ?? (c.street ? r.address : null)]
+            .filter(Boolean)
+            .join(' · ') || null,
+          0.45,
         ],
-        [
-          ['Employer, service or agency', r.organization, 0.5],
-          ['Street or internet address', c.street ?? r.address ?? c.web_address, 0.5],
-        ],
-        [
-          ['City', c.city, 0.35],
-          ['State', c.state, 0.15],
-          ['ZIP', c.postal_code, 0.2],
-          ['Phone', c.phone, 0.3],
-        ],
-        [
-          ['Person contacted, if known', c.person, 0.35],
-          ['Contact method', r.method, 0.2],
-          [
-            'Email, fax or website',
-            [c.email, c.fax, c.web_address ?? (c.street ? r.address : null)]
-              .filter(Boolean)
-              .join(' · ') || null,
-            0.45,
-          ],
-        ],
-        [
-          ['Posting intermediary (job board or agency), if any', c.intermediary, 0.45],
-          ['Result', r.result, 0.55],
-        ],
-      ];
-      for (const line of grid) {
-        l.ensure(36);
-        const start = l.y;
-        let x = MARGIN.left;
-        let tallest = 0;
-        for (const [label, value, frac] of line) {
-          tallest = Math.max(tallest, l.field(label, value, WIDTH * frac, x));
-          x += WIDTH * frac;
-        }
-        l.y = start - tallest - 3;
+      ],
+      [
+        ['Posting intermediary (job board or agency), if any', c.intermediary, 0.45],
+        ['Result', r.result, 0.55],
+      ],
+    ];
+    for (const line of grid) {
+      l.ensure(36);
+      const start = l.y;
+      let x = MARGIN.left;
+      let tallest = 0;
+      for (const [label, value, frac] of line) {
+        tallest = Math.max(tallest, l.field(label, value, WIDTH * frac, x));
+        x += WIDTH * frac;
       }
-      l.gap(6);
-    });
+      l.y = start - tallest - 3;
+    }
+    l.gap(6);
   });
   const bytes = await l.finish(
     `${TYPE_TITLE.weekly} · template ${data.template} · revision ${revision} · prepared by you; not filed or certified`,

@@ -1,150 +1,129 @@
-import { addDays, weekStart } from '@wma/shared';
+import { weekStart } from '@wma/shared';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { errorMessage } from '../../api';
 import { KIND_LABEL, MODE_LABEL, RESULT_LABEL } from '../ledger/labels';
-import { reportsApi, type Requirement, type WeekCandidate } from './api';
-import { newKey, ReportsNav, showDay, showRange, todayIn } from './period';
+import { reportsApi, type LogCandidate, type Requirement } from './api';
+import {
+  newKey,
+  PeriodFields,
+  presetRange,
+  ReportsNav,
+  showDay,
+  todayIn,
+  type PresetId,
+} from './period';
 
-const STATE_TEXT: Record<WeekCandidate['state'], string> = {
+const STATE_TEXT: Record<LogCandidate['state'], string> = {
   selectable: '',
-  needs_review: 'Assisted: review it individually to select',
-  not_creditable: 'Autonomous or unknown: kept out of the log',
+  needs_review: 'Assisted: tick it if it belongs in the log',
+  not_creditable: 'Not done by you: kept out of the log',
   not_an_action: 'Not a work-search action',
-  outside_week: 'Now dated outside this week',
 };
 
+/** Any period. What you did in it is in the log, unless you take something out. */
 export function WeeklyPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const today = todayIn();
-  const week = params.get('week') ?? addDays(weekStart(today), -7);
-  const [data, setData] = useState<{
-    candidates: WeekCandidate[];
-    requirement: { status: string; value: number | null };
-    claimant_name?: string | null;
-  } | null>(null);
+  const preset = (params.get('period') as PresetId) ?? 'this_week';
+  const fallback = presetRange(preset, today) ?? presetRange('this_week', today)!;
+  const start = params.get('start') ?? fallback.start;
+  const end = params.get('end') ?? fallback.end;
+  const valid = !!start && !!end && start <= end;
+  const [data, setData] = useState<Awaited<ReturnType<typeof reportsApi.log>> | null>(null);
   const [requirements, setRequirements] = useState<Requirement[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   // The name of the profile, until another one is typed.
-  const [typed, setClaimant] = useState<string | null>(null);
+  const [typed, setTyped] = useState<string | null>(null);
   const claimant = typed ?? data?.claimant_name ?? '';
-  const [reviewed, setReviewed] = useState<Record<string, boolean>>({});
+  /** Only what was ticked or unticked by hand. */
+  const [ticks, setTicks] = useState<Record<string, boolean>>({});
+  const listed = (c: LogCandidate) =>
+    c.state === 'selectable'
+      ? (ticks[c.activity_id] ?? true)
+      : c.state === 'needs_review' && !!ticks[c.activity_id];
 
   const load = useCallback(async () => {
+    if (!valid) return setData(null);
     try {
-      const [w, q] = await Promise.all([reportsApi.week(week), reportsApi.requirements()]);
+      const [w, q] = await Promise.all([reportsApi.log(start, end), reportsApi.requirements()]);
       setData(w);
       setRequirements(q.requirements);
       setError(null);
     } catch (e) {
       setError(errorMessage(e));
     }
-  }, [week]);
+  }, [start, end, valid]);
   useEffect(() => {
     void load();
   }, [load]);
 
-  const go = (w: string) => setParams({ week: w }, { replace: false });
-
-  async function toggle(c: WeekCandidate) {
-    setBusy(c.activity_id);
-    setError(null);
-    const deselect = c.selected && !c.stale;
-    // Show the choice at once; the reload below confirms it (or the error restores it).
-    setData((d) =>
-      d
-        ? {
-            ...d,
-            candidates: d.candidates.map((x) =>
-              x.activity_id === c.activity_id ? { ...x, selected: !deselect, stale: false } : x,
-            ),
-          }
-        : d,
-    );
-    try {
-      if (deselect) await reportsApi.deselect(week, c.activity_id);
-      else
-        await reportsApi.select({
-          week_start: week,
-          activity_id: c.activity_id,
-          revision: c.revision,
-          reviewed_assisted: c.mode === 'assisted' ? !!reviewed[c.activity_id] : false,
-        });
-      await load();
-    } catch (e) {
-      setError(errorMessage(e));
-      await load();
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function prepare() {
-    setBusy('prepare');
+    setBusy(true);
     setError(null);
+    const of = (state: LogCandidate['state'], on: boolean) =>
+      data!.candidates.filter((c) => c.state === state && listed(c) === on);
     try {
       const view = await reportsApi.create({
         version: 1,
         request_key: newKey(),
         type: 'weekly',
-        start: week,
-        end: addDays(week, 6),
+        start,
+        end,
         zone: 'America/Chicago',
-        period_label: 'week',
         claimant_name: claimant.trim() || null,
+        leave_out: of('selectable', false).map((c) => c.activity_id),
+        reviewed: of('needs_review', true).map((c) => c.activity_id),
       });
       navigate(`/reports/view/${view.id}`);
     } catch (e) {
       setError(errorMessage(e));
-      setBusy(null);
+      setBusy(false);
     }
   }
 
-  const selected = data?.candidates.filter((c) => c.selected && !c.stale).length ?? 0;
+  const count = data?.candidates.filter(listed).length ?? 0;
   const req = data?.requirement;
   return (
     <section className="stack reports">
       <h1>Reports</h1>
       <ReportsNav />
-      <h2>Weekly work-search log</h2>
+      <h2>Work-search log</h2>
       <p className="muted">
-        Choose exactly which actions belong in this week&apos;s log. Nothing is selected for you,
-        and the log never says whether a week meets any requirement.
+        Everything you did in these dates to find work. Untick what should not be in the log. It
+        never says whether you met a requirement.
       </p>
-      <div className="row week-nav">
-        <button type="button" onClick={() => go(addDays(week, -7))}>
-          ← Previous week
-        </button>
-        <strong className="grow" aria-live="polite">
-          Week of {showRange(week, addDays(week, 6))}
-        </strong>
-        <button type="button" onClick={() => go(addDays(week, 7))}>
-          Next week →
-        </button>
-      </div>
+      <PeriodFields
+        preset={preset}
+        start={start}
+        end={end}
+        today={today}
+        onChange={(v) =>
+          setParams({ period: v.preset, start: v.start, end: v.end }, { replace: true })
+        }
+      />
       {error && (
         <p role="alert" className="banner error">
           {error}
         </p>
       )}
       <p className="banner">
-        Selected: <strong>{selected}</strong>
+        In the log: <strong>{count}</strong>
         {req?.status === 'value' && (
           <>
             {' '}
-            · Number you entered: <strong>{req.value}</strong>
-            {req.value! > selected && <> · {req.value! - selected} more to reach it</>}
+            · Number you entered: <strong>{req.value}</strong> per week
           </>
         )}
-        {req?.status === 'unknown' && <> · Required number: unknown</>}
-        {req?.status === 'exempt' && <> · You marked this week exempt</>}
-        {req?.status === 'none' && <> · No required number entered</>}
+        {req?.status === 'exempt' && <> · You marked this period exempt</>}
+        {req?.status === 'varies' && <> · The number you entered differs from week to week</>}
+        {(req?.status === 'unknown' || req?.status === 'none') && <> · Required number: unknown</>}
       </p>
       {data && data.candidates.length === 0 && (
         <p className="muted">
-          Nothing is recorded in this week. <Link to="/ledger/new">Record an activity</Link>
+          Nothing is recorded in this period. <Link to="/ledger/new">Record an activity</Link>
         </p>
       )}
       {data && data.candidates.length > 0 && (
@@ -159,71 +138,43 @@ export function WeeklyPage() {
             </tr>
           </thead>
           <tbody>
-            {data.candidates.map((c) => {
-              const can = c.state === 'selectable' || c.state === 'needs_review';
-              return (
-                <tr key={c.activity_id}>
-                  <td data-label="In the log">
-                    {can || c.selected ? (
-                      <input
-                        type="checkbox"
-                        aria-label={`Include ${KIND_LABEL[c.kind] ?? c.kind}: ${c.organization ?? ''}`}
-                        checked={c.selected && !c.stale}
-                        disabled={
-                          busy !== null ||
-                          (c.state === 'needs_review' && !c.selected && !reviewed[c.activity_id])
-                        }
-                        onChange={() => toggle(c)}
-                      />
-                    ) : (
-                      <span className="muted">—</span>
-                    )}
-                    {c.stale && (
-                      <div>
-                        <span className="badge missing">Changed since selected</span>{' '}
-                        <button type="button" onClick={() => toggle(c)} disabled={busy !== null}>
-                          Reconfirm
-                        </button>
-                      </div>
-                    )}
-                  </td>
-                  <td data-label="Date">
-                    {showDay(c.date)}
-                    {c.time && <span className="muted small"> {c.time}</span>}
-                  </td>
-                  <td data-label="Action">
-                    <Link to={`/ledger/activities/${c.activity_id}`}>
-                      {KIND_LABEL[c.kind] ?? c.kind}
-                    </Link>
-                    {c.result && (
-                      <span className="muted small"> · {RESULT_LABEL[c.result] ?? c.result}</span>
-                    )}
-                  </td>
-                  <td data-label="Employer · role">
-                    {c.organization ?? '—'}
-                    {c.title && <span className="muted small"> · {c.title}</span>}
-                  </td>
-                  <td data-label="Who did it">
-                    {MODE_LABEL[c.mode] ?? c.mode}
-                    {STATE_TEXT[c.state] && (
-                      <div className="muted small">{STATE_TEXT[c.state]}</div>
-                    )}
-                    {c.state === 'needs_review' && !c.selected && (
-                      <label className="inline small">
-                        <input
-                          type="checkbox"
-                          checked={!!reviewed[c.activity_id]}
-                          onChange={(e) =>
-                            setReviewed({ ...reviewed, [c.activity_id]: e.target.checked })
-                          }
-                        />
-                        I reviewed this entry
-                      </label>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
+            {data.candidates.map((c) => (
+              <tr key={c.activity_id}>
+                <td data-label="In the log">
+                  {c.state === 'selectable' || c.state === 'needs_review' ? (
+                    <input
+                      type="checkbox"
+                      aria-label={`Include ${KIND_LABEL[c.kind] ?? c.kind}: ${c.organization ?? ''}`}
+                      checked={listed(c)}
+                      disabled={busy}
+                      onChange={(e) => setTicks({ ...ticks, [c.activity_id]: e.target.checked })}
+                    />
+                  ) : (
+                    <span className="muted">—</span>
+                  )}
+                </td>
+                <td data-label="Date">
+                  {showDay(c.date)}
+                  {c.time && <span className="muted small"> {c.time}</span>}
+                </td>
+                <td data-label="Action">
+                  <Link to={`/ledger/activities/${c.activity_id}`}>
+                    {KIND_LABEL[c.kind] ?? c.kind}
+                  </Link>
+                  {c.result && (
+                    <span className="muted small"> · {RESULT_LABEL[c.result] ?? c.result}</span>
+                  )}
+                </td>
+                <td data-label="Employer · role">
+                  {c.organization ?? '—'}
+                  {c.title && <span className="muted small"> · {c.title}</span>}
+                </td>
+                <td data-label="Who did it">
+                  {MODE_LABEL[c.mode] ?? c.mode}
+                  {STATE_TEXT[c.state] && <div className="muted small">{STATE_TEXT[c.state]}</div>}
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
       )}
@@ -233,7 +184,7 @@ export function WeeklyPage() {
           <input
             id="claimant"
             value={claimant}
-            onChange={(e) => setClaimant(e.target.value)}
+            onChange={(e) => setTyped(e.target.value)}
             autoComplete="name"
           />
           <p className="muted small">
@@ -241,11 +192,18 @@ export function WeeklyPage() {
             them for the printed form.
           </p>
         </div>
-        <button type="button" className="primary" onClick={prepare} disabled={busy !== null}>
-          Prepare this week&apos;s log
+        <button
+          type="button"
+          className="primary"
+          onClick={() => void prepare()}
+          disabled={busy || !data}
+        >
+          Prepare the log
         </button>
       </div>
-      <RequirementEditor week={week} requirements={requirements} onSaved={load} />
+      {valid && (
+        <RequirementEditor week={weekStart(start)} requirements={requirements} onSaved={load} />
+      )}
     </section>
   );
 }
@@ -284,7 +242,7 @@ function RequirementEditor(props: {
 
   return (
     <details className="card">
-      <summary>Weekly requirement you were given (optional)</summary>
+      <summary>Number of searches you were told to make (optional)</summary>
       <p className="muted small">
         Enter the number you were told, or mark it unknown or exempt. Later entries apply from their
         Sunday; earlier entries are kept as history.

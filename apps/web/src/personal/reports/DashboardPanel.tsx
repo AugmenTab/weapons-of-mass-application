@@ -77,14 +77,14 @@ export function DashboardPanel() {
         <ul className="rows">
           {data.weeks.map((w) => (
             <li key={w.week_start}>
-              <Link to={`/reports/weekly?week=${w.week_start}`}>
+              <Link to={`/reports/weekly?period=custom&start=${w.week_start}&end=${w.week_end}`}>
                 {w.in_progress ? 'Current week' : 'Last week'} (
                 {showRange(w.week_start, w.week_end)})
               </Link>
-              : {w.selected} selected for the log
+              : {w.done} {w.done === 1 ? 'activity' : 'activities'}
               {w.requirement.status === 'value' && <> · you entered {w.requirement.value}</>}
               {w.incomplete && !w.in_progress && (
-                <span className="badge missing"> Nothing selected yet</span>
+                <span className="badge missing"> Fewer than that</span>
               )}
             </li>
           ))}

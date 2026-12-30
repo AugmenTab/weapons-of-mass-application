@@ -1,22 +1,11 @@
 import type {
-  ExportRequestInput,
+  DownloadRequestInput,
   ReminderInput,
   ReportData,
   ReportRequestInput,
   RequirementInput,
-  SelectionInput,
 } from '@wma/shared';
-import { request } from '../../api';
-
-export interface ReportFile {
-  id: string;
-  format: string;
-  file_name: string;
-  sha256: string;
-  byte_count: number;
-  export_id: string;
-  created_at: string;
-}
+import { request, requestFile } from '../../api';
 
 export interface ReportView {
   id: string;
@@ -32,7 +21,6 @@ export interface ReportView {
   filing_date: string | null;
   hold: boolean;
   live_changed: boolean;
-  files: ReportFile[];
   revisions: Array<{ id: string; revision: number; generated_at: string }>;
   retention: { suggested_review_after: string | null; reason: string };
 }
@@ -44,13 +32,11 @@ export interface ReportSummary {
   type: string;
   range: ReportData['range'];
   generated_at: string;
-  file_count: number;
   latest_in_chain: boolean;
 }
 
-export interface WeekCandidate {
+export interface LogCandidate {
   activity_id: string;
-  revision: number;
   date: string;
   time: string | null;
   kind: string;
@@ -58,10 +44,7 @@ export interface WeekCandidate {
   mode: string;
   organization: string | null;
   title: string | null;
-  state: 'selectable' | 'needs_review' | 'not_creditable' | 'not_an_action' | 'outside_week';
-  selected: boolean;
-  stale: boolean;
-  reviewed_assisted: boolean;
+  state: 'selectable' | 'needs_review' | 'not_creditable' | 'not_an_action';
 }
 
 export interface Requirement {
@@ -89,7 +72,7 @@ export interface Dashboard {
     week_start: string;
     week_end: string;
     requirement: { status: string; value: number | null };
-    selected: number;
+    done: number;
     incomplete: boolean;
     in_progress: boolean;
   }>;
@@ -105,24 +88,25 @@ export const reportsApi = {
     }),
   notes: (id: string, body: { filing_date: string | null; hold: boolean }) =>
     request<ReportView>('POST', `/api/reports/${id}/notes`, { json: body }),
-  exportFiles: (id: string, body: ExportRequestInput) =>
-    request<{ export_id: string; files: ReportFile[]; replayed: boolean }>(
-      'POST',
-      `/api/reports/${id}/exports`,
-      { json: body },
-    ),
-  week: (sunday: string) =>
+  /** The browser puts the file where it puts every download. */
+  download: async (id: string, body: DownloadRequestInput) => {
+    const { blob, name } = await requestFile(`/api/reports/${id}/download`, body);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name ?? `report.${body.format}`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    // The browser may still be reading it right after the click.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  },
+  log: (start: string, end: string) =>
     request<{
-      week_start: string;
-      week_end: string;
-      candidates: WeekCandidate[];
-      requirement: { status: string; value: number | null };
+      candidates: LogCandidate[];
+      requirement: NonNullable<ReportData['requirement']>;
       claimant_name?: string | null;
-    }>('GET', `/api/reports/weeks/${sunday}`),
-  select: (body: SelectionInput) =>
-    request<void>('POST', '/api/reports/selections', { json: body }),
-  deselect: (week_start: string, activity_id: string) =>
-    request<void>('POST', '/api/reports/selections/remove', { json: { week_start, activity_id } }),
+    }>('GET', `/api/reports/log?${new URLSearchParams({ start, end }).toString()}`),
   requirements: () => request<{ requirements: Requirement[] }>('GET', '/api/reports/requirements'),
   addRequirement: (body: RequirementInput) =>
     request<{ requirements: Requirement[] }>('POST', '/api/reports/requirements', { json: body }),
@@ -132,5 +116,3 @@ export const reportsApi = {
   updateReminder: (id: string, body: { acknowledge?: boolean; snooze_until?: string | null }) =>
     request<void>('POST', `/api/reports/reminders/${id}`, { json: body }),
 };
-
-export const fileUrl = (id: string) => `/api/reports/files/${id}`;

@@ -139,11 +139,12 @@ it('previews and imports a résumé as an unapproved draft', async () => {
   expect((await me.call('GET', `${P}/sections/facts`)).body.approved).toBeNull();
 });
 
-it('offers the approved name to the weekly log, and none before', async () => {
+it('offers the approved name to the work-search log, and none before', async () => {
   const other = await personalInstance(() => new Date('2026-12-21T18:00:00Z'));
   try {
     const week = async () =>
-      (await other.call('GET', '/api/reports/weeks/2026-12-20')).body.claimant_name;
+      (await other.call('GET', '/api/reports/log?start=2026-12-20&end=2026-12-26')).body
+        .claimant_name;
     expect(await week()).toBeNull();
     const letter = await other.call('POST', `${P}/sources`, { kind: 'document', label: 'Letter' });
     const name = {

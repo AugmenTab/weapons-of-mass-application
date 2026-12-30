@@ -57,9 +57,9 @@ export function ReportsNav() {
       <NavLink to="/reports" end>
         Overview
       </NavLink>
-      <NavLink to="/reports/weekly">Weekly log</NavLink>
+      <NavLink to="/reports/weekly">Work-search log</NavLink>
       <NavLink to="/reports/commercial">Commercial (private)</NavLink>
-      <NavLink to="/reports/saved">Saved exports</NavLink>
+      <NavLink to="/reports/saved">Past reports</NavLink>
     </nav>
   );
 }

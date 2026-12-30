@@ -1,22 +1,21 @@
 /**
- * Report persistence: frozen snapshots and revision chains, stored export files, weekly
- * selections, user-entered requirements and reminders. Every function takes the owner from the
+ * Report persistence: frozen snapshots and revision chains,
+ * user-entered requirements and reminders. Every function takes the owner from the
  * session handle and user id; scope is resolved here from the closed report type before any
  * query, so a request cannot widen it.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { and, asc, desc, eq, inArray, max, sql } from 'drizzle-orm';
 import {
   addDays,
   localDateOf,
-  type ExportRequest,
+  type DownloadRequest,
   type ReminderInput,
   type ReportData,
   ReportRequest,
   type RequirementInput,
-  type SelectionInput,
   TEMPLATE_VERSIONS,
   REPORT_SCHEMA_VERSION,
   weekStart,
@@ -30,18 +29,21 @@ import {
   ledgerBlobs,
   ledgerEvidence,
   ledgerEvidenceLinks,
-  reportExports,
-  reportFiles,
   reportReminders,
   reportRequirements,
-  reportSelections,
   reportSnapshots,
 } from '../schema';
-import { buildReport, requirementFor, selectability, type RequirementRow } from './model';
+import {
+  buildReport,
+  requirementFor,
+  requirementOver,
+  selectability,
+  type RequirementRow,
+} from './model';
 
 export interface ReportDeps {
   now: () => Date;
-  /** The private file store (evidence and report outputs). */
+  /** The private file store, for the evidence. */
   filesDir: string;
 }
 
@@ -104,26 +106,6 @@ async function fileChecker(rows: LedgerReadRow[], tx: Tx, tenantId: string, root
   return (id: string) => ok.has(id);
 }
 
-async function selectionsFor(tx: Tx, tenantId: string, userId: string, start: string, end: string) {
-  return (
-    await tx
-      .select()
-      .from(reportSelections)
-      .where(
-        and(
-          eq(reportSelections.tenantId, tenantId),
-          eq(reportSelections.userId, userId),
-          sql`${reportSelections.weekStart} between ${weekStart(start)} and ${end}`,
-        ),
-      )
-  ).map((s) => ({
-    week_start: s.weekStart,
-    activity_id: s.activityId,
-    revision: s.revision,
-    reviewed_assisted: s.reviewedAssisted,
-  }));
-}
-
 async function requirementsOf(tx: Tx, tenantId: string, userId: string): Promise<RequirementRow[]> {
   return (
     await tx
@@ -159,10 +141,6 @@ async function freeze(
     generatedAt,
     rowSalt,
     fileAvailable: await fileChecker(rows, tx, tenantId, deps.filesDir),
-    selections:
-      request.type === 'weekly'
-        ? await selectionsFor(tx, tenantId, userId, request.start, request.end)
-        : undefined,
     requirements:
       request.type === 'weekly' ? await requirementsOf(tx, tenantId, userId) : undefined,
   });
@@ -184,15 +162,6 @@ export interface SnapshotView {
   hold: boolean;
   /** Records changed after this snapshot was frozen (it is never rerun silently). */
   live_changed: boolean;
-  files: Array<{
-    id: string;
-    format: string;
-    file_name: string;
-    sha256: string;
-    byte_count: number;
-    export_id: string;
-    created_at: string;
-  }>;
   revisions: Array<{ id: string; revision: number; generated_at: string }>;
   retention: { suggested_review_after: string | null; reason: string };
 }
@@ -232,11 +201,6 @@ async function view(
   userId: string,
   s: SnapshotRow,
 ): Promise<SnapshotView> {
-  const files = await tx
-    .select()
-    .from(reportFiles)
-    .where(and(eq(reportFiles.tenantId, tenantId), eq(reportFiles.snapshotId, s.id)))
-    .orderBy(asc(reportFiles.createdAt), asc(reportFiles.format));
   const revisions = await tx
     .select({
       id: reportSnapshots.id,
@@ -267,15 +231,6 @@ async function view(
     filing_date: s.filingDate,
     hold: s.hold,
     live_changed: live > s.cutoffSeq,
-    files: files.map((f) => ({
-      id: f.id,
-      format: f.format,
-      file_name: f.fileName,
-      sha256: f.sha256,
-      byte_count: f.byteCount,
-      export_id: f.exportId,
-      created_at: f.createdAt.toISOString(),
-    })),
     revisions: revisions.map((r) => ({
       id: r.id,
       revision: r.revision,
@@ -430,7 +385,6 @@ export interface ReportSummary {
   type: string;
   range: ReportData['range'];
   generated_at: string;
-  file_count: number;
   latest_in_chain: boolean;
 }
 
@@ -443,11 +397,10 @@ export async function listReports(handle: TenantHandle, userId: string): Promise
       type: string;
       data: ReportData;
       generated_at: string;
-      file_count: string;
       latest: boolean;
     }>(sql`
       select s.id, s.root_id, s.revision, s.type, jsonb_build_object('range', s.data->'range') as data,
-             s.generated_at, (select count(*) from report_files f where f.tenant_id = s.tenant_id and f.snapshot_id = s.id)::text as file_count,
+             s.generated_at, 
              s.revision = (select max(x.revision) from report_snapshots x where x.tenant_id = s.tenant_id and x.root_id = s.root_id) as latest
         from report_snapshots s
        where s.tenant_id = ${handle.tenantId} and s.user_id = ${userId}
@@ -460,7 +413,6 @@ export async function listReports(handle: TenantHandle, userId: string): Promise
       type: r.type,
       range: r.data.range,
       generated_at: new Date(r.generated_at).toISOString(),
-      file_count: Number(r.file_count),
       latest_in_chain: r.latest,
     }));
   });
@@ -484,32 +436,19 @@ export async function setReportNotes(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Export files
+// Downloads
 // ---------------------------------------------------------------------------------------------
 
-export interface RenderedFile {
-  format: 'pdf' | 'csv' | 'json' | 'zip';
-  fileName: string;
-  bytes: Uint8Array;
-}
-
-export interface ExportResult {
-  export_id: string;
-  snapshot_id: string;
-  files: SnapshotView['files'];
-  replayed: boolean;
-}
-
 /**
- * Validates an export against its frozen snapshot: selected evidence must be an association the
+ * Validates a download against its frozen snapshot: selected evidence must be an association the
  * snapshot allows; an incomplete report needs an explicit decision. Returns the selected
  * evidence, read and verified against the frozen hashes (a changed file aborts the packet).
  */
-export async function prepareExport(
+export async function prepareDownload(
   handle: TenantHandle,
   userId: string,
   snapshotId: string,
-  request: ExportRequest,
+  request: DownloadRequest,
   deps: ReportDeps,
 ): Promise<{
   snapshot: SnapshotView;
@@ -521,46 +460,14 @@ export async function prepareExport(
     sha256: string;
     bytes: Buffer;
   }>;
-  prior: ExportResult | null;
 }> {
   return handle.run(async (tx) => {
     const s = await loadSnapshot(tx, handle.tenantId, userId, snapshotId);
     const snapshot = await view(tx, handle.tenantId, userId, s);
-    const [done] = await tx
-      .select()
-      .from(reportExports)
-      .where(
-        and(
-          eq(reportExports.tenantId, handle.tenantId),
-          eq(reportExports.userId, userId),
-          eq(reportExports.requestKey, request.request_key),
-        ),
-      );
-    if (done) {
-      if (
-        done.snapshotId !== snapshotId ||
-        canonicalJson(done.request) !== canonicalJson(request)
-      ) {
-        throw new ReportConflictError(
-          'idempotency_mismatch',
-          'That request key was used for a different export.',
-        );
-      }
-      return {
-        snapshot,
-        evidence: [],
-        prior: {
-          export_id: done.id,
-          snapshot_id: snapshotId,
-          files: snapshot.files.filter((f) => f.export_id === done.id),
-          replayed: true,
-        },
-      };
-    }
     if (snapshot.data.incomplete && !request.accept_incomplete) {
       throw new ReportConflictError(
         'incomplete_needs_decision',
-        'This report is incomplete. Confirm that you want it exported with its omissions listed.',
+        'This report is incomplete. Confirm that you want it with its omissions listed.',
         {
           omissions: snapshot.data.warnings.map((w) => w.message),
         },
@@ -569,7 +476,7 @@ export async function prepareExport(
     const allowed = new Map(snapshot.data.evidence.map((e) => [e.link_id, e]));
     const unique = [...new Set(request.evidence_link_ids)];
     if (unique.some((id) => !allowed.has(id))) throw new ReportScopeError();
-    if (!unique.length) return { snapshot, evidence: [], prior: null };
+    if (!unique.length) return { snapshot, evidence: [] };
     const rows = await tx
       .select({
         linkId: ledgerEvidenceLinks.id,
@@ -630,7 +537,7 @@ export async function prepareExport(
       if (sha !== meta.sha256 || sha !== row.sha) {
         throw new ReportConflictError(
           'evidence_changed',
-          'A selected file changed after the preview. Preview again; nothing was exported.',
+          'A selected file changed after the preview. Preview again.',
           { label: meta.label },
         );
       }
@@ -643,117 +550,16 @@ export async function prepareExport(
         bytes,
       });
     }
-    return { snapshot, evidence, prior: null };
+    return { snapshot, evidence };
   });
 }
 
-/** Stores rendered files privately and records them; the database rows appear only when every file is in place. */
-export async function saveExport(
-  handle: TenantHandle,
-  userId: string,
-  snapshotId: string,
-  request: ExportRequest,
-  files: RenderedFile[],
-  deps: ReportDeps,
-): Promise<ExportResult> {
-  const exportId = randomUUID();
-  const written: string[] = [];
-  const stored: Array<RenderedFile & { id: string; key: string; sha: string }> = [];
-  try {
-    for (const f of files) {
-      const id = randomUUID();
-      const key = `reports/${handle.tenantId}/${snapshotId}/${id}.${f.format}`;
-      const path = await safePath(deps.filesDir, key, true);
-      const tmp = `${path}.partial`;
-      await writeFile(tmp, f.bytes, { mode: 0o600, flag: 'wx' });
-      written.push(tmp);
-      await rename(tmp, path);
-      written.push(path);
-      stored.push({ ...f, id, key, sha: createHash('sha256').update(f.bytes).digest('hex') });
-    }
-    return await handle.run(async (tx) => {
-      const s = await loadSnapshot(tx, handle.tenantId, userId, snapshotId);
-      await tx.insert(reportExports).values({
-        id: exportId,
-        tenantId: handle.tenantId,
-        userId,
-        snapshotId: s.id,
-        requestKey: request.request_key,
-        request,
-      });
-      for (const f of stored) {
-        await tx.insert(reportFiles).values({
-          id: f.id,
-          tenantId: handle.tenantId,
-          userId,
-          exportId,
-          snapshotId: s.id,
-          format: f.format,
-          fileName: f.fileName,
-          blobKey: f.key,
-          sha256: f.sha,
-          byteCount: f.bytes.byteLength,
-        });
-      }
-      const v = await view(tx, handle.tenantId, userId, s);
-      return {
-        export_id: exportId,
-        snapshot_id: s.id,
-        files: v.files.filter((x) => x.export_id === exportId),
-        replayed: false,
-      };
-    });
-  } catch (e) {
-    for (const p of written) await rm(p, { force: true }).catch(() => undefined);
-    throw e;
-  }
-}
-
-/** Reads a stored report file for its owner, verifying it against the recorded hash. */
-export async function openReportFile(
-  handle: TenantHandle,
-  userId: string,
-  fileId: string,
-  deps: ReportDeps,
-): Promise<{ bytes: Buffer; fileName: string; format: string; sha256: string }> {
-  const f = await handle.run(async (tx) => {
-    const [r] = await tx
-      .select()
-      .from(reportFiles)
-      .where(and(eq(reportFiles.tenantId, handle.tenantId), eq(reportFiles.id, fileId)));
-    return r;
-  });
-  if (!f || f.userId !== userId) throw new LedgerNotFoundError('report file');
-  let bytes: Buffer;
-  try {
-    const fh = await open(
-      await safePath(deps.filesDir, f.blobKey),
-      constants.O_RDONLY | constants.O_NOFOLLOW,
-    );
-    try {
-      bytes = await fh.readFile();
-    } finally {
-      await fh.close();
-    }
-  } catch {
-    throw new LedgerNotFoundError('report file');
-  }
-  if (createHash('sha256').update(bytes).digest('hex') !== f.sha256) {
-    throw new ReportConflictError(
-      'evidence_changed',
-      'The stored file no longer matches its recorded checksum.',
-    );
-  }
-  return { bytes, fileName: f.fileName, format: f.format, sha256: f.sha256 };
-}
-
 // ---------------------------------------------------------------------------------------------
-// Weekly selections
+// Work-search log
 // ---------------------------------------------------------------------------------------------
 
-export interface WeekCandidate {
+export interface LogCandidate {
   activity_id: string;
-  revision: number;
   date: string;
   time: string | null;
   kind: string;
@@ -762,60 +568,52 @@ export interface WeekCandidate {
   organization: string | null;
   title: string | null;
   state: ReturnType<typeof selectability>;
-  selected: boolean;
-  /** Selected at an older revision (a correction since): reconfirm. */
-  stale: boolean;
-  reviewed_assisted: boolean;
 }
 
-/** Employment activities dated in a week, with whether each can be selected and is. */
-export async function weekCandidates(
+function candidatesIn(
+  rows: LedgerReadRow[],
+  start: string,
+  end: string,
+  zone: string,
+): LogCandidate[] {
+  const first = firstSubmissions(rows, zone);
+  const out: LogCandidate[] = [];
+  for (const r of rows) {
+    const d = dateInZone(r, zone);
+    if (r.voided || r.status !== 'recorded' || !d.date || d.date < start || d.date > end) continue;
+    out.push({
+      activity_id: r.activity_id,
+      date: d.date,
+      time: d.time,
+      kind: r.kind,
+      result: r.result,
+      mode: r.mode,
+      organization: r.organization_name,
+      title: r.role_title ?? r.opportunity_label,
+      state: selectability(r, first.has(r.activity_id)),
+    });
+  }
+  const at = (c: LogCandidate) => `${c.date} ${c.time ?? '99'}`;
+  return out.sort((a, b) => (at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0));
+}
+
+/** Employment activities dated in a period, with whether each belongs in a work-search log. */
+export async function logCandidates(
   handle: TenantHandle,
   userId: string,
-  week: string,
+  range: { start: string; end: string },
   zone: string,
-): Promise<{
-  week_start: string;
-  week_end: string;
-  candidates: WeekCandidate[];
-  requirement: ReturnType<typeof requirementFor>;
-}> {
-  if (weekStart(week) !== week) throw new ReportScopeError('Weeks start on Sunday.');
+): Promise<{ candidates: LogCandidate[]; requirement: ReturnType<typeof requirementOver> }> {
   return handle.run(async (tx) => {
     await lockLedger(tx, handle.tenantId, true);
     const { rows } = await readLedgerInTx(tx, handle.tenantId, userId, { domains: ['employment'] });
-    const sel = await selectionsFor(tx, handle.tenantId, userId, week, addDays(week, 6));
-    const reqs = await requirementsOf(tx, handle.tenantId, userId);
-    const first = firstSubmissions(rows, zone);
-    const out: WeekCandidate[] = [];
-    for (const r of rows) {
-      const d = dateInZone(r, zone);
-      const s = sel.find((x) => x.activity_id === r.activity_id && x.week_start === week);
-      if (!s && (!d.date || d.date < week || d.date > addDays(week, 6))) continue;
-      out.push({
-        activity_id: r.activity_id,
-        revision: r.revision,
-        date: d.date ?? '',
-        time: d.time,
-        kind: r.kind,
-        result: r.result,
-        mode: r.mode,
-        organization: r.organization_name,
-        title: r.role_title ?? r.opportunity_label,
-        state: selectability(r, d, week, first.has(r.activity_id)),
-        selected: !!s,
-        stale: !!s && s.revision !== r.revision,
-        reviewed_assisted: s?.reviewed_assisted ?? false,
-      });
-    }
-    out.sort((a, b) =>
-      a.date === b.date ? ((a.time ?? '99') < (b.time ?? '99') ? -1 : 1) : a.date < b.date ? -1 : 1,
-    );
     return {
-      week_start: week,
-      week_end: addDays(week, 6),
-      candidates: out,
-      requirement: requirementFor(reqs, week),
+      candidates: candidatesIn(rows, range.start, range.end, zone),
+      requirement: requirementOver(
+        await requirementsOf(tx, handle.tenantId, userId),
+        range.start,
+        range.end,
+      ),
     };
   });
 }
@@ -851,79 +649,6 @@ function firstSubmissions(rows: LedgerReadRow[], zone: string): Set<string> {
     if (!cur || key < cur.key) best.set(r.subject_id, { id: r.activity_id, key });
   }
   return new Set([...best.values()].map((b) => b.id));
-}
-
-/** Selects (or reconfirms) one reviewed employment action for a week's log. */
-export async function selectForWeek(
-  handle: TenantHandle,
-  userId: string,
-  input: SelectionInput,
-  zone: string,
-  deps: Pick<ReportDeps, 'now'>,
-): Promise<void> {
-  await handle.run(async (tx) => {
-    await lockLedger(tx, handle.tenantId, true);
-    const { rows } = await readLedgerInTx(tx, handle.tenantId, userId, { domains: ['employment'] });
-    const row = rows.find((r) => r.activity_id === input.activity_id);
-    // Neutral: another scope, another owner, a void and a stale revision all look the same.
-    if (!row || row.revision !== input.revision || row.status !== 'recorded' || row.voided)
-      throw new ReportScopeError();
-    const state = selectability(
-      row,
-      dateInZone(row, zone),
-      input.week_start,
-      firstSubmissions(rows, zone).has(row.activity_id),
-    );
-    if (state === 'outside_week' || state === 'not_an_action' || state === 'not_creditable')
-      throw new ReportScopeError();
-    if (state === 'needs_review' && !input.reviewed_assisted) {
-      throw new ReportScopeError('Review this assisted entry individually before selecting it.');
-    }
-    await tx
-      .insert(reportSelections)
-      .values({
-        tenantId: handle.tenantId,
-        userId,
-        weekStart: input.week_start,
-        activityId: input.activity_id,
-        revision: input.revision,
-        reviewedAssisted: input.reviewed_assisted,
-        selectedAt: deps.now(),
-      })
-      .onConflictDoUpdate({
-        target: [
-          reportSelections.tenantId,
-          reportSelections.userId,
-          reportSelections.weekStart,
-          reportSelections.activityId,
-        ],
-        set: {
-          revision: input.revision,
-          reviewedAssisted: input.reviewed_assisted,
-          selectedAt: deps.now(),
-        },
-      });
-  });
-}
-
-export async function deselectForWeek(
-  handle: TenantHandle,
-  userId: string,
-  week: string,
-  activityId: string,
-): Promise<void> {
-  await handle.run(async (tx) => {
-    await tx
-      .delete(reportSelections)
-      .where(
-        and(
-          eq(reportSelections.tenantId, handle.tenantId),
-          eq(reportSelections.userId, userId),
-          eq(reportSelections.weekStart, week),
-          eq(reportSelections.activityId, activityId),
-        ),
-      );
-  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1062,29 +787,21 @@ export async function dashboard(
     };
     const reqs = await requirementsOf(tx, handle.tenantId, userId);
     const thisWeek = weekStart(today);
+    await lockLedger(tx, handle.tenantId, true);
+    const { rows } = await readLedgerInTx(tx, handle.tenantId, userId, { domains: ['employment'] });
     const weeks = [];
     for (const w of [addDays(thisWeek, -7), thisWeek]) {
       const requirement = requirementFor(reqs, w);
-      const [{ n }] = (await tx
-        .select({ n: sql<string>`count(*)::text` })
-        .from(reportSelections)
-        .where(
-          and(
-            eq(reportSelections.tenantId, handle.tenantId),
-            eq(reportSelections.userId, userId),
-            eq(reportSelections.weekStart, w),
-          ),
-        )) as [{ n: string }];
-      const selected = Number(n);
+      const done = candidatesIn(rows, w, addDays(w, 6), zone).filter(
+        (c) => c.state === 'selectable',
+      ).length;
       weeks.push({
         week_start: w,
         week_end: addDays(w, 6),
         requirement,
-        selected,
+        done,
         incomplete:
-          requirement.status === 'value' &&
-          requirement.value !== null &&
-          selected < requirement.value,
+          requirement.status === 'value' && requirement.value !== null && done < requirement.value,
         in_progress: w === thisWeek,
       });
     }
