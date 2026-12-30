@@ -279,7 +279,7 @@ export async function main(argv: string[], stopped: boolean): Promise<number> {
           r.pass
             ? `pass ${r.pass}: ${r.status}`
             : r.status === 'resting'
-              ? 'the batch of this night is done; the next starts by itself'
+              ? 'the last batch is done; the next starts by itself'
               : 'another pass is still going',
         );
         for (const x of r.steps)

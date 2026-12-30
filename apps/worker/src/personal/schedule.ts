@@ -14,7 +14,7 @@ import { personalPaths, scheduleTurn, TURN_ENV } from '@wma/db/ops';
 export const SCHEDULES = {
   discovery: { mode: 'discover', run: ['src/personal/main.ts', 'due'], minutes: 15 },
   // Searches LinkedIn and Indeed through Codex, reads and assesses. It has no way out but Codex.
-  // One batch a night: asking often only means that a batch that was cut off goes on soon.
+  // One batch a night or a week: asking often only means that a batch that was cut off goes on soon.
   search: {
     mode: 'read',
     run: ['src/personal/evaluation-main.ts', 'work', '--minutes', '80'],

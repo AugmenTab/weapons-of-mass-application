@@ -8,6 +8,15 @@ import { z } from 'zod';
  * instance, never beside the code. `background` and `policy` go to Codex with a posting. `searches`
  * and the employer's name are all that a web search ever gets to see.
  */
+const DAYS = [
+  'sunday',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+] as const;
 export const WorkSettings = z.strictObject({
   schema: z.literal('woma.work/1'),
   background: z.string().min(100).max(40_000),
@@ -31,7 +40,9 @@ export const WorkSettings = z.strictObject({
     .array(z.strictObject({ words: z.string().min(1), points: z.number().int().min(-50).max(50) }))
     .max(60)
     .default([]),
-  /** When the batch of a night starts, by the owner's clock. */
+  /** The day of the week a batch starts on, or every day. */
+  search_on: z.enum(['daily', ...DAYS]).default('daily'),
+  /** When it starts on that day, by the owner's clock. */
   search_at: z
     .string()
     .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
@@ -78,11 +89,16 @@ const ahead = (t: number, zone: string): number => {
   const wall = Date.UTC(p.year!, p.month! - 1, p.day!, p.hour!, p.minute!, p.second!);
   return wall - Math.floor(t / 1000) * 1000;
 };
-/** The last time the clock of the zone showed `at`, and the next. A day of 23 or 25 hours counts too. */
-export function batchTimes(now: Date, at: string, zone: string): { start: Date; next: Date } {
+/** The last time the clock of the zone showed `at` on such a day, and the next. A day of 23 or 25 hours counts too. */
+export function batchTimes(
+  now: Date,
+  at: string,
+  zone: string,
+  on: WorkSettings['search_on'] = 'daily',
+): { start: Date; next: Date } {
   const [hour, minute] = at.split(':').map(Number) as [number, number];
   const here = new Date(now.getTime() + ahead(now.getTime(), zone));
-  const times = [-1, 0, 1].map((days) => {
+  const times = Array.from({ length: 17 }, (_, i) => i - 8).flatMap((days) => {
     const wall = Date.UTC(
       here.getUTCFullYear(),
       here.getUTCMonth(),
@@ -90,8 +106,9 @@ export function batchTimes(now: Date, at: string, zone: string): { start: Date; 
       hour,
       minute,
     );
+    if (on !== 'daily' && DAYS[new Date(wall).getUTCDay()] !== on) return [];
     const guess = wall - ahead(wall, zone);
-    return wall - ahead(guess, zone);
+    return [wall - ahead(guess, zone)];
   });
   return {
     start: new Date(Math.max(...times.filter((t) => t <= now.getTime()))),

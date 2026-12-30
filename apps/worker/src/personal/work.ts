@@ -37,8 +37,8 @@ import { batchTimes, pointsOf, worthReading, type WorkSettings } from './work-se
  * One pass of the unattended work: looks for postings on LinkedIn and Indeed, reads them, holds
  * every open posting against the owner's background and policy, and finds out about employers. Each
  * step is kept by itself, so that one that fails costs nothing but itself, and a pass that is cut
- * off goes on in the next. There is one batch a night: one search of each site, and then all that is
- * waiting. When nothing is left the clock starts no pass until the next night. It opens no page and sends nothing: Codex searches, and only `chatgpt.com`
+ * off goes on in the next. There is one batch a night or a week: one search of each site, and then all that is
+ * waiting. When nothing is left the clock starts no pass until the next. It opens no page and sends nothing: Codex searches, and only `chatgpt.com`
  * is reached. Whatever it concludes is advice, and permits no application.
  */
 export interface WorkDeps {
@@ -48,7 +48,7 @@ export interface WorkDeps {
   /** A client for one call, counted against the permission. */
   client: (about: inference.CallAbout) => StructuredLlm;
   settings: WorkSettings;
-  /** Whose night it is. */
+  /** Whose clock says when a batch starts. */
   timezone: string;
   discovery: Settings;
   now: () => Date;
@@ -170,12 +170,15 @@ class Ended extends Error {
 export async function runWork(d: WorkDeps): Promise<WorkResult> {
   const { handle: h, userId, settings, now } = d;
   const steps = new Map<string, work.Step>();
-  const { start, next } = batchTimes(now(), settings.search_at, d.timezone);
+  const { start, next } = batchTimes(now(), settings.search_at, d.timezone, settings.search_on);
   const since = async (name: string) => {
     const last = await work.lastDone(h, userId, name);
     return last !== null && last >= start;
   };
-  if (d.scheduled && (await since('batch'))) return { pass: null, status: 'resting', steps: [] };
+  if (d.scheduled && (await since('batch'))) {
+    await work.noteNext(h, userId, next);
+    return { pass: null, status: 'resting', steps: [] };
+  }
   const pass = await work.startPass(h, userId, d.scheduled, now());
   if (!pass) return { pass: null, status: 'running', steps: [] };
   const operations = operationStore(h, userId);

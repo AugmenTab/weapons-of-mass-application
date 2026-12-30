@@ -532,6 +532,20 @@ export async function notePass(
       ),
   );
 }
+/** Says in the last pass when the next batch is, also when the owner changed the day since. */
+export async function noteNext(h: TenantHandle, userId: string, next: Date): Promise<void> {
+  const [last] = await latestPasses(h, userId, 1);
+  const detail = next.toISOString();
+  const step = last?.steps.find((s) => s.step === 'next search');
+  if (!last || !step || step.detail === detail) return;
+  const steps = last.steps.map((s) => (s === step ? { ...s, detail } : s));
+  await h.run((tx) =>
+    tx
+      .update(workPasses)
+      .set({ steps })
+      .where(and(mine(workPasses, h, userId), eq(workPasses.id, last.id))),
+  );
+}
 export async function latestPasses(h: TenantHandle, userId: string, n = 20) {
   const rows = await h.run((tx) =>
     tx

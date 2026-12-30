@@ -13,7 +13,7 @@ Run these in `deploy/personal`.
 | 1. `docker compose run --rm codex login` | Signs in with your ChatGPT plan, see [inference.md](inference.md) |
 | 2. `docker compose run --rm evaluation allow …` | Permits the calls. It ends by itself when your word on the account is older than 30 days: `evaluation confirm --no-credits --reload-off` gives it again |
 | 3. `docker compose run --rm -T admin set-work-settings < work.json` | What it goes by, see below. `admin work-settings` copies it out |
-| 4. `docker compose run --rm admin schedule search on` | Starts it: one batch a night. The first begins at once, unless this night's is done |
+| 4. `docker compose run --rm admin schedule search on` | Starts it: one batch a night, or a week. The first begins at once, unless the last one is done |
 
 `docker compose run --rm evaluation report` prints the same as the page. `evaluation work --minutes 10` runs one pass by hand.
 
@@ -28,13 +28,13 @@ What leaves this machine: the searches from `work.json` and names of employers g
 ## A pass
 
 1. Looks at the account. More than `most_of_plan` percent used: it rests, and goes on when the plan has room again.
-2. Searches both sites, once a night. One site that fails does not stop the other.
+2. Searches both sites, once in each batch. One site that fails does not stop the other.
 3. In turns: reads new postings and assesses open ones, until none is left. The list is ready then, and the page says so.
 4. Looks up employers, until none is left that can be. One whose pages the daily run has yet to collect is read the next night.
 
-## One batch a night
+## One batch a night, or a week
 
-A batch starts at `search_at` by your time zone, midnight unless you say otherwise. It has no time by which it must end: it ends when everything is done, and nothing is searched, read or assessed until the next night. When the machine was off at that time, it starts when the machine is back.
+A batch starts at `search_at` by your time zone, midnight unless you say otherwise. With `search_on` it starts only on that day of the week, and what is said below about the next night then goes for the next week. It has no time by which it must end: it ends when everything is done, and nothing is searched, read or assessed until the next night. When the machine was off at that time, it starts when the machine is back.
 
 A pass lasts 80 minutes at most. The clock looks every ten minutes, and goes on with a batch that is not done. What waits for another try gets three passes, and is then left for the next night. The boards of employers are still read during the day, and what is new there is assessed with the next batch. The page marks what the last batch assessed as *New*.
 
@@ -51,6 +51,7 @@ An exclusion needs words of the posting that establish it, checked by fixed rule
 | `searches` | `name` and `words`: each is one search on both sites. No private words here |
 | `titles`, `other_titles` | A title needs one of the first and none of the second to be read |
 | `first` | Words with points. What has more is read and assessed first |
+| `search_on` | `daily`, or a day such as `monday`: then there is one batch a week |
 | `search_at` | `00:00`: when the batch of a night starts, by your time zone |
 | `most_of_plan` | 80 |
 

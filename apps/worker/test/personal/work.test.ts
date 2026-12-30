@@ -240,6 +240,35 @@ describe('a pass', () => {
     expect(c.asked.slice(asked)).toContain('search linkedin');
   });
 
+  it('rests for the whole week when it is weekly', async () => {
+    const day = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'UTC' });
+    const began = batchTimes(clock, search_at, 'UTC').start;
+    const search_on = day.format(began).toLowerCase() as typeof settings.search_on;
+    const over = { settings: { ...settings, search_on } };
+    const c = codex({ linkedin: [page(LI)], indeed: [page(IN)] });
+    await go(c, true, over);
+    for (let days = 1; days < 7; days++) {
+      later(24);
+      expect((await go(c, true, over)).status).toBe('resting');
+    }
+    later(24);
+    expect((await go(c, true, over)).pass).toBeTruthy();
+    expect(c.asked.filter((x) => x === 'search linkedin')).toHaveLength(2);
+  });
+
+  it('says when the next batch is as soon as the day was changed', async () => {
+    await go(codex({ linkedin: [page(LI)], indeed: [page(IN)] }), true);
+    const day = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'UTC' });
+    const search_on = day
+      .format(batchTimes(clock, search_at, 'UTC').start)
+      .toLowerCase() as typeof settings.search_on;
+    await go(codex({}), true, { settings: { ...settings, search_on } });
+    const [last] = await work.latestPasses(o.handle, o.userId, 1);
+    expect(last!.steps.find((s) => s.step === 'next search')?.detail).toBe(
+      batchTimes(clock, search_at, 'UTC', search_on).next.toISOString(),
+    );
+  });
+
   it('goes on with a batch that was cut off, without searching again', async () => {
     let calls = 0;
     const c = codex({ linkedin: [page(LI)], indeed: [page(IN)] });
@@ -461,6 +490,23 @@ describe('the start of a batch', () => {
       '2026-11-02T06:00:00.000Z',
     ]);
     expect(times('2026-12-29T19:00:00Z', '22:30')[0]).toBe('2026-12-29T04:30:00.000Z');
+  });
+  it('can be once a week', () => {
+    const mondays = (now: string) => {
+      const t = batchTimes(new Date(now), '00:00', zone, 'monday');
+      return [t.start.toISOString(), t.next.toISOString()];
+    };
+    const week = ['2026-12-28T06:00:00.000Z', '2027-01-04T06:00:00.000Z'];
+    expect(mondays('2026-12-28T06:00:00Z')).toEqual(week);
+    expect(mondays('2026-12-30T02:00:00Z')).toEqual(week);
+    // Sunday evening here is Monday already in UTC.
+    expect(mondays('2027-01-04T05:59:59Z')).toEqual(week);
+    expect(mondays('2027-01-04T06:00:00Z')[0]).toBe(week[1]);
+    // The clocks change on the Sunday between.
+    expect(mondays('2027-03-10T18:00:00Z')).toEqual([
+      '2027-03-08T06:00:00.000Z',
+      '2027-03-15T05:00:00.000Z',
+    ]);
   });
 });
 
