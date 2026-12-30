@@ -13,8 +13,8 @@ export type ReportType = z.infer<typeof ReportType>;
 
 /** Template revisions; bump when a rendered layout or field mapping changes. */
 export const TEMPLATE_VERSIONS: Record<ReportType, string> = {
-  employment: 'employment-history/2',
-  weekly: 'work-search-log/2',
+  employment: 'employment-history/3',
+  weekly: 'work-search-log/3',
   commercial: 'commercial-history/1',
 };
 
@@ -82,7 +82,7 @@ export const ReportRequest = z
         claimant_name: z.string().trim().max(120).nullable().default(null),
         /** Everything the owner did in the period is listed, but for what they take out here. */
         leave_out: z.array(id).max(500).default([]),
-        /** Assisted entries, which are listed only when the owner ticked them. */
+        /** Entries not recorded as done by the owner, which are listed only when they ticked them. */
         reviewed: z.array(id).max(500).default([]),
       })
       .strict(),
@@ -363,7 +363,7 @@ export const CATEGORY_LABEL: Record<string, string> = {
   decision: 'Decision',
 };
 
-/** The number of searches asked for, in words, as the log prints it. */
+/** The number of searches asked for, in words, for the screen. */
 export function requirementText(data: ReportData): string {
   const r = data.requirement ?? data.weeks[0]?.requirement;
   if (r?.status === 'value') return `${r.value} per week`;

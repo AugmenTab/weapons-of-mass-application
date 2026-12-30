@@ -464,6 +464,9 @@ export async function prepareDownload(
   return handle.run(async (tx) => {
     const s = await loadSnapshot(tx, handle.tenantId, userId, snapshotId);
     const snapshot = await view(tx, handle.tenantId, userId, s);
+    // The log goes to an agency. Its PDF holds what the agency asks for; other files hold more.
+    if (snapshot.type === 'weekly' && request.format !== 'pdf')
+      throw new ReportScopeError('The work-search log is a PDF only.');
     if (snapshot.data.incomplete && !request.accept_incomplete) {
       throw new ReportConflictError(
         'incomplete_needs_decision',

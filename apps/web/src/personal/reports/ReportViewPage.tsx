@@ -299,7 +299,7 @@ export function ReportViewPage() {
       )}
       {d.excluded.length > 0 && (
         <details className="card">
-          <summary>Not in this log, and why (private)</summary>
+          <summary>Not in this report, and why</summary>
           <ul className="rows">
             {d.excluded.map((x) => (
               <li key={x.reason}>

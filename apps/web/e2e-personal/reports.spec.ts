@@ -29,12 +29,12 @@ test('02-A/E/H: prepare an employment report, export it, and keep commercial dat
     page.waitForEvent('download'),
     page.getByRole('button', { name: 'Download PDF' }).click(),
   ]);
-  expect(pdf.suggestedFilename()).toBe('woma-employment-2026-12-13-to-2026-12-19-r1.pdf');
+  expect(pdf.suggestedFilename()).toBe('employment-history-2026-12-13-to-2026-12-19-r1.pdf');
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: 'Download CSV' }).click(),
   ]);
-  expect(download.suggestedFilename()).toBe('woma-employment-2026-12-13-to-2026-12-19-r1.csv');
+  expect(download.suggestedFilename()).toBe('employment-history-2026-12-13-to-2026-12-19-r1.csv');
   const csv = readFileSync((await download.path())!, 'utf8');
   expect(csv).toContain('Willow Example');
   expect(csv).toContain('https://willow.example/jobs/7');
@@ -64,10 +64,12 @@ test('02-C: a work-search log of any dates lists what I did', async ({ page }) =
     .first();
   await expect(willow).toBeChecked();
   await page.getByLabel('Your name, as the log prints it').fill('Sample Person');
-  await page.getByRole('button', { name: 'Prepare the log' }).click();
-  await expect(page.getByRole('heading', { name: /Work-search log: / })).toBeVisible();
-  await expect(page.getByRole('cell', { name: 'Willow Example' }).first()).toBeVisible();
-  await expect(page.getByRole('cell', { name: 'Acorn Example' }).first()).toBeVisible();
+  const [log] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download PDF' }).click(),
+  ]);
+  expect(log.suggestedFilename()).toBe('work-search-log-2026-12-10-to-2026-12-17.pdf');
+  await expect(page.getByText('Downloaded.')).toBeVisible();
   await page.screenshot({ path: evidence('02-weekly-log.png'), fullPage: true });
   done();
 });

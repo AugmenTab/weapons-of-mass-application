@@ -66,18 +66,53 @@ export const MODE_TEXT: Record<string, string> = {
   unknown: 'Unknown',
 };
 
-/** Work-search log activity type (the log's category, not an agency code). */
-export const WEEKLY_ACTIVITY_TEXT: Record<string, string> = {
-  submission: 'Applied for a job',
+/** What was done, in the words of the agency's own examples. */
+const LOG_ACTIVITY: Record<string, string> = {
+  submission: 'Applied for job',
   interview: 'Interviewed',
-  employer_contact: 'Contacted an employer',
-  job_fair: 'Attended a job fair',
-  other: 'Other work-search activity',
+  employer_contact: 'Contact with employer',
+  job_fair: 'Attended job fair',
+  other: 'Other work search',
 };
+const LOG_HOW: Record<string, string> = {
+  online: ' online',
+  in_person: ' in person',
+  phone: ' by phone',
+  email: ' by email',
+  mail: ' by mail',
+  fax: ' by fax',
+  video: ' by video',
+};
+
+/**
+ * A line of the work-search log: what the agency's form asks for, and nothing else. The form asks
+ * for the way of contact only by mail, email and fax.
+ */
+export function logRow(r: ReportRow) {
+  const c = r.contact;
+  const place = [c.city, [c.state, c.postal_code].filter(Boolean).join(' ')].filter(Boolean);
+  const [y, m, d] = r.date.split('-');
+  return {
+    date: `${m}/${d}/${y}`,
+    activity:
+      (LOG_ACTIVITY[r.category] ?? LOG_ACTIVITY.other!) +
+      (r.category === 'job_fair' ? '' : (LOG_HOW[r.method] ?? '')),
+    job: r.title ?? '',
+    // The form takes a street or an internet address. Of the second it is the posting.
+    employer: [r.organization, c.street, place.join(', '), c.phone, r.address ?? c.web_address],
+    contact: [
+      c.person,
+      r.method === 'mail' && 'By mail',
+      r.method === 'email' && (c.email ? `Email: ${c.email}` : 'Email'),
+      r.method === 'fax' && (c.fax ? `Fax: ${c.fax}` : 'Fax'),
+    ],
+    result: r.result ? (RESULT_TEXT[r.result] ?? r.result) : '',
+  };
+}
 
 export const TYPE_TITLE: Record<string, string> = {
   employment: 'Employment history',
-  weekly: 'Work search activity log',
+  weekly: 'Work Search Activity Log',
   commercial: 'Commercial history (private)',
 };
 
@@ -96,7 +131,6 @@ export interface PublicRow {
   job_type: string | null;
   receipt: 'available' | 'unavailable' | 'none' | null;
   evidence_files: number | null;
-  contact: ReportRow['contact'] | null;
   terms: ReportRow['terms'];
   opportunity_type: string | null;
 }
@@ -111,10 +145,7 @@ export function publicRow(
     row_id: r.row_id,
     date: r.date || null,
     time: r.time,
-    action:
-      type === 'weekly'
-        ? (WEEKLY_ACTIVITY_TEXT[r.category] ?? 'Other work-search activity')
-        : (CATEGORY_LABEL[r.category] ?? r.kind),
+    action: CATEGORY_LABEL[r.category] ?? r.kind,
     category: r.category,
     organization: r.organization,
     title: r.title,
@@ -125,35 +156,19 @@ export function publicRow(
     job_type: employment ? (r.variant === 'supplemental' ? 'Supplemental' : 'Primary') : null,
     receipt: employment ? r.receipt : null,
     evidence_files: r.evidence_count,
-    contact: type === 'weekly' ? r.contact : null,
     terms: type === 'commercial' && includeTerms ? r.terms : null,
     opportunity_type: type === 'commercial' ? r.opportunity_type : null,
   };
 }
 
-/**
- * The notes an export may carry. The frozen warnings are written for the owner's own review and
- * may name a record the report leaves out (a weekly selection that went stale). An export says
- * how many were left out and why, never which: no employer, no row id. Only a note about a row
- * the export itself lists keeps its text.
- */
+/** The notes a file may carry: none on a record it leaves out, and none on who acted. */
 export function publicWarnings(data: ReportData): ReportWarning[] {
-  const listed = new Set(
-    [...data.rows, ...(data.type === 'weekly' ? [] : data.undated), ...data.later].map(
-      (r) => r.row_id,
-    ),
+  const listed = new Set([...data.rows, ...data.later].map((r) => r.row_id));
+  return data.warnings.filter(
+    (w) =>
+      !['stale_selection', 'incomplete_provenance', 'undated'].includes(w.code) &&
+      (!w.row_id || listed.has(w.row_id)),
   );
-  const out = data.warnings.filter(
-    (w) => w.code !== 'stale_selection' && (!w.row_id || listed.has(w.row_id)),
-  );
-  const leftOut = data.warnings.length - out.length;
-  if (leftOut) {
-    out.push({
-      code: 'stale_selection',
-      message: `${leftOut} selected ${leftOut === 1 ? 'action is' : 'actions are'} left out: changed after being selected and not confirmed again.`,
-    });
-  }
-  return out;
 }
 
 /** Filters, with any internal id replaced by the fact that it was used. */
@@ -173,5 +188,6 @@ export function exportFileName(
   revision: number,
   ext: string,
 ): string {
-  return `woma-${type}-${start}-to-${end}-r${revision}.${ext}`;
+  if (type === 'weekly') return `work-search-log-${start}-to-${end}.${ext}`;
+  return `${type}-history-${start}-to-${end}-r${revision}.${ext}`;
 }

@@ -30,7 +30,7 @@ const k = () => `rq-${randomUUID()}`;
 
 async function pdfText(
   bytes: Uint8Array,
-): Promise<{ pages: string[]; info: Record<string, unknown> }> {
+): Promise<{ pages: string[]; info: Record<string, unknown>; fields: Record<string, string> }> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const doc = await pdfjs.getDocument({
     data: new Uint8Array(bytes),
@@ -49,7 +49,13 @@ async function pdfText(
     );
   }
   const meta = await doc.getMetadata();
-  return { pages, info: meta.info as Record<string, unknown> };
+  const fields = Object.fromEntries(
+    Object.entries((await doc.getFieldObjects()) ?? {}).map(([k, v]) => [
+      k,
+      (v as Array<{ value?: string }>).find((x) => x.value !== undefined)?.value ?? '',
+    ]),
+  );
+  return { pages, info: meta.info as Record<string, unknown>, fields };
 }
 
 interface Instance {
@@ -175,21 +181,21 @@ describe('employment exports match the oracle in every format (02-A, 02-E)', () 
     const pdf = await download(A, v.id, 'pdf');
     expect(pdf.status).toBe(200);
     expect(pdf.headers.get('content-disposition')).toBe(
-      'attachment; filename="woma-employment-2026-12-06-to-2026-12-26-r1.pdf"',
+      'attachment; filename="employment-history-2026-12-06-to-2026-12-26-r1.pdf"',
     );
     expect(pdf.headers.get('cache-control')).toBe('private, no-store');
     expect(pdf.headers.get('x-content-type-options')).toBe('nosniff');
     const { pages, info } = await pdfText(pdf.bytes);
     const text = pages.join('\n');
     expect(text).toContain('Employment history');
-    expect(text).toMatch(/Applications submitted: 5 · by me: 3 · assisted: 1 · autonomous: 1/);
+    expect(text).toMatch(/Applications submitted: 5 · with an accessible receipt: 3/);
     // One list for the dates asked for, without a heading for each week.
     expect(text).not.toContain('Week of');
-    expect(text).toContain('Undated: not in any dated total');
-    expect(text).toContain('Ginkgo Example');
+    // Nothing without a date, nobody who acted, and nothing that made the file.
+    expect(text).not.toMatch(/undated|Ginkgo|by me|assisted|autonomous|woma/i);
     expect(text).toMatch(/Page 1 of \d/);
     noneOf(text);
-    expect(info.Producer).toBe('WoMA');
+    expect(`${info.Producer}${info.Creator}`).toBe('');
     expect(info.Author ?? '').toBe('');
     // CSV: same rows, formulas neutralized, no private fields.
     const csv = await download(A, v.id, 'csv');
@@ -202,7 +208,7 @@ describe('employment exports match the oracle in every format (02-A, 02-E)', () 
     noneOf(strFromU8(csv.bytes));
     // JSON: versioned allowlist, same rows and counts.
     const doc = JSON.parse(strFromU8((await download(A, v.id, 'json')).bytes));
-    expect(doc.schema).toBe('woma.report/1');
+    expect(doc.schema).toBe('report/1');
     expect(doc.counts.submitted).toBe(5);
     expect(
       doc.weeks.map((w: { counts: { submitted: number; with_receipt: number } }) => [
@@ -215,8 +221,7 @@ describe('employment exports match the oracle in every format (02-A, 02-E)', () 
       [1, 0],
     ]);
     expect(doc.included_row_ids).toEqual(rows.map((r) => r.row_id));
-    expect(doc.undated).toHaveLength(1);
-    expect(doc.undated[0].date).toBeNull();
+    expect(doc.undated).toEqual([]);
     const keys = JSON.stringify(doc);
     for (const internal of [
       'activity_id',
@@ -385,7 +390,7 @@ describe('employment exports match the oracle in every format (02-A, 02-E)', () 
 });
 
 describe('work-search log (02-C, 02-D)', () => {
-  it('what the owner did in the dates, less what they take out; blank ID field, no certification', async () => {
+  it('holds what the agency asks for and not a word more; the ID is a box to type in', async () => {
     const ids = await activityIds(A.me, 'legacy-jobs');
     expect(
       (
@@ -398,7 +403,7 @@ describe('work-search log (02-C, 02-D)', () => {
     const range = 'start=2026-12-13&end=2026-12-19';
     const log = await json(await call(A, `/api/reports/log?${range}`));
     const mine = log.candidates.filter((c: { state: string }) => c.state === 'selectable');
-    expect(mine).toHaveLength(4);
+    expect(mine).toHaveLength(5);
     expect((await call(A, '/api/reports/log?start=2026-12-13')).status).toBe(400);
     const v = await report(A, {
       type: 'weekly',
@@ -407,46 +412,40 @@ describe('work-search log (02-C, 02-D)', () => {
       claimant_name: 'Sample Ñame Person',
       leave_out: mine
         .map((c: { activity_id: string }) => c.activity_id)
-        .filter((x: string) => x !== ids.B01 && x !== ids.A03),
+        .filter((x: string) => x !== ids.B01),
     });
-    const text = (await pdfText((await download(A, v.id, 'pdf')).bytes)).pages.join('\n');
-    expect(text).toContain('Work search activity log');
-    expect(text).toContain('Sample Ñame Person');
-    expect(text).toContain('Claimant ID (leave blank; complete privately)');
-    expect(text).toContain('Sun, Dec 13, 2026 – Sat, Dec 19, 2026');
-    expect(text).toContain('3 per week');
-    expect(text).toContain('Activity 1');
-    expect(text).toContain('Activity 2');
-    expect(text).not.toContain('Activity 3');
-    expect(text).toContain('Activities listed: 2');
-    expect(text).toContain('Birch, Example');
-    expect(text).not.toMatch(
-      /Cedar|Dogwood|Hickory|Indigo|eligible|compliant|meets the requirement/i,
+    const pdf = await download(A, v.id, 'pdf');
+    expect(pdf.headers.get('content-disposition')).toBe(
+      'attachment; filename="work-search-log-2026-12-13-to-2026-12-19.pdf"',
     );
-    expect(text).not.toContain('DRAFT');
-    const rows = csvRows((await download(A, v.id, 'csv')).bytes);
-    expect(rows.map((r) => r.activity)).toEqual(['Applied for a job', 'Interviewed']);
-    const doc = JSON.parse(strFromU8((await download(A, v.id, 'json')).bytes));
-    expect(doc).toMatchObject({ requirement: { status: 'value', value: 3 }, weeks: [] });
-    noneOf(JSON.stringify(doc));
+    const { pages, info, fields } = await pdfText(pdf.bytes);
+    // Word for word: anything added to the page fails here.
+    expect(pages.join('\n').trim()).toMatchInlineSnapshot(
+      `"Work Search Activity Log Name: Sample Ñame Person Week of: 12/13/2026 to 12/19/2026 Social Security #: Number of Required Searches: Date Activity Type of Job Employer/Service/Agency Contact Result 12/13/2026 Applied for job online Developer Birch, Example https://birch.example/openings/ B Application filed"`,
+    );
+    expect(fields).toEqual({ 'Social Security Number': '', 'Number of Required Searches': '3' });
+    expect(info.Title).toBe('Work Search Activity Log');
+    for (const k of ['Producer', 'Creator', 'Author', 'Subject', 'Keywords'])
+      expect(info[k] ?? '', k).toBe('');
+    expect(Buffer.from(pdf.bytes).toString('latin1')).not.toMatch(/woma|pdf-lib/i);
+    // The other files hold more than the agency asks for.
+    for (const f of ['csv', 'json', 'zip'] as const)
+      expect((await download(A, v.id, f)).status).toBe(422);
   });
 
-  it('dates across two weeks make one log; an empty one is a draft and says so', async () => {
-    const v = await report(A, { type: 'weekly', start: '2026-12-12', end: '2026-12-16' });
-    const { pages } = await pdfText((await download(A, v.id, 'pdf')).bytes);
+  it('all activity is in it, also of days in two weeks; what is missing is said on the screen only', async () => {
+    const v = await report(A, { type: 'weekly', start: '2026-12-12', end: '2026-12-19' });
+    const { pages, fields } = await pdfText((await download(A, v.id, 'pdf')).bytes);
     const text = pages.join('\n');
-    expect(text).toContain('Sat, Dec 12, 2026 – Wed, Dec 16, 2026');
-    expect(text.match(/Claimant ID/g)).toHaveLength(1);
-    expect(text).not.toMatch(/DRAFT|partial|Week/);
-    const blank = await report(A, { type: 'weekly', start: '2027-01-03', end: '2027-01-09' });
-    const refused = refusal(await download(A, blank.id, 'pdf'));
-    expect([refused.status, refused.code]).toEqual([409, 'incomplete_needs_decision']);
-    expect(refused.detail.omissions.join(' ')).toMatch(/Nothing you did/);
-    const b = await download(A, blank.id, 'pdf', { accept_incomplete: true });
-    const btext = (await pdfText(b.bytes)).pages.join('\n');
-    expect(btext).toContain('DRAFT — INCOMPLETE');
-    expect(btext).toContain('No activities are listed for this period.');
-    expect(btext).not.toContain('Activity 1');
+    expect(text).toContain('12/12/2026 to 12/19/2026');
+    for (const x of ['Acorn', 'Birch', 'Cedar', 'Hickory', 'Indigo']) expect(text).toContain(x);
+    // Not recorded as done by the owner, and not a search: only when ticked, and never.
+    expect(text).not.toMatch(/Dogwood|Elm/);
+    expect(text).not.toMatch(/draft|partial|missing|blank|assisted|receipt/i);
+    expect(v.data.warnings.length).toBeGreaterThan(0);
+    expect(fields['Number of Required Searches']).toBe('');
+    const empty = await report(A, { type: 'weekly', start: '2027-01-03', end: '2027-01-09' });
+    expect((await download(A, empty.id, 'pdf')).status).toBe(200);
   });
 });
 
@@ -491,7 +490,7 @@ describe('long reports render legibly (02-D)', () => {
       const { pages } = await pdfText(pdf.bytes);
       expect(pages.length).toBeGreaterThanOrEqual(3);
       expect(pages[pages.length - 1]).toContain(`Page ${pages.length} of ${pages.length}`);
-      expect(pages.slice(1).every((p) => p.includes('(continued)'))).toBe(true);
+      expect(pages.slice(1).every((p) => p.includes('Employment history: '))).toBe(true);
       const all = pages.join('\n');
       for (let n = 0; n < 45; n += 11) expect(all).toContain(`Distributed Systems ${n}`);
       expect(all).not.toMatch(/SECRET|PRIV_NOTE|token=/);
@@ -515,7 +514,7 @@ describe('long work-search log (02-D)', () => {
   it('continuation pages repeat the name and dates; every action is printed', async () => {
     const B = await instance();
     try {
-      for (let n = 0; n < 7; n++) {
+      for (let n = 0; n < 40; n++) {
         await ledger.recordActivity(
           B.me.handle,
           B.me.userId,
@@ -531,7 +530,7 @@ describe('long work-search log (02-D)', () => {
                 date: `2026-12-${String(13 + (n % 7)).padStart(2, '0')}`,
               },
               result: n % 3 === 2 ? 'completed' : 'submitted',
-              method: n % 2 ? 'phone' : 'online',
+              method: n % 2 ? 'email' : 'online',
               role_title: `Role ${n}`,
               contact: {
                 person: `Contact Person ${n}`,
@@ -551,22 +550,17 @@ describe('long work-search log (02-D)', () => {
         end: '2026-12-19',
         claimant_name: 'Sample Person',
       });
-      const { bytes } = await download(B, v.id, 'pdf', { accept_incomplete: true });
+      const { bytes } = await download(B, v.id, 'pdf');
       if (process.env.WOMA_KEEP_PDF)
         writeFileSync(join(process.env.WOMA_KEEP_PDF, 'long-weekly.pdf'), bytes);
       const { pages } = await pdfText(bytes);
-      expect(pages.length).toBeGreaterThanOrEqual(2);
-      expect(pages[0]).toContain('Claimant ID (leave blank; complete privately)');
+      expect(pages.length).toBeGreaterThanOrEqual(3);
       for (const p of pages.slice(1)) {
-        expect(p).toContain(
-          'Work search activity log · Sun, Dec 13, 2026 – Sat, Dec 19, 2026 · Name: Sample Person (continued)',
-        );
+        expect(p).toContain('Name: Sample Person Week of: 12/13/2026 to 12/19/2026');
+        expect(p).toContain('Employer/Service/Agency');
       }
       const all = pages.join(' ');
-      for (let n = 1; n <= 7; n++) expect(all).toContain(`Activity ${n}`);
-      expect(all).not.toContain('Activity 8');
-      expect(all).toContain('Contact Person 6');
-      expect(pages[pages.length - 1]).toContain(`Page ${pages.length} of ${pages.length}`);
+      for (let n = 0; n < 40; n++) expect(all).toContain(`Contact Person ${n} `);
     } finally {
       await close(B);
     }
@@ -744,11 +738,8 @@ describe('mixed history in every format (02-H)', () => {
         ]);
       // A purely commercial week: the work-search log is empty and says nothing about it.
       const weekly = await report(B, { type: 'weekly', start: '2026-12-27', end: '2027-01-02' });
-      for (const f of ['pdf', 'json'] as const) {
-        const { bytes } = await download(B, weekly.id, f, { accept_incomplete: true });
-        const t = f === 'pdf' ? (await pdfText(bytes)).pages.join('\n') : strFromU8(bytes);
-        expect(t).not.toMatch(/commercial|COMMERCIAL|proposal|payment/i);
-      }
+      const { pages } = await pdfText((await download(B, weekly.id, 'pdf')).bytes);
+      expect(pages.join('\n')).not.toMatch(/commercial|COMMERCIAL|proposal|payment/i);
     } finally {
       await close(B);
     }
@@ -797,18 +788,16 @@ describe('exports carry only what the report lists (review)', () => {
     };
   }
 
-  it('an action the owner takes out of the log is not named in any format', async () => {
+  it('an action the owner takes out of the log is not named in it', async () => {
     const B = await instance();
     try {
       const { ids } = await seedOracle(B.me, B.files, B.deps);
       const range = { type: 'weekly', start: '2026-12-13', end: '2026-12-19' };
-      const accept = { accept_incomplete: true };
-      const all = await published(B, (await report(B, range)).id, accept);
-      expect(all.csv).toContain('Birch');
+      const text = async (id: string) =>
+        (await pdfText((await download(B, id, 'pdf')).bytes)).pages.join(' ');
+      expect(await text((await report(B, range)).id)).toContain('Birch');
       const v = await report(B, { ...range, leave_out: [ids.B01!] });
-      for (const [name, text] of Object.entries(await published(B, v.id, accept))) {
-        expect(text, name).not.toMatch(/Birch|Left out by you/);
-      }
+      expect(await text(v.id)).not.toMatch(/Birch|Left out/);
     } finally {
       await close(B);
     }
@@ -859,36 +848,6 @@ describe('exports carry only what the report lists (review)', () => {
       expect(csvRows(new TextEncoder().encode(out.csv)).map((r) => r.receipt)).toContain(
         'unavailable',
       );
-    } finally {
-      await close(B);
-    }
-  });
-
-  it('a work-search log with a missing receipt downloads as a draft that names only the action', async () => {
-    const B = await instance();
-    try {
-      const { links } = await seedOracle(B.me, B.files, B.deps);
-      const key = (
-        await B.owner.query(
-          `select b.blob_key from ledger_evidence_links l join ledger_evidence e on e.id = l.evidence_id join ledger_blobs b on b.id = e.blob_id where l.id = $1`,
-          [links.A02.link_id],
-        )
-      ).rows[0].blob_key;
-      unlinkSync(join(B.files, key));
-      const v = await report(B, { type: 'weekly', start: '2026-12-06', end: '2026-12-12' });
-      const refused = refusal(await download(B, v.id, 'pdf'));
-      expect([refused.status, refused.code]).toEqual([409, 'incomplete_needs_decision']);
-      const out = await published(B, v.id, { accept_incomplete: true });
-      expect(out.pdf).toContain('DRAFT — INCOMPLETE');
-      expect(out.pdf).toContain('Activities listed: 1');
-      for (const name of ['pdf', 'json', 'manifest'] as const)
-        expect(out[name], name).toMatch(/receipt file for Acorn Example.*missing or damaged/);
-      // Nothing of the later confirmation (A02, December 13) that held the file.
-      for (const [name, text] of Object.entries(out))
-        expect(text, name).not.toMatch(/Confirmation received|2026-12-13|Dec 13/);
-      // A CSV has rows only: no note and no draft label.
-      expect(out.csv).not.toMatch(/DRAFT|missing or damaged/);
-      expect(csvRows(new TextEncoder().encode(out.csv))).toHaveLength(1);
     } finally {
       await close(B);
     }

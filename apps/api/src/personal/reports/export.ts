@@ -49,7 +49,7 @@ export async function downloadReport(
   );
   const d = snapshot.data;
   const render = async (format: DownloadFormat): Promise<Uint8Array> => {
-    if (format === 'pdf') return (await renderPdf(d, snapshot.revision)).bytes;
+    if (format === 'pdf') return (await renderPdf(d)).bytes;
     if (format === 'csv') return renderCsv(d);
     if (format === 'json') return renderJson(d, snapshot.revision);
     const files = [];

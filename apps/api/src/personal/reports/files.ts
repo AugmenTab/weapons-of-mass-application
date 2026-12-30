@@ -38,27 +38,6 @@ const EMPLOYMENT_HEADERS: Array<[string, (r: PublicRow) => string | number | nul
   ['evidence_files', (r) => r.evidence_files],
 ];
 
-const WEEKLY_HEADERS: Array<[string, (r: PublicRow) => string | number | null]> = [
-  ['date', (r) => r.date],
-  ['activity', (r) => r.action],
-  ['type_of_job', (r) => r.title],
-  ['employer_service_or_agency', (r) => r.organization],
-  [
-    'street_or_internet_address',
-    (r) => r.contact?.street ?? r.address ?? r.contact?.web_address ?? null,
-  ],
-  ['city', (r) => r.contact?.city ?? null],
-  ['state', (r) => r.contact?.state ?? null],
-  ['zip', (r) => r.contact?.postal_code ?? null],
-  ['phone', (r) => r.contact?.phone ?? null],
-  ['person_contacted', (r) => r.contact?.person ?? null],
-  ['contact_method', (r) => r.method],
-  ['email', (r) => r.contact?.email ?? null],
-  ['fax', (r) => r.contact?.fax ?? null],
-  ['intermediary', (r) => r.contact?.intermediary ?? null],
-  ['result', (r) => r.result],
-];
-
 const COMMERCIAL_HEADERS = (
   terms: boolean,
 ): Array<[string, (r: PublicRow) => string | number | null]> => [
@@ -81,13 +60,7 @@ const COMMERCIAL_HEADERS = (
 export function renderCsv(data: ReportData): Uint8Array {
   const lines: string[] = [];
   const cell = (v: string | number | null) => quote(v === null || v === undefined ? '' : String(v));
-  if (data.type === 'weekly') {
-    lines.push(WEEKLY_HEADERS.map(([h]) => h).join(','));
-    for (const r of data.rows)
-      lines.push(
-        WEEKLY_HEADERS.map(([, get]) => cell(get(publicRow('weekly', r, false)))).join(','),
-      );
-  } else if (data.type === 'employment') {
+  if (data.type === 'employment') {
     lines.push(EMPLOYMENT_HEADERS.map(([h]) => h).join(','));
     for (const r of data.rows)
       lines.push(
@@ -107,7 +80,7 @@ export function renderCsv(data: ReportData): Uint8Array {
 // JSON
 // ---------------------------------------------------------------------------------------------
 
-export const JSON_SCHEMA = 'woma.report/1';
+export const JSON_SCHEMA = 'report/1';
 
 export function reportJson(data: ReportData, revision: number) {
   const terms = data.type === 'commercial' && !!data.include_terms;
@@ -125,12 +98,6 @@ export function reportJson(data: ReportData, revision: number) {
       label: data.range.label ?? null,
     },
     filters: publicFilters(data.filters),
-    ...(data.type === 'weekly'
-      ? {
-          claimant_name: data.claimant_name ?? null,
-          requirement: data.requirement ?? data.weeks[0]?.requirement ?? null,
-        }
-      : {}),
     ...(data.type === 'commercial' ? { include_terms: terms } : {}),
     counts:
       data.type === 'commercial'
@@ -148,7 +115,7 @@ export function reportJson(data: ReportData, revision: number) {
       ...(w.metrics ? { counts: w.metrics } : {}),
     })),
     rows,
-    undated: data.type === 'weekly' ? [] : data.undated.map((r) => publicRow(data.type, r, terms)),
+    undated: data.undated.map((r) => publicRow(data.type, r, terms)),
     later: data.later.map((r) => publicRow(data.type, r, terms)),
     warnings: publicWarnings(data).map((w) => ({
       code: w.code,
@@ -235,7 +202,7 @@ export function renderZip(
   for (const f of listed)
     if (f.row_id) byRow.set(f.row_id, [...(byRow.get(f.row_id) ?? []), f.path]);
   const manifest = {
-    schema: 'woma.packet/1',
+    schema: 'packet/1',
     report: {
       type: data.type,
       template: data.template,
@@ -253,8 +220,7 @@ export function renderZip(
           ]
         : []),
     ],
-    notice:
-      'Evidence files are included exactly as stored; nothing inside them was scrubbed or verified by WoMA.',
+    notice: 'Evidence files are included exactly as stored; nothing inside them was scrubbed.',
   };
   entries['manifest.json'] = [strToU8(JSON.stringify(manifest, null, 2) + '\n'), { mtime }];
   const zip = zipSync(entries, { level: 6 });

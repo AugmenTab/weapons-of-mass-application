@@ -44,7 +44,7 @@ export interface LogCandidate {
   mode: string;
   organization: string | null;
   title: string | null;
-  state: 'selectable' | 'needs_review' | 'not_creditable' | 'not_an_action';
+  state: 'selectable' | 'needs_review' | 'not_an_action';
 }
 
 export interface Requirement {

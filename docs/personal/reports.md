@@ -5,8 +5,8 @@ never mixes them:
 
 | Report | Reads | Purpose | Template |
 |---|---|---|---|
-| Employment history | Employment activity only | Counts and rows for a period, by activity date | `employment-history/2` |
-| Work-search log | What you did yourself to find work, in any dates | A personal log of work-search activity, one list for the dates | `work-search-log/2` |
+| Employment history | Employment activity only | Counts and rows for a period, by activity date | `employment-history/3` |
+| Work-search log | What you did yourself to find work, in any dates | A personal log of work-search activity, one list for the dates | `work-search-log/3` |
 | Commercial history (private) | Commercial activity only | Proposals, engagements, deliveries, payments and ideas, kept apart from any work-search report | `commercial-history/1` |
 
 The report type is a closed list, and the server works out which domains it may read before it
@@ -22,23 +22,22 @@ the reverse. A ZIP can include only evidence linked inside the report's own doma
    other.
 3. **Review.** **Reports → Overview** prepares an employment history for a preset or custom
    period (up to 731 days). Filters are kept in the address bar. Each row links to its ledger
-   record. Undated rows and anything after the period are listed separately and never counted.
-4. **Prepare the log.** **Reports → Work-search log** takes any dates and lists what you did in
-   them, ticked. Untick what should not be in it.
-   - Assisted actions are listed only when you tick them.
-   - Autonomous actions, unknown ones and non-actions (for example an outcome) cannot be ticked.
-   - A record that you correct needs nothing more: the next log has it as it is then.
+   record. Undated rows are left out. Anything after the period is listed separately and never counted.
+4. **Download the log.** **Reports → Work-search log** takes any dates and lists what you did in
+   them, ticked. Untick what should not be in it, and **Download PDF**. What the PDF still lacks,
+   such as a phone number, is said on the screen and not in the file.
+   - Entries that are not recorded as done by you are listed only when you tick them.
+   - Unfinished attempts and incoming answers are no search and cannot be ticked.
 
    You can enter the number of searches a week you were told to make (or mark it unknown or
    exempt). It applies from a Sunday onward, and earlier entries stay as history. The log prints it
-   when it is the same for all the dates, and never says whether you met it.
+   when it is the same for all the dates.
 5. **Preview.** Prepare the log or report. What you see is frozen: a snapshot with a hash, the
    template version, the period, the time zone and the ledger position it read.
 6. **Download.** One click each for the PDF, CSV and JSON. The browser puts the file where it puts
    every download. The ZIP holds all three and the evidence files you choose one by one. WoMA draws
    the file from the report at that moment and keeps none. A report is incomplete when a linked
-   receipt of a listed action is missing or damaged (an action that never had one is fine), and a
-   work-search log also when it has no actions or one lacks its employer, address or method.
+   receipt of a listed action is missing or damaged (an action that never had one is fine).
    It can only be downloaded after you tick the explicit draft confirmation. How each file then
    shows it:
    - **PDF:** "DRAFT — INCOMPLETE" on every page, with the omissions in the notes on the first.
@@ -60,30 +59,23 @@ reminder does not create a duplicate. Nothing is looked up from an agency or web
 
 ## Work-search log fields
 
-The work-search log is **not an agency form**. It is a personal record with the fields state
-work-search logs commonly ask for (for example, Texas Workforce Commission logs), so you can
-copy from it. The dates and the name repeat on continuation pages.
+You may keep a log of your own when it holds the same information as the form of the Texas
+Workforce Commission (BN900E). This one holds that and nothing else: no notes, no draft label, and
+nothing in the page, the file name or the properties of the file on how it was made. It is a PDF only, since
+the other files hold more.
 
 | Log field | Source |
 |---|---|
-| Name | The name in your approved profile, or what you type over it on the Work-search log screen. |
-| Claimant ID | Always blank; complete it privately on paper. WoMA never asks for ID numbers. |
-| Period | The dates you chose. |
-| Number of activities required | Your entry for those dates: a number per week, "Exempt", "Unknown", or that it differs from week to week. |
-| Date of activity | Activity date in the report's time zone. |
-| Activity | Applied for a job, Interviewed, Contacted an employer, Attended a job fair or Other work-search activity, from the action. |
-| Type of job | Role title. |
-| Employer, service or agency | Organization display name. |
-| Street or internet address | Contact street, otherwise the posting address (scheme, host and path only): the activity's own, else the one its opportunity was recorded with, so a follow-up interview needs no retyping. |
-| City, State, ZIP, Phone, Person contacted, Email, fax or website | The activity's contact snapshot. |
-| Posting intermediary | Contact snapshot (a job board or agency, if you entered one). |
-| Contact method | Online, Email, Phone, In person, Mail, Fax, Video, Other or Unknown. |
-| Result | The action's result in words. |
+| Name | The name in your approved profile, or what you type over it. |
+| Week of | The dates you chose. |
+| Social Security # | A box to type in and save with the file. WoMA never has the number. |
+| Number of Required Searches | A box too, filled in with the number you entered. |
+| Date, Activity, Type of Job | The day, what you did and how ("Applied for job online"), and the role. |
+| Employer/Service/Agency | Name, street address, city, state, ZIP, phone and the address of the posting. |
+| Contact | The person, and mail, email or fax when that was the way. Empty for an online application. |
+| Result | The result in words, such as "Application filed". |
 
-When you record that you applied, WoMA looks up the employer's phone number and address with its next turn of the clock, usually within some ten minutes, and adds them to the entry as a revision of its own. It takes only what the employer's own site says, or two other sites, and changes nothing that you wrote. They are kept on the record of the employer too, so the next application there needs no search, and a number that you correct in an entry counts from then on. Prepare the log after that. The notes of the log name what is still blank: your name, a phone number, or the city, state and ZIP.
-
-The footer reads "prepared by you; not filed or certified", and no page claims approval,
-eligibility or compliance.
+When you record that you applied, WoMA looks up the employer's phone number and address with its next turn of the clock, usually within some ten minutes, and adds them to the entry as a revision of its own. It takes only what the employer's own site says, or two other sites, and changes nothing that you wrote. They are kept on the record of the employer too, so the next application there needs no search, and a number that you correct in an entry counts from then on. Prepare the log after that. The screen names what is still blank after a download.
 
 ## What files contain
 
@@ -109,9 +101,9 @@ after leading whitespace), or with a tab or carriage return. To get the original
 exactly one leading apostrophe from cells where what follows starts that way. Stored records
 are never changed. A CSV carries no notes, warnings or draft label (see Download above).
 
-**JSON.** `schema: "woma.report/1"`, with the type, template, revision, period, filters
+**JSON.** `schema: "report/1"`, with the type, template, revision, period, filters
 (selected-record filters appear only as "one selected record"), counts, weeks with their row
-ids (employment and commercial history), rows, undated and later rows, warnings, the `incomplete` flag and `included_row_ids`.
+ids (employment and commercial history), rows and later rows, warnings, the `incomplete` flag and `included_row_ids`.
 
 **ZIP.** The report as `report.pdf`, `report.csv` and `report.json`, plus chosen
 evidence under generated names (`evidence/01-receipt.txt`, and so on). Original file names are
@@ -146,7 +138,6 @@ Check that:
   with "(continued)";
 - long names and links wrap inside their cells;
 - no row is cut at a page break;
-- the claimant ID field is blank;
 - every page is numbered "Page n of N".
 
 The data is synthetic.

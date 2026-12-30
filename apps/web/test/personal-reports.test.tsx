@@ -304,7 +304,7 @@ describe('work-search log (02-C)', () => {
       mode: 'assisted',
       organization: 'Cedar Example',
       title: null,
-      state: 'needs_review',
+      state: 'selectable',
     },
     {
       activity_id: 'a3',
@@ -315,7 +315,7 @@ describe('work-search log (02-C)', () => {
       mode: 'autonomous',
       organization: 'Dogwood Example',
       title: null,
-      state: 'not_creditable',
+      state: 'needs_review',
     },
     {
       activity_id: 'a4',
@@ -333,6 +333,9 @@ describe('work-search log (02-C)', () => {
   it('lists what the owner did in the dates, and leaves out what they untick', async () => {
     const user = userEvent.setup();
     const asked: string[] = [];
+    let files = 0;
+    Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => undefined });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     server.use(
       http.get('/api/reports/log', ({ request }) => {
         asked.push(new URL(request.url).search);
@@ -342,8 +345,14 @@ describe('work-search log (02-C)', () => {
           claimant_name: 'Sample Person',
         });
       }),
-      http.post('/api/reports', record(201, { id: 's1' })),
-      http.get('/api/reports/s1', () => HttpResponse.json(view())),
+      http.post(
+        '/api/reports',
+        record(201, view({ warnings: [{ code: 'blank_fields', message: 'A phone is blank.' }] })),
+      ),
+      http.post('/api/reports/s1/download', () => {
+        files++;
+        return new HttpResponse('file');
+      }),
     );
     // Dates that are no whole week are fine.
     renderAt('/reports/weekly?period=custom&start=2026-12-10&end=2026-12-17');
@@ -355,15 +364,14 @@ describe('work-search log (02-C)', () => {
     const birch = screen.getByRole('checkbox', { name: /Include Application: Birch, Example/ });
     expect(birch).toBeChecked();
     expect(screen.getByText(/In the log:/)).toHaveTextContent(
-      'In the log: 2 · Number you entered: 3 per week',
+      'In the log: 3 · Number you entered: 3 per week',
     );
-    // Autonomous: no checkbox at all. Assisted: only when ticked.
-    expect(screen.queryByRole('checkbox', { name: /Dogwood/ })).not.toBeInTheDocument();
-    const cedar = screen.getByRole('checkbox', { name: /Include Application: Cedar Example/ });
-    expect(cedar).not.toBeChecked();
-    await user.click(cedar);
+    // Not recorded as done by the owner: only when ticked.
+    const dogwood = screen.getByRole('checkbox', { name: /Include Application: Dogwood/ });
+    expect(dogwood).not.toBeChecked();
+    await user.click(dogwood);
     await user.click(birch);
-    await user.click(screen.getByRole('button', { name: 'Prepare the log' }));
+    await user.click(screen.getByRole('button', { name: 'Download PDF' }));
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0]!.body).toMatchObject({
       type: 'weekly',
@@ -371,8 +379,12 @@ describe('work-search log (02-C)', () => {
       end: '2026-12-17',
       claimant_name: 'S. Person',
       leave_out: ['a1'],
-      reviewed: ['a2'],
+      reviewed: ['a3'],
     });
+    // One click. What the file still lacks is said here and not in it.
+    expect(await screen.findByText('A phone is blank.')).toBeInTheDocument();
+    expect(files).toBe(1);
+    click.mockRestore();
   });
 });
 

@@ -185,15 +185,11 @@ test('walkthrough: record, import, report, work-search log, export, revise, comm
     'Work-search log: any dates',
     'The work-search log lists everything done in the dates chosen. What should not be in it is unticked, and the log never claims to meet any requirement.',
   );
-  await page.getByRole('button', { name: 'Prepare the log' }).click();
-  await expect(page.getByRole('heading', { name: /Work-search log: / })).toBeVisible();
-  // Complete: the requirement is known and both actions carry the posting address.
-  await expect(page.getByRole('list', { name: 'Warnings' })).toHaveCount(0);
   const weeklyPdf = await download(page, 'PDF');
   await shot(
     page,
-    'Work-search log: prepared',
-    'The prepared log lists the actions one after the other, in the fields such logs usually ask for, beside the number you entered. The claimant ID is always left blank.',
+    'Work-search log: downloaded',
+    'The PDF holds the fields that such logs ask for and nothing else. The Social Security number is a box to type in; it is never asked for here.',
     [weeklyPdf],
   );
 

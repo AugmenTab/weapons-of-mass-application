@@ -421,7 +421,7 @@ export function buildEmploymentReport(ctx: BuildContext): ReportData {
   const inRange = filtered
     .filter((d) => d.date !== null && d.date >= r.start && d.date <= r.end)
     .sort(compareDated);
-  const undated = filtered.filter((d) => d.date === null).sort(compareDated);
+  const undated = filtered.filter((d) => d.date === null).length;
   const rows = inRange.map((d) => m.project(d));
   const weeks = weekSections(r.start, r.end).map((w) => {
     const ds = inRange.filter((d) => d.date! >= w.slice_start && d.date! <= w.slice_end);
@@ -459,14 +459,7 @@ export function buildEmploymentReport(ctx: BuildContext): ReportData {
       message: `Filtered by ${filterNames.join(', ')}: totals cover only the matching records.`,
     });
   }
-  if (undated.length) {
-    warnings.push({
-      code: 'undated',
-      message: `${undated.length} ${undated.length === 1 ? 'activity has' : 'activities have'} no date and ${undated.length === 1 ? 'is' : 'are'} not in any dated total.`,
-    });
-  }
-  const undatedRows = undated.map((d) => m.project(d));
-  warnings.push(...missingReceiptWarnings([...rows, ...undatedRows]));
+  warnings.push(...missingReceiptWarnings(rows));
   for (const row of rows) {
     const src = m.all.find((d) => d.row.activity_id === row.activity_id)!;
     if (row.warnings.includes('incomplete_provenance')) {
@@ -488,11 +481,11 @@ export function buildEmploymentReport(ctx: BuildContext): ReportData {
   return {
     ...baseData(ctx),
     rows,
-    undated: undatedRows,
+    undated: [],
     weeks,
     employment: m.metricsOf(inRange),
     later,
-    excluded: [],
+    excluded: undated ? [{ reason: 'Undated', count: undated }] : [],
     warnings,
     evidence: evidenceFor(ctx, rows, source, m.cands),
     incomplete: warnings.some((w) => w.code === 'attachment_unavailable'),
@@ -522,7 +515,8 @@ export function requirementFor(
   return hit ? { status: hit.status, value: hit.value } : { status: 'none', value: null };
 }
 
-export type SelectState = 'selectable' | 'needs_review' | 'not_creditable' | 'not_an_action';
+/** `needs_review`: not recorded as done by the owner, so it is listed only when they tick it. */
+export type SelectState = 'selectable' | 'needs_review' | 'not_an_action';
 
 /** Whether an employment activity belongs in a work-search log, and why not. */
 export function selectability(row: LedgerReadRow, isFirst: boolean): SelectState {
@@ -530,9 +524,7 @@ export function selectability(row: LedgerReadRow, isFirst: boolean): SelectState
   if (!WEEKLY_CATEGORIES.has(cat)) return 'not_an_action';
   if (cat === 'submission' && !isFirst) return 'not_an_action';
   if (cat === 'interview' && row.result !== 'completed') return 'not_an_action';
-  if (row.mode === 'autonomous' || row.mode === 'unknown') return 'not_creditable';
-  if (row.mode === 'assisted') return 'needs_review';
-  return 'selectable';
+  return row.mode === 'personal' || row.mode === 'assisted' ? 'selectable' : 'needs_review';
 }
 
 /** The number entered for the weeks of a period, when it is the same in all of them. */
@@ -567,17 +559,15 @@ export function buildWeeklyReport(ctx: BuildContext): ReportData {
     const state = selectability(d.row, m.isFirstSubmission(d));
     if (state === 'not_an_action')
       exclude('Not a work-search action (confirmation, attempt, incoming decision)');
-    else if (state === 'not_creditable') exclude('Autonomous or unknown mode');
     else if (leaveOut.has(d.row.activity_id)) exclude('Left out by you');
     else if (state === 'needs_review' && !reviewed.has(d.row.activity_id))
-      exclude('Assisted entry not individually reviewed');
+      exclude('Not recorded as done by you, and not ticked');
     else chosen.push(d);
   }
   chosen.sort(compareDated);
   const rows = chosen.map((d) => m.project(d));
   if (rows.length === 0)
     warnings.push({ code: 'empty', message: 'Nothing you did in this period is recorded.' });
-  warnings.push(...missingReceiptWarnings(rows));
   for (const row of rows) {
     const missing: string[] = [];
     if (!row.organization) missing.push('employer');
@@ -593,7 +583,7 @@ export function buildWeeklyReport(ctx: BuildContext): ReportData {
         row_id: row.row_id,
       });
     }
-    // Agencies ask for these too. Not every employer publishes them, so they make no draft of it.
+    // The agency asks for these too. What is missing is said on the screen and never in the file.
     const c = row.contact;
     const blank = [
       !c.phone && 'phone number',
@@ -606,7 +596,6 @@ export function buildWeeklyReport(ctx: BuildContext): ReportData {
   }
   if (rows.length && !r.claimant_name)
     warnings.push({ code: 'blank_fields', message: 'Your name is blank.' });
-  const source = new Map(m.all.map((d) => [d.row.activity_id, d.row]));
   return {
     ...baseData(ctx),
     claimant_name: r.claimant_name,
@@ -617,10 +606,8 @@ export function buildWeeklyReport(ctx: BuildContext): ReportData {
     later: [],
     excluded: [...excluded.entries()].map(([reason, count]) => ({ reason, count })),
     warnings,
-    evidence: evidenceFor(ctx, rows, source, m.cands),
-    incomplete: warnings.some((w) =>
-      ['missing_fields', 'empty', 'attachment_unavailable'].includes(w.code),
-    ),
+    evidence: [],
+    incomplete: false,
   };
 }
 

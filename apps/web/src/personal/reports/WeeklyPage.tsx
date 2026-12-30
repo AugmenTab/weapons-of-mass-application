@@ -1,8 +1,8 @@
 import { weekStart } from '@wma/shared';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { errorMessage } from '../../api';
-import { KIND_LABEL, MODE_LABEL, RESULT_LABEL } from '../ledger/labels';
+import { KIND_LABEL, RESULT_LABEL } from '../ledger/labels';
 import { reportsApi, type LogCandidate, type Requirement } from './api';
 import {
   newKey,
@@ -16,15 +16,13 @@ import {
 
 const STATE_TEXT: Record<LogCandidate['state'], string> = {
   selectable: '',
-  needs_review: 'Assisted: tick it if it belongs in the log',
-  not_creditable: 'Not done by you: kept out of the log',
+  needs_review: 'Not recorded as done by you: tick it if it belongs in the log',
   not_an_action: 'Not a work-search action',
 };
 
 /** Any period. What you did in it is in the log, unless you take something out. */
 export function WeeklyPage() {
   const [params, setParams] = useSearchParams();
-  const navigate = useNavigate();
   const today = todayIn();
   const preset = (params.get('period') as PresetId) ?? 'this_week';
   const fallback = presetRange(preset, today) ?? presetRange('this_week', today)!;
@@ -35,6 +33,8 @@ export function WeeklyPage() {
   const [requirements, setRequirements] = useState<Requirement[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** What the file just downloaded still lacks. Null until there is one. */
+  const [blank, setBlank] = useState<string[] | null>(null);
   // The name of the profile, until another one is typed.
   const [typed, setTyped] = useState<string | null>(null);
   const claimant = typed ?? data?.claimant_name ?? '';
@@ -60,8 +60,9 @@ export function WeeklyPage() {
     void load();
   }, [load]);
 
-  async function prepare() {
+  async function download() {
     setBusy(true);
+    setBlank(null);
     setError(null);
     const of = (state: LogCandidate['state'], on: boolean) =>
       data!.candidates.filter((c) => c.state === state && listed(c) === on);
@@ -77,9 +78,11 @@ export function WeeklyPage() {
         leave_out: of('selectable', false).map((c) => c.activity_id),
         reviewed: of('needs_review', true).map((c) => c.activity_id),
       });
-      navigate(`/reports/view/${view.id}`);
+      await reportsApi.download(view.id, { format: 'pdf' });
+      setBlank(view.data.warnings.map((w) => w.message));
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
       setBusy(false);
     }
   }
@@ -134,7 +137,6 @@ export function WeeklyPage() {
               <th scope="col">Date</th>
               <th scope="col">Action</th>
               <th scope="col">Employer · role</th>
-              <th scope="col">Who did it</th>
             </tr>
           </thead>
           <tbody>
@@ -164,14 +166,11 @@ export function WeeklyPage() {
                   {c.result && (
                     <span className="muted small"> · {RESULT_LABEL[c.result] ?? c.result}</span>
                   )}
+                  {STATE_TEXT[c.state] && <div className="muted small">{STATE_TEXT[c.state]}</div>}
                 </td>
                 <td data-label="Employer · role">
                   {c.organization ?? '—'}
                   {c.title && <span className="muted small"> · {c.title}</span>}
-                </td>
-                <td data-label="Who did it">
-                  {MODE_LABEL[c.mode] ?? c.mode}
-                  {STATE_TEXT[c.state] && <div className="muted small">{STATE_TEXT[c.state]}</div>}
                 </td>
               </tr>
             ))}
@@ -188,18 +187,30 @@ export function WeeklyPage() {
             autoComplete="name"
           />
           <p className="muted small">
-            From your profile, and printed as it stands here. ID numbers are never asked for; leave
-            them for the printed form.
+            From your profile. The PDF has a box for your Social Security number: fill it in there
+            and save the file. WoMA never has it.
           </p>
         </div>
         <button
           type="button"
           className="primary"
-          onClick={() => void prepare()}
+          onClick={() => void download()}
           disabled={busy || !data}
         >
-          Prepare the log
+          {busy ? 'Preparing…' : 'Download PDF'}
         </button>
+        {blank && (
+          <div role="status" className="banner ok">
+            Downloaded.
+            {blank.length > 0 && (
+              <ul className="rows">
+                {blank.map((x) => (
+                  <li key={x}>{x}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
       {valid && (
         <RequirementEditor week={weekStart(start)} requirements={requirements} onSaved={load} />

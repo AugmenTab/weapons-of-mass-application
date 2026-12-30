@@ -76,43 +76,44 @@ export function DownloadPanel({ view }: { view: ReportView }) {
       )}
       <div className="row">
         {button('pdf')}
-        {button('csv')}
-        {button('json')}
+        {view.type !== 'weekly' && button('csv')}
+        {view.type !== 'weekly' && button('json')}
       </div>
-      <details>
-        <summary>With receipts or other files (ZIP)</summary>
-        <fieldset className="field">
-          <legend>Evidence to include (none by default)</legend>
-          {d.evidence.length === 0 && <p className="muted">This report has no linked files.</p>}
-          {d.evidence.map((e) => (
-            <label key={e.link_id} className="inline evidence-choice">
-              <input
-                type="checkbox"
-                disabled={!e.available}
-                checked={picked.has(e.link_id)}
-                onChange={(ev) => {
-                  const next = new Set(picked);
-                  if (ev.target.checked) next.add(e.link_id);
-                  else next.delete(e.link_id);
-                  setPicked(next);
-                }}
-              />
-              {LABEL[e.label] ?? e.label}
-              {e.redacted_copy ? ' (redacted copy)' : ''} for {rowLabel(e.row_id)}
-              {!e.available && <span className="badge missing">File missing: cannot include</span>}
-            </label>
-          ))}
-          <p className="muted small">
-            The ZIP holds the PDF, CSV and JSON beside them. Files are included exactly as stored;
-            nothing inside them is scrubbed. Prefer a redacted copy where you made one. Choosing one
-            copy never includes the other.
-          </p>
-        </fieldset>
-        {button('zip')}
-      </details>
-      <p className="muted small">
-        Private notes, internal ids and other scopes are never included.
-      </p>
+      {view.type !== 'weekly' && (
+        <details>
+          <summary>With receipts or other files (ZIP)</summary>
+          <fieldset className="field">
+            <legend>Evidence to include (none by default)</legend>
+            {d.evidence.length === 0 && <p className="muted">This report has no linked files.</p>}
+            {d.evidence.map((e) => (
+              <label key={e.link_id} className="inline evidence-choice">
+                <input
+                  type="checkbox"
+                  disabled={!e.available}
+                  checked={picked.has(e.link_id)}
+                  onChange={(ev) => {
+                    const next = new Set(picked);
+                    if (ev.target.checked) next.add(e.link_id);
+                    else next.delete(e.link_id);
+                    setPicked(next);
+                  }}
+                />
+                {LABEL[e.label] ?? e.label}
+                {e.redacted_copy ? ' (redacted copy)' : ''} for {rowLabel(e.row_id)}
+                {!e.available && (
+                  <span className="badge missing">File missing: cannot include</span>
+                )}
+              </label>
+            ))}
+            <p className="muted small">
+              The ZIP holds the PDF, CSV and JSON beside them. Files are included exactly as stored;
+              nothing inside them is scrubbed. Prefer a redacted copy where you made one. Choosing
+              one copy never includes the other.
+            </p>
+          </fieldset>
+          {button('zip')}
+        </details>
+      )}
       {error && (
         <p role="alert" className="banner error">
           {error}

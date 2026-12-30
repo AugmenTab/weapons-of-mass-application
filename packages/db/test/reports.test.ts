@@ -136,9 +136,10 @@ describe('employment history oracle (02-A)', () => {
     ]);
     expect(d.weeks.map((w) => pick(w.metrics!))).toEqual([WEEK_1, WEEK_2, WEEK_3]);
     expect(pick(d.employment!)).toEqual(TOTAL);
-    // G01 is the one undated submission: excluded from every dated total, warned once.
-    expect(d.undated.map((x) => x.organization)).toEqual(['Ginkgo Example']);
-    expect(d.warnings.filter((w) => w.code === 'undated')).toHaveLength(1);
+    // G01 is the one undated submission. It is counted as left out, and not in the report.
+    expect(d.undated).toEqual([]);
+    expect(d.excluded).toEqual([{ reason: 'Undated', count: 1 }]);
+    expect(JSON.stringify(d)).not.toContain('Ginkgo');
     // A02 is a confirmation, never a submission; A04 a rejection independent of A01's period.
     expect(
       d.rows.find((x) => x.organization === 'Acorn Example' && x.kind === 'confirmation')!.category,
@@ -384,58 +385,7 @@ describe('work-search log (02-C)', () => {
     create(o, { version: 1, request_key: k(), type: 'weekly', start, end, ...over });
   const names = (d: ReportData) => d.rows.map((r) => `${r.organization}:${r.kind}`);
 
-  it('a listed action whose linked receipt is missing makes the log incomplete', async () => {
-    const o = await owner();
-    const { ids, links } = await seedOracle(o, o.root, o.deps);
-    const prepare = (id: string, accept: boolean) =>
-      reports.prepareDownload(
-        o.handle,
-        o.userId,
-        id,
-        { format: 'pdf', evidence_link_ids: [], accept_incomplete: accept },
-        o.deps,
-      );
-    const missing = (d: { warnings: Array<{ code: string; message: string }> }) =>
-      d.warnings.filter((w) => w.code === 'attachment_unavailable');
-
-    const intact = await log(o, '2026-12-06', '2026-12-12');
-    expect(names(intact.data)).toEqual(['Acorn Example:application']);
-    expect(intact.data.incomplete).toBe(false);
-    // A01's receipt sits on the later confirmation A02; its file disappears.
-    const blobs = await env.owner.query(
-      `select b.blob_key from ledger_evidence_links l join ledger_evidence e on e.id = l.evidence_id
-         join ledger_blobs b on b.id = e.blob_id where l.id = $1`,
-      [links.A02.link_id],
-    );
-    unlinkSync(join(o.root, blobs.rows[0].blob_key));
-    const v = await log(o, '2026-12-06', '2026-12-12');
-    expect(v.data.incomplete).toBe(true);
-    expect(v.data.rows).toHaveLength(1);
-    expect(missing(v.data)).toEqual([
-      {
-        code: 'attachment_unavailable',
-        message:
-          'The receipt file for Acorn Example (Backend Engineer) is missing or damaged; it is counted without a receipt.',
-        row_id: v.data.rows[0]!.row_id,
-      },
-    ]);
-    await expect(prepare(v.id, false)).rejects.toMatchObject({
-      code: 'incomplete_needs_decision',
-    });
-    await expect(prepare(v.id, true)).resolves.toMatchObject({ evidence: [] });
-
-    // Controls: the other week lists an interview of the affected application, not itself.
-    const next = await log(o, '2026-12-13', '2026-12-19');
-    expect(names(next.data)).toContain('Acorn Example:interview');
-    expect(missing(next.data)).toEqual([]);
-    // It is a draft for another reason, and says which.
-    expect(next.data.warnings.filter((w) => w.code === 'missing_fields')).not.toEqual([]);
-    // Taken out, the affected application leaves the log of its own week alone too.
-    const without = await log(o, '2026-12-06', '2026-12-12', { leave_out: [ids.A01!] });
-    expect(missing(without.data)).toEqual([]);
-  });
-
-  it('lists what the owner did in any dates, less what they take out; never what they did not do', async () => {
+  it('lists what the owner did in any dates, less what they take out; the rest only when ticked', async () => {
     const o = await owner();
     const { ids } = await seedOracle(o, o.root, o.deps);
     const week = await reports.logCandidates(
@@ -450,8 +400,8 @@ describe('work-search log (02-C)', () => {
     expect(state).toMatchObject({
       'Birch, Example:application': 'selectable',
       'Acorn Example:interview': 'selectable',
-      'Cedar Example:application': 'needs_review',
-      'Dogwood Example:application': 'not_creditable',
+      'Cedar Example:application': 'selectable',
+      'Dogwood Example:application': 'needs_review',
       'Acorn Example:outcome': 'not_an_action',
       'Elm Example:attempt': 'not_an_action',
       'Hickory Example:employer_contact': 'selectable',
@@ -460,6 +410,7 @@ describe('work-search log (02-C)', () => {
     const mine = [
       'Acorn Example:interview',
       'Birch, Example:application',
+      'Cedar Example:application',
       'Hickory Example:employer_contact',
       'Indigo Example:job_fair',
     ];
@@ -473,15 +424,15 @@ describe('work-search log (02-C)', () => {
     expect(both.incomplete).toBe(false);
     expect(both.rows.map((r) => r.date)).toEqual(both.rows.map((r) => r.date).sort());
     expect(both.rows.every((r) => r.date >= '2026-12-12' && r.date <= '2026-12-16')).toBe(true);
-    // One taken out, one assisted entry ticked. Naming what the owner did not do adds nothing.
+    // One taken out, one not recorded as the owner's own ticked. An incoming answer is no search.
     const chosen = (
       await log(o, '2026-12-13', '2026-12-19', {
         leave_out: [ids.B01!],
-        reviewed: [ids.C01!, ids.D01!, ids.A04!],
+        reviewed: [ids.D01!, ids.A04!],
       })
     ).data;
     expect(names(chosen).sort()).toEqual(
-      [...mine.filter((x) => !x.startsWith('Birch')), 'Cedar Example:application'].sort(),
+      [...mine.filter((x) => !x.startsWith('Birch')), 'Dogwood Example:application'].sort(),
     );
     expect(chosen.excluded).toContainEqual({ reason: 'Left out by you', count: 1 });
   });
@@ -587,7 +538,7 @@ describe('mixed history isolation (02-H)', () => {
     expect(base.data.employment!.supplemental).toBe(1);
     const whole = await create(o, employment('2026-12-06', '2026-12-26'));
     expect(whole.data.employment!.submitted).toBe(6);
-    expect(whole.data.undated).toHaveLength(1);
+    expect(whole.data.undated).toEqual([]);
     void salt;
     await seedMixed(o, o.deps);
     const again = await reports.regenerateReport(o.handle, o.userId, base.id, k(), o.deps);
