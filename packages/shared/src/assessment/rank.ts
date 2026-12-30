@@ -36,5 +36,6 @@ export function rankOf(c: Checked): number {
     c.final === 'reject'
       ? 0
       : (c.recommendation === 'reject' ? 100 : 0) + (c.independent.length ? 40 : 0);
-  return Math.max(0, step + Math.max(0, Math.min(99, rest)) - doubt);
+  // Whole, since it is kept as such.
+  return Math.max(0, Math.round(step + Math.max(0, Math.min(99, rest)) - doubt));
 }

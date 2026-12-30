@@ -3,6 +3,7 @@ import {
   ASSESSMENT_INSTRUCTIONS,
   checkAssessment,
   ExclusionPolicy,
+  rankOf,
   type Ground,
   type Recommendation,
 } from '../../src/assessment';
@@ -492,6 +493,19 @@ describe('what makes an opening worth an evening', () => {
     background_quote,
   });
   const agents = `${text}\nWe all work with Claude Code.`;
+
+  it('gives a whole number to every kind of match, since only such a one can be kept', () => {
+    for (const match of [
+      'strong_match',
+      'reasonable_match',
+      'insufficient_evidence',
+      'stretch',
+      'poor_match',
+      null,
+    ])
+      for (const standing of ['shown', 'agents_do_it', 'closely_related', 'not_shown'])
+        expect(rankOf(run({ match, central: [need(standing)] }))).toSatisfy(Number.isInteger);
+  });
 
   it('needs a place that fits, and the words that say so', () => {
     expect(run({}).final).toBe('pursue');
