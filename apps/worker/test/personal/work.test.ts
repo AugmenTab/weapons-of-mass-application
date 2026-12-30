@@ -2,11 +2,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { discovery, inference, leads, work } from '@wma/db';
 import type { CodexPort, Listing, SeenPage } from '@wma/llm';
 import { setStopProbe } from '@wma/shared';
+import { ASSESSMENT_PROMPT } from '@wma/shared/assessment';
 import { liveClient } from '../../src/personal/semantic';
 import { FoundFile, importFound } from '../../src/personal/found-import';
 import { Settings } from '../../src/personal/settings';
 import {
   ageOf,
+  basisOf,
   boardFits,
   identify,
   runWork,
@@ -433,6 +435,32 @@ describe('a pass', () => {
     await go(c);
     expect(c.asked.filter((x) => x === 'read')).toHaveLength(1);
     expect(await seen()).toMatchObject([{ open: 'recent' }]);
+  });
+
+  it('judges again what stood under laxer judging, once, and without asking the model', async () => {
+    const c = codex({ linkedin: [page(LI, 'Hazel hiring Tools Engineer | LinkedIn')] });
+    await go(c);
+    const by = { prompt: ASSESSMENT_PROMPT, basis: basisOf(settings) };
+    const [had] = await work.standing(o.handle, o.userId, by);
+    const body = had!.a.body as { kept: object };
+    const gap = { gap: 'x', demand: 'mandatory', posting_quote: 'y', significance: 'z' };
+    await work.saveAssessment(o.handle, o.userId, {
+      lead_id: had!.a.leadId,
+      observation_id: had!.a.observationId,
+      prompt: `${by.prompt}+judging/1`,
+      basis: by.basis,
+      recommendation: 'pursue',
+      score: 1,
+      body: { ...body, kept: { ...body.kept, gaps: [gap, gap, gap] } },
+    });
+    const asked = c.asked.length;
+    for (const judged of [1, undefined]) {
+      later(1);
+      const r = await go(c);
+      expect(r.steps.find((s) => s.step === 'assess')?.counts.judged_down).toBe(judged);
+      expect((await seen())[0]!.recommendation).toBe('investigate');
+    }
+    expect(c.asked).toHaveLength(asked);
   });
 
   it('takes in what the owner collected: boards directly, and nothing they ruled out', async () => {

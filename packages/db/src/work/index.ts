@@ -429,6 +429,32 @@ export async function saveAssessment(
   );
 }
 
+/** What stands as worth an evening by this prompt, with its text, so that it can be judged again. */
+export async function standing(
+  h: TenantHandle,
+  userId: string,
+  by: { prompt: string; basis: string },
+) {
+  return h.run(async (tx) => {
+    const rows = await tx
+      .select({ a: postingAssessments, text: sql<string>`${leadObservations.body}` })
+      .from(postingAssessments)
+      .innerJoin(
+        leadObservations,
+        and(
+          eq(leadObservations.tenantId, postingAssessments.tenantId),
+          eq(leadObservations.id, postingAssessments.observationId),
+        ),
+      )
+      .where(mine(postingAssessments, h, userId))
+      .orderBy(asc(postingAssessments.createdAt));
+    return [...new Map(rows.map((r) => [r.a.leadId, r])).values()].filter(
+      ({ a }) =>
+        a.recommendation === 'pursue' && a.prompt.startsWith(by.prompt) && a.basis === by.basis,
+    );
+  });
+}
+
 // Employers -------------------------------------------------------------------------------------
 
 export type EmployerRow = typeof employerSources.$inferSelect;

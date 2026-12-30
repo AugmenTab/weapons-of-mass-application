@@ -313,6 +313,26 @@ export const agentsCode = (all: readonly Passage[]): boolean =>
       !forHiring(p) &&
       !/\b(?:database|SQL|mouse|text) cursor|\bcursors\b/i.test(p.words),
   );
+/** "Go, Java or another language": then it need not be the one that is refused. */
+const ANY_OTHER =
+  /\b(?:or|and\/or) (?:any |an)?(?:other|another|similar|comparable|equivalent|related)\b|\bor (?:similar|equivalent|comparable)\b|\b(?:any|one or more|at least one|one of) (?:\w+ ){0,3}languages?\b|\b(?:such as|e\.g\.|for example)/i;
+/** Asked for: a technology that the policy does not want to be learned, where nobody says that agents write it. */
+export function wantsRefused(all: readonly Passage[], policy: ExclusionPolicy): string | null {
+  if (agentsCode(all)) return null;
+  const p = all.find(
+    (x) =>
+      /require|need|must|qualif|looking for|bring|you have|who you are|skills|fit|candidate|stack|about you/i.test(
+        x.heading,
+      ) &&
+      !x.wished &&
+      !SOFT.test(x.words) &&
+      !OPTIONAL.test(x.words) &&
+      !NEGATED.test(x.words) &&
+      !ANY_OTHER.test(x.words) &&
+      names(x.words, policy.refuses_to_learn).length > 0,
+  );
+  return p ? p.words : null;
+}
 const experience = ({ said, all, policy }: Case): Verdict => {
   const known = policy.experience;
   if (agentsCode(all))

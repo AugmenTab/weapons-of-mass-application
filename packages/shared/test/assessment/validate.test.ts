@@ -507,6 +507,33 @@ describe('what makes an opening worth an evening', () => {
         expect(rankOf(run({ match, central: [need(standing)] }))).toSatisfy(Number.isInteger);
   });
 
+  it('is held back by doubt about on-call duty, by many missing things and by a refused tool', () => {
+    const gap = { gap: 'x', demand: 'mandatory', posting_quote: 'Go', significance: 'y' };
+    const place = {
+      rule: 'place',
+      standing: 'fits',
+      posting_quote: 'Location: Remote, US',
+      note: '',
+    };
+    const duty = `${text}\nThe role may bring on-call duty.`;
+    const doubt = {
+      rule: 'on_call',
+      standing: 'unclear',
+      posting_quote: 'The role may bring on-call duty.',
+      note: '',
+    };
+    for (const recommendation of ['pursue', 'investigate']) {
+      expect(run({ recommendation, gaps: [gap, gap] }).final).toBe('pursue');
+      expect(run({ recommendation, gaps: [gap, gap, gap] }).final).toBe('investigate');
+      expect(run({ recommendation, rules: [place, doubt] }, duty).final).toBe('investigate');
+      const asks = (line: string) =>
+        run({ recommendation }, `${text}\nRequirements:\n- ${line}`).final;
+      expect(asks('Deep experience with React')).toBe('investigate');
+      expect(asks('Experience with Go, Java or another language')).toBe('pursue');
+      expect(asks('Deep experience with React\n- Daily use of Claude Code')).toBe('pursue');
+    }
+  });
+
   it('needs a place that fits, and the words that say so', () => {
     expect(run({}).final).toBe('pursue');
     for (const rules of [

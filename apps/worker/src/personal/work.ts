@@ -32,6 +32,7 @@ import {
   checkAssessment,
   independentEvidence,
   passages,
+  JUDGING,
   rankOf,
 } from '@wma/shared/assessment';
 import { partyKey } from '@wma/shared/screening';
@@ -495,6 +496,32 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     await save();
     return next.length > 0;
   };
+  /**
+   * What was assessed under laxer judging is judged again, from the answer that is kept. It can only
+   * come down that way, and the earlier entry stays.
+   */
+  const rejudge = async () => {
+    const prompt = `${ASSESSMENT_PROMPT}+judging/${JUDGING}`;
+    for (const { a, text } of await work.standing(h, userId, by)) {
+      const had = a.body as ReturnType<typeof checkAssessment> & { employer: string | null };
+      const checked = checkAssessment(
+        had.kept,
+        { posting: text, background: settings.background },
+        settings.exclusions,
+      );
+      if (a.prompt === prompt || checked.final === null || checked.final === 'pursue') continue;
+      await work.saveAssessment(h, userId, {
+        lead_id: a.leadId,
+        observation_id: a.observationId,
+        prompt,
+        basis,
+        recommendation: checked.final,
+        score: rankOf(checked),
+        body: { ...checked, originalQuestions: had.originalQuestions, employer: had.employer },
+      });
+      add('assess', 'judged_down');
+    }
+  };
   /** Once for an employer, however many of its postings are worth it. */
   const want = async (name: string, p: work.ToAssess) => {
     const key = partyKey(name);
@@ -564,6 +591,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     step('batch').detail = start.toISOString();
     await inference.retryPassing(h, userId, PROMPTS, now());
     for (const site of Object.keys(JOB_SITES) as JobSite[]) await search(site);
+    await rejudge();
     boards = await work.onBoards(h, userId);
     counting = new Set(
       (await work.openings(h, userId))

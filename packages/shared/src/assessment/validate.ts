@@ -1,4 +1,4 @@
-import { agentsCode, establishes, yearsShort } from './grounds';
+import { agentsCode, establishes, wantsRefused, yearsShort } from './grounds';
 import { independentEvidence, toLookInto, type Evidence } from './independent';
 import { around, findQuote, passages, type Found } from './passages';
 import type { ExclusionPolicy } from './policy';
@@ -57,6 +57,13 @@ function isPartial(posting: string): boolean {
       .filter((w) => /\w/.test(w)).length;
   return under('What you will do') < 25 || under('Requirements') < 25;
 }
+/**
+ * Goes up with every change here that can lower a recommendation. What was assessed before is then
+ * judged by it as well, from the answer that is kept.
+ */
+export const JUDGING = 2;
+/** So many demands that the background does not meet are more than a detail. */
+const TOO_MANY_GAPS = 3;
 /** What an opening lacks to be worth an evening, or null. */
 function shortOf(a: Partial<Assessment>, agents: boolean): string | null {
   const rule = (r: Rule) => a.rules?.find((x) => x.rule === r);
@@ -265,6 +272,9 @@ export function checkAssessment(
     !notes.length &&
     !refused.length &&
     (a.match === 'strong_match' || a.match === 'reasonable_match') &&
+    // What the reader held back for a reason stays back.
+    !a.central?.some((c) => c.standing === 'not_shown') &&
+    a.rules?.find((r) => r.rule === 'pay')?.standing !== 'unclear' &&
     // One thing that is shown, or something near to everything the job is about.
     (a.central?.some((c) => c.standing === 'shown') ||
       (needs >= 3 && a.central!.every((c) => c.standing === 'closely_related'))) &&
@@ -281,6 +291,19 @@ export function checkAssessment(
     if (short.years >= 4) change('deprioritize', why);
     else if (final === 'pursue' && short.years >= (agentsCode(all) ? 3 : 1))
       change('investigate', why);
+  }
+  if (final === 'pursue') {
+    const duty = a.rules?.find((r) => r.rule === 'on_call' && r.standing === 'unclear');
+    const missing = a.gaps?.filter((g) => g.demand === 'mandatory').length ?? 0;
+    const refusedTool = wantsRefused(all, policy);
+    if (duty) change('investigate', `there may be on-call duty: “${duty.posting_quote}”`);
+    else if (missing >= TOO_MANY_GAPS)
+      change('investigate', `it requires ${missing} things that the background does not show`);
+    else if (refusedTool)
+      change(
+        'investigate',
+        `it asks for something that you do not want to learn: “${refusedTool}”`,
+      );
   }
   // Headings without what stands under them: the copy that was read is not the whole posting.
   if (final === 'pursue' && isPartial(text.posting))
