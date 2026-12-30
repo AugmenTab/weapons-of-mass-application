@@ -1,11 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { dedupeKey, sameJobKey } from '@wma/shared';
 import type { Checked } from '@wma/shared/assessment';
-import { errorMessage, request } from '../api';
+import { ApiError, errorMessage, request } from '../api';
 import { Loading } from '../components/Loading';
+import { ledgerApi, newRequestKey } from './ledger/api';
+import { usePersonalSession } from './PersonalLayout';
 
 interface Opening {
   lead_id: string;
+  key?: string | null;
   label: string;
   url: string | null;
   also: string[];
@@ -183,7 +187,120 @@ const nextStep = (o: Opening): string =>
         ? 'Open the posting and apply. WoMA applies by itself only when the opening is verified and your standing permission covers it.'
         : 'Read what is uncertain, then decide.';
 
-function One({ o, fresh }: { o: Opening; fresh: boolean }) {
+/** The address by which the history knows the posting again: the one that has its number. */
+const addressOf = (o: Opening): string | null => {
+  const all = linksOf(o);
+  const number = /^linkedin:(\d+)$/.exec(o.key ?? '')?.[1];
+  // What the owner collected may be here with the employer's page alone.
+  if (number) all.push(`https://www.linkedin.com/jobs/view/${number}`);
+  return (
+    all.find((u) => o.key && sameJobKey(dedupeKey({ ats: null, atsJobId: null, url: u }), o.key)) ??
+    o.url ??
+    all[0] ??
+    null
+  );
+};
+/** A label is the title, then the employer in brackets. */
+const named = (o: Opening) => {
+  const m = /^(.*\S)\s*\(([^()]+)\)$/.exec(o.label);
+  return {
+    role: m?.[1] ?? o.label,
+    employer: o.employer ?? o.body?.employer ?? m?.[2] ?? null,
+  };
+};
+
+/** Records that the owner applied by hand, today. The history can take it back. */
+function Applied({ o, done }: { o: Opening; done: () => Promise<void> }) {
+  const zone = usePersonalSession()?.timezone ?? 'America/Chicago';
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [alike, setAlike] = useState<string[] | null>(null);
+  // Kept until an answer came, so that a second try after a lost answer records nothing twice.
+  const key = useRef(newRequestKey());
+  const { role, employer } = named(o);
+  const url = addressOf(o);
+  if (!url || !employer)
+    return (
+      <p>
+        <Link to="/ledger/new">Record that you applied</Link>
+      </p>
+    );
+  const save = async (another: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const known = (await ledgerApi.organizations(employer)).organizations.find(
+        (x) => x.display_name.trim().toLowerCase() === employer.trim().toLowerCase(),
+      );
+      await ledgerApi.record({
+        idempotency_key: key.current,
+        status: 'recorded',
+        classification: { type: 'employment', variant: 'primary' },
+        kind: 'application',
+        ...(known
+          ? { organization_id: known.id }
+          : { new_organization: { display_name: employer.trim() } }),
+        new_opportunity: { role_title: role, url },
+        duplicate_decision: another ? { confirm_new: true } : null,
+        facts: {
+          occurred: {
+            precision: 'date',
+            // Written as 2026-12-30, by the owner's clock.
+            date: new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date()),
+            zone,
+          },
+          result: 'submitted',
+          method: 'online',
+          mode: 'personal',
+          authorization_ref: null,
+          role_title: role,
+          posting_url: url,
+          contact: { organization_name: employer.trim() },
+          terms: null,
+          acceptance_description: null,
+          private_note: null,
+        },
+      });
+      await done();
+    } catch (e) {
+      if (e instanceof ApiError) key.current = newRequestKey();
+      if (e instanceof ApiError && e.code === 'possible_duplicate')
+        setAlike(
+          (
+            (e.details as { detail?: { candidates?: { label: string }[] } } | null)?.detail
+              ?.candidates ?? []
+          ).map((c) => c.label),
+        );
+      else setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div>
+      {alike ? (
+        <p role="alert" className="banner">
+          Not recorded yet. Your history already has an application like this
+          {alike.length > 0 && `: ${alike.join(', ')}`}.{' '}
+          <button type="button" disabled={busy} onClick={() => void save(true)}>
+            This is a different job, record it
+          </button>
+        </p>
+      ) : (
+        <button type="button" disabled={busy} onClick={() => void save(false)}>
+          I applied
+        </button>
+      )}
+      {error && (
+        <p role="alert" className="banner error">
+          Not recorded. {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function One({ o, fresh, done }: { o: Opening; fresh: boolean; done: () => Promise<void> }) {
   const k = o.body?.kept;
   const [link, ...others] = linksOf(o);
   return (
@@ -217,6 +334,13 @@ function One({ o, fresh }: { o: Opening; fresh: boolean }) {
         {' · '}
         <Link to={`/leads/${o.lead_id}`}>record</Link>
       </p>
+      {o.state === 'applied' ? (
+        <p>
+          You applied. A mistake can be taken back in your <Link to="/ledger">history</Link>.
+        </p>
+      ) : (
+        <Applied o={o} done={done} />
+      )}
       {k?.explanation && <p>{k.explanation}</p>}
       <Proof kept={k} />
       {o.state === 'excluded' && (
@@ -275,9 +399,9 @@ export function OpeningsPage() {
   const [most, setMost] = useState(40);
   const [onlyNew, setOnlyNew] = useState(false);
   const [oneClick, setOneClick] = useState(false);
-  useEffect(() => {
+  const load = () =>
     request<Work>('GET', '/api/work').then(setData, (e) => setError(errorMessage(e)));
-  }, []);
+  useEffect(() => void load(), []);
   const groups = useMemo(() => {
     const g = Object.fromEntries(Object.keys(TABS).map((k) => [k, []])) as unknown as Record<
       Tab,
@@ -400,7 +524,7 @@ export function OpeningsPage() {
       {!shown.length && <p>None.</p>}
       <ul className="stack" style={{ listStyle: 'none', padding: 0 }}>
         {shown.slice(0, most).map((o) => (
-          <One key={o.lead_id} o={o} fresh={isNew(o)} />
+          <One key={o.lead_id} o={o} fresh={isNew(o)} done={load} />
         ))}
       </ul>
       {shown.length > most && (

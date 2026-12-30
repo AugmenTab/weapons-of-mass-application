@@ -333,6 +333,65 @@ export function wantsRefused(all: readonly Passage[], policy: ExclusionPolicy): 
   );
   return p ? p.words : null;
 }
+/** What the posting itself asks for: no wish, no alternative, nothing taken back. */
+const firm = (p: Passage) =>
+  !p.wished && !SOFT.test(p.words) && !OPTIONAL.test(p.words) && !NEGATED.test(p.words);
+const SUM = /[$€£]\s?\d|\b\d[\d,.]*\s?(?:k\b|USD|CAD|EUR|GBP)/i;
+/** Sums that are no pay: what a company raised or is worth, and what comes on top. */
+const NO_PAY =
+  /\b(?:raised|valuation|funding|revenue|series [a-e]|industry|stipend|allowance|reimburse\w*|bonus of|budget|per month|monthly)\b/i;
+export const statesPay = (all: readonly Passage[]): boolean =>
+  all.some((p) => {
+    const words = p.words.replace(/\b401\s?\(?k\)?/gi, '');
+    return (
+      SUM.test(words) &&
+      (/\b(?:salary|pay|wage|compensation) (?:range|for|is|of)\b/i.test(words) ||
+        !NO_PAY.test(words))
+    );
+  });
+
+const LONG_HOURS =
+  /\b(?:not|never|without|stop|don['’]t) (?:be )?(?:count|watch)\w* (?:the |their |your )?(?:hours|clock)\b|\b(?:long|extended|extra|grueling) hours\b|\bnights (?:and|or|&) weekends\b|\b(?:evenings|nights) (?:and|or|&|\/) weekends\b|\b996\b|\b(?:5[1-9]|[6-9]\d)\+? hours (?:a|per|each) week\b/i;
+const NO_LONG_HOURS =
+  /\b(?:no|never require\w*|don['’]t (?:expect|ask|believe)\w*) (?:\w+ ){0,3}(?:long|extended|extra) hours\b|\bno (?:nights|evenings)\b/i;
+const SUPPORT =
+  /\b(?:who avoid|provide|providing|perform|rotat\w+|regular|ongoing|daily|24\/7|after[- ]hours|weekend) (?:\w+ )?(?:production|customer|application|technical|on-?call)? ?support\b|\b(?:debug and solve|resolve|respond to|handle) (?:critical )?(?:production (?:issues|incidents|outages)|incidents)\b|\bincident handling\b/i;
+/** Words that hint at long hours or at looking after production as a regular duty, or null. */
+export function wearing(all: readonly Passage[]): string | null {
+  const hours = all.find((p) => LONG_HOURS.test(p.words) && !NO_LONG_HOURS.test(p.words));
+  return (
+    hours?.words ??
+    all.find((p) => !p.wished && !OPTIONAL.test(p.words) && SUPPORT.test(p.words))?.words ??
+    null
+  );
+}
+
+const LEADS =
+  /^(?:\W*)mentor\b|\b(?:and|to|enjoys?|excited to|will) mentor(?:ing)?\b|\bmentorship, helping\b|\b(?:technical|tech|team) lead\b(?! (?:who|will|and you))|\blead(?:ing)? (?:a |the |an |our |your )?(?:\w+ ){0,2}(?:team|engineers|pod)\b|\blead (?:the )?technical (?:work|direction)\b|\bteaching team members\b|\bpeople manage\w*\b/i;
+/** Words that make the job one of leading or teaching others, or null. */
+export const leadsOthers = (all: readonly Passage[]): string | null =>
+  all.find((p) => firm(p) && LEADS.test(p.words) && !/\b(?:benefit|offer|about)/i.test(p.heading))
+    ?.words ?? null;
+
+const COMMAND =
+  /\b(?:hands-on|proficien\w+|fluen\w+|expert\w*|strong|deep|solid|advanced|primarily|mainly)\b/i;
+/** Asks for command of a language the applicant does not write, and of no other. Agents do not make up for that. */
+export function needsLanguage(all: readonly Passage[], policy: ExclusionPolicy): string | null {
+  return (
+    all.find(
+      (p) =>
+        firm(p) &&
+        COMMAND.test(p.words) &&
+        !forHiring(p) &&
+        // They would rather have somebody who reads many languages than one who commands this one.
+        !/\bmany languages\b|\bin any one\b/i.test(p.words) &&
+        // "Primarily in Go or a comparable language" still says what the work is written in.
+        (/\b(?:primarily|mainly)\b/i.test(p.words) || !ANY_OTHER.test(p.words)) &&
+        names(p.words, policy.other_languages).length > 0 &&
+        !names(p.words, policy.by_hand).length,
+    )?.words ?? null
+  );
+}
 const experience = ({ said, all, policy }: Case): Verdict => {
   const known = policy.experience;
   if (agentsCode(all))

@@ -441,7 +441,7 @@ describe('a pass', () => {
     const c = codex({ linkedin: [page(LI, 'Hazel hiring Tools Engineer | LinkedIn')] });
     await go(c);
     const by = { prompt: ASSESSMENT_PROMPT, basis: basisOf(settings) };
-    const [had] = await work.standing(o.handle, o.userId, by);
+    const [had] = await work.standing(o.handle, o.userId);
     const body = had!.a.body as { kept: object };
     const gap = { gap: 'x', demand: 'mandatory', posting_quote: 'y', significance: 'z' };
     await work.saveAssessment(o.handle, o.userId, {

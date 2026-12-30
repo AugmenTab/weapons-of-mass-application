@@ -1,4 +1,13 @@
-import { agentsCode, establishes, wantsRefused, yearsShort } from './grounds';
+import {
+  agentsCode,
+  establishes,
+  leadsOthers,
+  needsLanguage,
+  statesPay,
+  wantsRefused,
+  wearing,
+  yearsShort,
+} from './grounds';
 import { independentEvidence, toLookInto, type Evidence } from './independent';
 import { around, findQuote, passages, type Found } from './passages';
 import type { ExclusionPolicy } from './policy';
@@ -61,7 +70,7 @@ function isPartial(posting: string): boolean {
  * Goes up with every change here that can lower a recommendation. What was assessed before is then
  * judged by it as well, from the answer that is kept.
  */
-export const JUDGING = 2;
+export const JUDGING = 3;
 /** So many demands that the background does not meet are more than a detail. */
 const TOO_MANY_GAPS = 3;
 /** What an opening lacks to be worth an evening, or null. */
@@ -83,6 +92,31 @@ function shortOf(a: Partial<Assessment>, agents: boolean): string | null {
   return met.length * 2 > needs.length
     ? null
     : 'the background does not show most of what the job is about';
+}
+
+/** Why the owner would skip an opening that nothing rules out, or null. */
+function notWorthIt(
+  a: Partial<Assessment>,
+  all: ReturnType<typeof passages>,
+  policy: ExclusionPolicy,
+): string | null {
+  const strain = wearing(all);
+  const leads = leadsOthers(all);
+  const language = needsLanguage(all, policy);
+  const strange = a.central?.find(
+    (c) => c.standing === 'not_shown' || (c.standing === 'agents_do_it' && !agentsCode(all)),
+  );
+  return !statesPay(all)
+    ? 'no pay is listed'
+    : strain
+      ? `it hints at long hours or regular production support: “${strain}”`
+      : leads
+        ? `it is about leading or mentoring others: “${leads}”`
+        : language
+          ? `its main language is one that you do not have: “${language}”`
+          : strange
+            ? `a main part of the job is not in your background: “${strange.posting_quote}”`
+            : null;
 }
 
 export function checkAssessment(
@@ -304,6 +338,10 @@ export function checkAssessment(
         'investigate',
         `it asks for something that you do not want to learn: “${refusedTool}”`,
       );
+    else {
+      const why = notWorthIt(a, all, policy);
+      if (why) change('investigate', why);
+    }
   }
   // Headings without what stands under them: the copy that was read is not the whole posting.
   if (final === 'pursue' && isPartial(text.posting))

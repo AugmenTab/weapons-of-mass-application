@@ -2,6 +2,10 @@
 
 With the schedule `search` on, WoMA looks for openings on LinkedIn and Indeed, reads them, holds every open posting against your background and policy, and finds out about the employers. Nobody has to start it. The page **Openings** shows everything in one list, best first, whether it came from LinkedIn, Indeed or the board of an employer. Each says where it is from.
 
+**I applied** on an opening records in your history that you applied today, by yourself, and moves it to *Applied*. A mistake can be taken back in the history.
+
+*Pursue* holds back, with the reason, what lists no pay, hints at long hours or regular production support, is about leading or mentoring others, or needs a main language or skill that your background does not have. These are under *Look into*.
+
 It submits nothing. What it concludes is advice. An application by itself still needs a verified opening and your standing permission, see [applying.md](applying.md).
 
 ## Start it

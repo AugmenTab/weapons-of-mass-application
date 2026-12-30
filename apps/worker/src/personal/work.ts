@@ -502,7 +502,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
    */
   const rejudge = async () => {
     const prompt = `${ASSESSMENT_PROMPT}+judging/${JUDGING}`;
-    for (const { a, text } of await work.standing(h, userId, by)) {
+    for (const { a, text } of await work.standing(h, userId)) {
       const had = a.body as ReturnType<typeof checkAssessment> & { employer: string | null };
       const checked = checkAssessment(
         had.kept,

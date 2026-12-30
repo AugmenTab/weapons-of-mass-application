@@ -38,6 +38,8 @@ interface Proposed {
   quote: string | string[];
   more?: object;
 }
+/** An opening without a word on pay is held back. Most tests are about something else. */
+const paid = (s: string) => (/\$/.test(s) ? s : `${s}\nSalary: $150,000 a year.`);
 const line = (s: string) => s.split('\n').find((l) => l.trim().length > 1)!;
 function judge(
   posting: string,
@@ -76,7 +78,7 @@ function judge(
     recommendation: o.recommendation ?? 'reject',
     explanation: 'Because.',
   };
-  return checkAssessment(output, { posting, background: BACKGROUND }, policy);
+  return checkAssessment(output, { posting: paid(posting), background: BACKGROUND }, policy);
 }
 /** Whether one sentence, quoted whole, establishes the ground in a posting that holds it. */
 const holds = (ground: Ground, quote: string, rest = 'Stack: TypeScript.', more?: object) =>
@@ -435,7 +437,7 @@ describe('the final recommendation', () => {
   });
   it('leaves the others as they are', () => {
     for (const r of ['pursue', 'investigate', 'deprioritize'] as const)
-      expect(judge(posting, [], { recommendation: r }).final).toBe(r);
+      expect(judge('We build tools for hospitals.', [], { recommendation: r }).final).toBe(r);
   });
   it('one faulty field costs that field', () => {
     const r = checkAssessment(
@@ -462,7 +464,8 @@ it('the instructions reject on an exclusion only, and name every ground', () => 
 });
 
 describe('what makes an opening worth an evening', () => {
-  const text = 'Location: Remote, US\nWe build freight software in Go.\nMeet clients every day.';
+  const text =
+    'Location: Remote, US\nSalary: $150,000 a year.\nWe build freight software in Go.\nMeet clients every day.';
   const run = (over: object, posting = text) =>
     checkAssessment(
       {
@@ -530,8 +533,46 @@ describe('what makes an opening worth an evening', () => {
         run({ recommendation }, `${text}\nRequirements:\n- ${line}`).final;
       expect(asks('Deep experience with React')).toBe('investigate');
       expect(asks('Experience with Go, Java or another language')).toBe('pursue');
-      expect(asks('Deep experience with React\n- Daily use of Claude Code')).toBe('pursue');
+      expect(asks('Experience with React\n- Daily use of Claude Code')).toBe('pursue');
+      // Command of it is another matter, whoever writes the code.
+      expect(asks('Deep experience with React\n- Daily use of Claude Code')).toBe('investigate');
     }
+  });
+
+  it('says why it holds back what the owner would skip', () => {
+    const why = (more: string, t = text) => {
+      const r = run({}, `${t}\n${more}`);
+      return r.final === 'pursue' ? 'pursue' : `${r.final}: ${r.notes.at(-1)!.split(':')[0]}`;
+    };
+    const unpaid = text.replace(/\nSalary.*/, '');
+    const pay = 'investigate: no pay is listed';
+    expect(why('We raised $781M and offer a $400 monthly allowance and a 401k.', unpaid)).toBe(pay);
+    expect(why('The salary range is $125,000 to $145,000, with 401k and bonus.', unpaid)).toBe(
+      'pursue',
+    );
+    const strain = 'investigate: it hints at long hours or regular production support';
+    expect(why('We want people who work for their passion, not counting hours.')).toBe(strain);
+    expect(why('Not for candidates who avoid production support.')).toBe(strain);
+    expect(why('Debug and solve critical production issues.')).toBe(strain);
+    expect(why('We never require long hours.')).toBe('pursue');
+    expect(why('It processes thousands of hours of video.')).toBe('pursue');
+    expect(why('When something breaks, the team that owns the code helps fix it.')).toBe('pursue');
+    const leads = 'investigate: it is about leading or mentoring others';
+    expect(why('Mentor engineers to help them grow')).toBe(leads);
+    expect(why('Lead technical work for your pod')).toBe(leads);
+    expect(why('Experience leading a development team.')).toBe(leads);
+    expect(why('We are the leading platform.')).toBe('pursue');
+    expect(why('You will learn from senior engineers.')).toBe('pursue');
+    const language = 'investigate: its main language is one that you do not have';
+    expect(why('Hands-on experience with Go.', agents)).toBe(language);
+    expect(why('Work primarily with Python and TypeScript.')).toBe(language);
+    expect(why('Strong experience in Java or another language.')).toBe('pursue');
+    expect(why('Strong experience in Haskell or Java.')).toBe('pursue');
+    expect(
+      why('We mostly use Python, but value reading many languages over fluency in any one.'),
+    ).toBe('pursue');
+    const central = [need('shown'), need('closely_related'), need('not_shown')];
+    expect(run({ central }).notes.at(-1)).toMatch(/^a main part of the job/);
   });
 
   it('needs a place that fits, and the words that say so', () => {
@@ -1013,7 +1054,7 @@ describe('governments abroad', () => {
             ]
           : [],
       },
-      { posting, background: BACKGROUND },
+      { posting: paid(posting), background: BACKGROUND },
       rules,
     ).final;
   it.each([

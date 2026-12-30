@@ -429,12 +429,8 @@ export async function saveAssessment(
   );
 }
 
-/** What stands as worth an evening by this prompt, with its text, so that it can be judged again. */
-export async function standing(
-  h: TenantHandle,
-  userId: string,
-  by: { prompt: string; basis: string },
-) {
+/** What stands as worth an evening, however long ago, with its text, so that it can be judged again. */
+export async function standing(h: TenantHandle, userId: string) {
   return h.run(async (tx) => {
     const rows = await tx
       .select({ a: postingAssessments, text: sql<string>`${leadObservations.body}` })
@@ -449,8 +445,7 @@ export async function standing(
       .where(mine(postingAssessments, h, userId))
       .orderBy(asc(postingAssessments.createdAt));
     return [...new Map(rows.map((r) => [r.a.leadId, r])).values()].filter(
-      ({ a }) =>
-        a.recommendation === 'pursue' && a.prompt.startsWith(by.prompt) && a.basis === by.basis,
+      ({ a }) => a.recommendation === 'pursue',
     );
   });
 }

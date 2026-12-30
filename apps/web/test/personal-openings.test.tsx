@@ -106,6 +106,68 @@ describe('the openings of a night', () => {
     expect(screen.getByText('Job stale')).toBeInTheDocument();
   });
 
+  it('records in one click that the owner applied, by the address that the posting is known by', async () => {
+    show([]);
+    const board = 'https://jobs.ashbyhq.com/a/11111111-2222-4333-8444-555555555555';
+    const job = {
+      ...opening('x', '2026-12-29T20:00:00.000Z'),
+      key: 'ashby:a/11111111-2222-4333-8444-555555555555',
+      label: 'Backend Engineer (Hazel)',
+      url: board,
+      also: ['https://www.linkedin.com/jobs/view/4505000001'],
+    };
+    let sent: { idempotency_key: string }[] = [];
+    let state = 'ranked';
+    server.use(
+      http.get('/api/work', () =>
+        HttpResponse.json({
+          openings: [{ ...job, state }],
+          passes: [],
+          sites: {},
+          runs: [],
+          employers: [],
+          researched: 0,
+          attempts: {},
+          next: { search: null, applications: null, discovery: null },
+        }),
+      ),
+      http.get('/api/ledger/organizations', () => HttpResponse.json({ organizations: [] })),
+      http.post('/api/ledger/activities', async ({ request }) => {
+        sent = [...sent, (await request.json()) as (typeof sent)[number]];
+        if (sent.length === 1)
+          return HttpResponse.json(
+            {
+              code: 'possible_duplicate',
+              message: 'x',
+              detail: { candidates: [{ label: 'Tools Engineer' }] },
+            },
+            { status: 409 },
+          );
+        state = 'applied';
+        return HttpResponse.json({ activity_id: 'a', warnings: [] }, { status: 201 });
+      }),
+    );
+    cleanup();
+    render(
+      <MemoryRouter>
+        <OpeningsPage />
+      </MemoryRouter>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'I applied' }));
+    expect(await screen.findByText(/Not recorded yet.*Tools Engineer/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /different job/ }));
+    expect(await screen.findByRole('button', { name: 'Applied (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pursue (0)' })).toBeInTheDocument();
+    expect(sent[1]).toMatchObject({
+      kind: 'application',
+      new_organization: { display_name: 'Hazel' },
+      new_opportunity: { role_title: 'Backend Engineer', url: board },
+      duplicate_decision: { confirm_new: true },
+      facts: { result: 'submitted', mode: 'personal', posting_url: board },
+    });
+    expect(sent[1]!.idempotency_key).not.toBe(sent[0]!.idempotency_key);
+  });
+
   it('says that a batch is done', async () => {
     show([step('batch', 'ok', START), step('postings', 'ok')]);
     expect(await screen.findByText('done')).toBeInTheDocument();
