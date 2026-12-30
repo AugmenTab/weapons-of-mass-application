@@ -15,6 +15,8 @@ import {
   leadObservations,
   leads,
   leadSources,
+  ledgerActivities,
+  ledgerEvents,
   ledgerOpportunities,
   ledgerOrganizations,
   postingAssessments,
@@ -254,6 +256,62 @@ export async function appliedTo(h: TenantHandle, userId: string) {
       : [];
     return { keys: done.flatMap((r) => (r.key ? [r.key] : [])), openings: rows };
   });
+}
+
+export interface Uncontacted {
+  activity_id: string;
+  revision: number;
+  employer: string;
+  title: string | null;
+  posting: string | null;
+  contact: Record<string, string | null>;
+}
+/** Applications sent since a day, each with what is on record about how to reach the employer. */
+export async function applicationsSince(
+  h: TenantHandle,
+  userId: string,
+  day: string,
+): Promise<Uncontacted[]> {
+  const rows = await h.run((tx) =>
+    tx
+      .select({ a: ledgerActivities, e: ledgerEvents, employer: ledgerOrganizations.displayName })
+      .from(ledgerActivities)
+      .innerJoin(
+        ledgerEvents,
+        and(
+          eq(ledgerEvents.tenantId, ledgerActivities.tenantId),
+          eq(ledgerEvents.id, ledgerActivities.currentEventId),
+        ),
+      )
+      .innerJoin(
+        ledgerOrganizations,
+        and(
+          eq(ledgerOrganizations.tenantId, ledgerActivities.tenantId),
+          eq(ledgerOrganizations.id, ledgerActivities.organizationId),
+        ),
+      )
+      .where(
+        and(
+          eq(ledgerActivities.tenantId, h.tenantId),
+          eq(ledgerActivities.userId, userId),
+          eq(ledgerActivities.domain, 'employment'),
+          eq(ledgerActivities.kind, 'application'),
+          eq(ledgerActivities.status, 'recorded'),
+          eq(ledgerActivities.voided, false),
+          eq(ledgerActivities.result, 'submitted'),
+          sql`${ledgerActivities.localDate} >= ${day}`,
+        ),
+      )
+      .orderBy(asc(ledgerActivities.updatedSeq)),
+  );
+  return rows.map(({ a, e, employer }) => ({
+    activity_id: a.id,
+    revision: a.currentRevision,
+    employer,
+    title: e.roleTitle,
+    posting: e.postingUrl,
+    contact: e.contact as Record<string, string | null>,
+  }));
 }
 
 // Assessments -----------------------------------------------------------------------------------

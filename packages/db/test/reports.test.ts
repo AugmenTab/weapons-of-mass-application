@@ -1031,6 +1031,16 @@ describe('late evidence and delayed outcomes (02-B)', () => {
     expect(weekly.data.warnings.map((w) => w.message).join('\n')).not.toMatch(
       /Rowan Example: missing/,
     );
+    // What an agency asks for and nobody filled in is said, and makes no draft of it.
+    expect(
+      weekly.data.warnings.filter((w) => w.code === 'blank_fields').map((w) => w.message),
+    ).toEqual([
+      expect.stringMatching(
+        /^Rowan Example: the phone number and the city, state and ZIP are blank/,
+      ),
+      'Your name is blank.',
+    ]);
+    expect(weekly.data.incomplete).toBe(false);
   });
 
   it('a late receipt, a correction and a later rejection never move the submission', async () => {

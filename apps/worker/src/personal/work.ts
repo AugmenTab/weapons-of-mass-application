@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
-import { discovery, inference, operationStore, work, type TenantHandle } from '@wma/db';
+import { discovery, inference, ledger, operationStore, work, type TenantHandle } from '@wma/db';
 import {
   assessPosting,
   EMPLOYER_CHECK_PROMPT,
+  EMPLOYER_CONTACT_PROMPT,
   EMPLOYER_READ_PROMPT,
   EMPLOYER_SOURCES_PROMPT,
+  findEmployerContact,
   findEmployerSources,
   JOB_SEARCH_PROMPT,
   JOB_SITES,
@@ -91,6 +93,7 @@ const ALONE: ReadonlySet<InferenceReason> = new Set([
   'interrupted',
 ]);
 const PROMPTS = [
+  EMPLOYER_CONTACT_PROMPT,
   JOB_SEARCH_PROMPT,
   LISTING_READ_PROMPT,
   EMPLOYER_SOURCES_PROMPT,
@@ -180,6 +183,45 @@ class Ended extends Error {
   }
 }
 
+/** For so many days after an application its employer is looked up, and so long an answer holds. */
+const CONTACT_DAYS = 14;
+const contactStep = (employer: string) => `contact ${employer}`;
+const lacks = (a: work.Uncontacted) => !a.contact.phone || !a.contact.city;
+/** Employers of late applications that nobody knows how to reach, and that were not looked up. */
+async function unreached(d: WorkDeps): Promise<{ mine: work.Uncontacted[]; asked: boolean }[]> {
+  const since = d.now().getTime() - CONTACT_DAYS * DAY;
+  const all = await work.applicationsSince(
+    d.handle,
+    d.userId,
+    new Date(since).toISOString().slice(0, 10),
+  );
+  const by = new Map<string, work.Uncontacted[]>();
+  for (const a of all) {
+    const k = partyKey(a.employer);
+    by.set(k, [...(by.get(k) ?? []), a]);
+  }
+  const late = (await work.latestPasses(d.handle, d.userId)).filter(
+    (p) => Date.parse(p.started_at) > d.now().getTime() - DAY,
+  );
+  const out: Awaited<ReturnType<typeof unreached>> = [];
+  for (const mine of by.values()) {
+    if (!mine.some(lacks)) continue;
+    const name = contactStep(mine[0]!.employer);
+    const asked = await work.lastDone(d.handle, d.userId, name);
+    // What goes wrong again and again rests for a day.
+    const failed = late.filter((p) =>
+      p.steps.some((s) => s.step === name && s.status === 'failed'),
+    );
+    if (failed.length >= BATCH_TRIES) continue;
+    const fresh = asked !== null && asked.getTime() >= since;
+    // One that was added after the look takes over what is known of the others.
+    const known = mine.some((a) => a.contact.phone || a.contact.city);
+    const empty = mine.some((a) => !a.contact.phone && !a.contact.city);
+    if (!fresh || (known && empty)) out.push({ mine, asked: fresh });
+  }
+  return out;
+}
+
 export async function runWork(d: WorkDeps): Promise<WorkResult> {
   const { handle: h, userId, settings, now } = d;
   const steps = new Map<string, work.Step>();
@@ -188,10 +230,13 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     const last = await work.lastDone(h, userId, name);
     return last !== null && last >= start;
   };
-  if (d.scheduled && (await since('batch'))) {
+  // Between two batches it only looks up employers that the owner has just applied to.
+  const resting = d.scheduled && (await since('batch'));
+  if (resting && !(await unreached(d)).length) {
     await work.noteNext(h, userId, next);
     return { pass: null, status: 'resting', steps: [] };
   }
+  const last = resting ? (await work.latestPasses(h, userId, 1))[0] : null;
   const pass = await work.startPass(h, userId, d.scheduled, now());
   if (!pass) return { pass: null, status: 'running', steps: [] };
   const operations = operationStore(h, userId);
@@ -583,10 +628,79 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     return due.length > 0 || r.read > 0;
   };
 
+  /** The log of a job search asks how each employer can be reached. What the owner wrote stays. */
+  const reach = async () => {
+    for (const { mine, asked } of await unreached(d)) {
+      go();
+      const { employer, title, posting } = mine[0]!;
+      const name = contactStep(employer);
+      const had =
+        mine.find((a) => !lacks(a))?.contact ??
+        (asked ? mine.find((a) => a.contact.phone || a.contact.city)?.contact : undefined);
+      let got: Record<string, string | null>;
+      let reason: string;
+      if (had) {
+        const fields = ['street', 'city', 'state', 'postal_code', 'phone', 'email'];
+        got = Object.fromEntries(fields.map((f) => [f, had[f] ?? null]));
+        reason = 'Contact details taken over from another application to this employer';
+      } else {
+        const { llm, waits } = watched(d.client({ subject: name }));
+        const about = [title, posting?.replace(/[?#].*$/, '')].filter(Boolean).join(' ');
+        const r = await findEmployerContact(llm, { name: employer, posting: about }, day, options);
+        if (!r.ok) {
+          step(name).status = 'failed';
+          await missed(name, r.reason, waits());
+          continue;
+        }
+        broken = 0;
+        const { phone, email, address, pages } = r.contact;
+        got = { ...address, phone, email };
+        reason = `Contact details found by a web search: ${pages.join(' ')}`.slice(0, 2000);
+      }
+      for (const [f, v] of Object.entries(got)) if (v) add(name, f);
+      for (const a of mine) {
+        // An address is one thing: nothing is mixed into one that is there in part.
+        const place = ['street', 'city', 'state', 'postal_code'];
+        const placed = place.some((f) => a.contact[f]);
+        const extra = Object.fromEntries(
+          Object.entries(got).filter(
+            ([f, v]) => v && !a.contact[f] && !(placed && place.includes(f)),
+          ),
+        );
+        if (!Object.keys(extra).length) continue;
+        try {
+          await ledger.correctActivity(
+            h,
+            userId,
+            a.activity_id,
+            {
+              idempotency_key: `contact-${a.activity_id}-${a.revision}`,
+              expected_revision: a.revision,
+              reason,
+              changes: { contact: { ...a.contact, ...extra } },
+            },
+            { now },
+            'agent',
+          );
+        } catch (e) {
+          // The owner was at it in the same moment. What they wrote counts.
+          if (!(e instanceof ledger.LedgerConflictError)) throw e;
+        }
+      }
+      step(name);
+      await save();
+    }
+  };
+
   let status: 'finished' | 'partial' | 'stopped' = 'finished';
+  // What the page says of the last batch is in its pass, and this one comes after it.
+  for (const s of last?.steps ?? [])
+    if (['batch', 'postings', 'next search'].includes(s.step)) steps.set(s.step, s);
   try {
     go();
     await plan();
+    await reach();
+    if (resting) throw new Ended('looked_up');
     step('batch').status = 'waiting';
     step('batch').detail = start.toISOString();
     await inference.retryPassing(h, userId, PROMPTS, now());
@@ -620,7 +734,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
       await work.notePass(h, userId, pass, [...steps.values()], { status: 'failed', at: now() });
       throw e;
     }
-    const over = e.why === 'out_of_time';
+    const over = e.why === 'out_of_time' || e.why === 'looked_up';
     status = e.why === 'stopped' ? 'stopped' : over ? 'finished' : 'partial';
     if (!over)
       steps.set('ended', {
@@ -637,7 +751,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     status = 'partial';
   const searched = await Promise.all(Object.keys(JOB_SITES).map((s) => since(`search ${s}`)));
   // A site that gave nothing is asked again with the next pass, unless this batch is over.
-  const over = searched.every(Boolean) || steps.get('batch')?.status === 'ok';
+  const over = resting || searched.every(Boolean) || steps.get('batch')?.status === 'ok';
   step('next search').detail = (over ? next : now()).toISOString();
   await work.notePass(h, userId, pass, [...steps.values()], { status, at: now() });
   return { pass, status, steps: [...steps.values()] };

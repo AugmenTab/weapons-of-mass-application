@@ -226,7 +226,7 @@ export function WeeklyPage() {
       )}
       <div className="card stack">
         <div className="field">
-          <label htmlFor="claimant">Name to print (optional)</label>
+          <label htmlFor="claimant">Your name, as the log prints it</label>
           <input
             id="claimant"
             value={claimant}

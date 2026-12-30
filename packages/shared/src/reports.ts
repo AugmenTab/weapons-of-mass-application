@@ -206,6 +206,7 @@ export interface ReportWarning {
     | 'incomplete_provenance'
     | 'possible_duplicate'
     | 'missing_fields'
+    | 'blank_fields'
     | 'stale_selection'
     | 'requirement_unknown'
     | 'unsupported_characters';

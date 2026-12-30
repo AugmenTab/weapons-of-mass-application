@@ -101,6 +101,7 @@ interface World {
   read?: (stdin: string) => { listing: Listing; pages: SeenPage[] } | 'timeout';
   recommend?: string;
   percent?: number;
+  contact?: { reply: object; pages: SeenPage[] } | 'timeout';
 }
 function codex(w: World) {
   const asked: string[] = [];
@@ -128,6 +129,13 @@ function codex(w: World) {
         return typeof pages === 'string'
           ? bad(pages)
           : { ok: true, reply: { searches: 2 }, usage: null, pages };
+      }
+      if (stdin.includes('Company: ') && stdin.includes('Asked on: ')) {
+        asked.push('contact');
+        const r = w.contact!;
+        return r === 'timeout'
+          ? { ok: false as const, reason: r }
+          : { ok: true, reply: r.reply, usage: null, pages: r.pages };
       }
       if (stdin.includes('Organization:')) {
         asked.push('employer');
@@ -501,6 +509,89 @@ describe('a pass', () => {
       reason: 'a mistake',
     });
     expect(await seen()).toMatchObject([{ state: 'ranked' }]);
+  });
+
+  describe('how an employer can be reached', () => {
+    const nothing = { value: null, pages: [] };
+    const own = 'https://hazel.example/contact';
+    const applied = async (employer: string, title: string, contact: object = {}) =>
+      ledger.recordActivity(o.handle, o.userId, {
+        idempotency_key: `ui-${title}`.replaceAll(' ', '-'),
+        classification: { type: 'employment', variant: 'primary' },
+        kind: 'application',
+        new_organization: { display_name: employer },
+        new_opportunity: { role_title: title, url: `https://hazel.example/jobs/${title.length}` },
+        duplicate_decision: { confirm_new: true },
+        facts: {
+          occurred: { precision: 'date', date: now().toISOString().slice(0, 10), zone: 'UTC' },
+          result: 'submitted',
+          method: 'online',
+          mode: 'personal',
+          role_title: title,
+          contact,
+        },
+      });
+    const facts = async (id: string) =>
+      (await ledger.getActivityDetail(o.handle, o.userId, id)).revisions;
+    const hazel = {
+      reply: {
+        domain: 'hazel.example',
+        phone: { value: '1-555-201-3000', pages: [own] },
+        address: {
+          value: { street: '1 Main St', city: 'Dayton', state: 'OH', postal_code: '45402' },
+          pages: [own],
+        },
+        email: nothing,
+      },
+      pages: [page(own)],
+    };
+
+    it('is looked up between two batches, once, and what the owner wrote stays', async () => {
+      const c = codex({ linkedin: [page(LI)], indeed: [page(IN)], contact: hazel });
+      await go(c, true);
+      expect(c.asked).not.toContain('contact');
+      const a = await applied('Hazel Example', 'Tools Engineer');
+      const b = await applied('Hazel Example', 'Backend Engineer', { phone: '555-000-1111' });
+      const before = c.asked.length;
+      expect(await go(c, true)).toMatchObject({ status: 'finished' });
+      // Nothing else is searched, read or assessed until the next batch.
+      expect(c.asked.slice(before)).toEqual(['contact']);
+      const [first, last] = [await facts(a.activity_id), await facts(b.activity_id)];
+      const newest = first.sort((x, y) => x.revision - y.revision).at(-1)!;
+      expect(newest).toMatchObject({ revision: 2, actor: 'agent' });
+      expect(newest.facts.contact).toMatchObject({ phone: '(555) 201-3000', city: 'Dayton' });
+      expect(last.sort((x, y) => x.revision - y.revision).at(-1)!.facts.contact).toMatchObject({
+        phone: '555-000-1111',
+        city: 'Dayton',
+      });
+      expect(await go(c, true)).toMatchObject({ pass: null, status: 'resting' });
+      const [p] = await work.latestPasses(o.handle, o.userId, 1);
+      expect(p!.steps.find((s) => s.step === 'batch')?.status).toBe('ok');
+      // One more application there needs no search.
+      const third = await applied('Hazel Example', 'Senior Engineer');
+      await go(c, true);
+      expect(c.asked).toHaveLength(before + 1);
+      expect((await facts(third.activity_id)).length).toBe(2);
+      expect(await go(c, true)).toMatchObject({ pass: null, status: 'resting' });
+    });
+
+    it('is left blank when nobody says it, and is not asked about without end', async () => {
+      const w: World = {
+        linkedin: [page(LI)],
+        indeed: [page(IN)],
+        contact: { reply: { ...hazel.reply, phone: nothing, address: nothing }, pages: [] },
+      };
+      const c = codex(w);
+      await go(c, true);
+      const a = await applied('Hazel Example', 'Tools Engineer');
+      await go(c, true);
+      expect(await go(c, true)).toMatchObject({ pass: null, status: 'resting' });
+      expect(await facts(a.activity_id)).toHaveLength(1);
+      w.contact = 'timeout';
+      await applied('Oak Example', 'Data Engineer');
+      for (let i = 0; i < 6; i++) await go(c, true);
+      expect(await go(c, true)).toMatchObject({ pass: null, status: 'resting' });
+    });
   });
 
   it('takes in what the owner collected: boards directly, and nothing they ruled out', async () => {

@@ -675,7 +675,19 @@ export function buildWeeklyReport(ctx: BuildContext): ReportData {
         row_id: row.row_id,
       });
     }
+    // Agencies ask for these too. Not every employer publishes them, so they make no draft of it.
+    const c = row.contact;
+    const blank = [
+      !c.phone && 'phone number',
+      !(c.city && c.state && c.postal_code) && 'city, state and ZIP',
+    ].filter(Boolean);
+    const message = `${row.organization ?? 'A selected action'}: the ${blank.join(' and the ')} ${blank.length > 1 ? 'are' : 'is'} blank.`;
+    // Two applications to one employer lack the same, and it is said once.
+    if (blank.length && !warnings.some((w) => w.message === message))
+      warnings.push({ code: 'blank_fields', message, row_id: row.row_id });
   }
+  if (rows.length && !r.claimant_name)
+    warnings.push({ code: 'blank_fields', message: 'Your name is blank.' });
   const source = new Map(m.all.map((d) => [d.row.activity_id, d.row]));
   return {
     ...baseData(ctx),

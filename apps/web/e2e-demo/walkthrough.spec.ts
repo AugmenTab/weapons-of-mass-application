@@ -189,7 +189,7 @@ test('walkthrough: record, import, report, weekly log, export, revise, commercia
     .first()
     .check();
   await expect(page.getByText(/Selected: 2/)).toBeVisible();
-  await page.getByLabel('Name to print (optional)').fill('Sample Person');
+  await page.getByLabel('Your name, as the log prints it').fill('Sample Person');
   await shot(
     page,
     'Weekly log: you choose',

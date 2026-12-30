@@ -62,7 +62,7 @@ test('02-C: select actions for a weekly log by hand and prepare it', async ({ pa
   await willow.check();
   await expect(willow).toBeChecked();
   await expect(page.getByText(/Selected: 1/)).toBeVisible();
-  await page.getByLabel('Name to print (optional)').fill('Sample Person');
+  await page.getByLabel('Your name, as the log prints it').fill('Sample Person');
   await page.getByRole('button', { name: "Prepare this week's log" }).click();
   await expect(page.getByRole('heading', { name: /Weekly work-search log: / })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Willow Example' }).first()).toBeVisible();
