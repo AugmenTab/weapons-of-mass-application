@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
 import { applications, discovery, verification, work } from '@wma/db';
 import type { PersonalEnv } from './app';
+import { jsonBody } from './ledger-routes';
 import type { Automation } from './session-routes';
 
 const UNTIL = { search: 10, applications: 5 } as const;
@@ -10,7 +12,7 @@ const nextTick = (now: Date, minutes: number) => {
   return new Date(now.getTime() + step - (now.getTime() % step)).toISOString();
 };
 
-/** /api/work: what the unattended search found and what became of it. Reading only. */
+/** /api/work: what the unattended search found and what became of it. The owner can turn an opening down. */
 export function workRoutes(automation: (() => Automation) | null | undefined): Hono<PersonalEnv> {
   const r = new Hono<PersonalEnv>();
   r.get('/', async (c) => {
@@ -52,6 +54,15 @@ export function workRoutes(automation: (() => Automation) | null | undefined): H
         discovery: live(on?.discovery) ? (runs.find((x) => x.slot)?.slot ?? 'the next one') : null,
       },
     });
+  });
+  r.put('/openings/:id/rejection', async (c) => {
+    const { handle, userId } = c.get('session');
+    const { reason } = z
+      .strictObject({ reason: z.string().trim().min(1).max(2000).nullable() })
+      .parse(await jsonBody(c));
+    const id = z.uuid().parse(c.req.param('id'));
+    await work.rejectOpening(handle, userId, id, reason, c.get('now')());
+    return c.json({ reason });
   });
   return r;
 }

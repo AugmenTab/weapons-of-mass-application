@@ -2820,6 +2820,26 @@ export const postingAssessments = pgTable(
   ],
 );
 
+/** The owner turned an opening down. Taking it back ends the row and keeps it. */
+export const postingRejections = pgTable(
+  'posting_rejections',
+  {
+    ...ownedBy(),
+    leadId: uuid('lead_id').notNull(),
+    /** In the owner's own words. */
+    reason: text('reason').notNull(),
+    createdAt: createdAt(),
+    withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+  },
+  (t) => [
+    userRef(t),
+    uniqueIndex('posting_rejections_one_held')
+      .on(t.tenantId, t.userId, t.leadId)
+      .where(sql`${t.withdrawnAt} is null`),
+    foreignKey({ columns: [t.tenantId, t.leadId], foreignColumns: [leads.tenantId, leads.id] }),
+  ],
+);
+
 /** Where the public pages of an employer are, looked up once for all of its postings. */
 export const employerSources = pgTable(
   'employer_sources',

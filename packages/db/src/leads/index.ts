@@ -4,7 +4,7 @@
  * backup holds it. Nothing here writes to the ledger.
  */
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
 import { dedupeKey, hasJobKey } from '@wma/shared';
 import {
   checkExtraction,
@@ -42,6 +42,7 @@ import { withUserLock } from '../repos/locks';
 import { mustBeNewest, newestText, type Basis } from '../verification/by-rule';
 import {
   leadDecisions,
+  postingRejections,
   leadEvaluations,
   leadExtractions,
   leadObservations,
@@ -59,7 +60,8 @@ type AnyLeadTable =
   | typeof leadObservations
   | typeof leadExtractions
   | typeof leadEvaluations
-  | typeof leadDecisions;
+  | typeof leadDecisions
+  | typeof postingRejections;
 const mine = (t: AnyLeadTable, h: TenantHandle, userId: string) =>
   and(eq(t.tenantId, h.tenantId), eq(t.userId, userId));
 const invalid = (field: string, code: string, message: string) =>
@@ -845,6 +847,17 @@ async function evaluationView(
     .filter(({ e, m }) => e.id === row.id || basis(e, m) === basis(row, manifest!))
     .map(({ d }) => ({ id: d.id, decided_on: d.decidedOn, ...(d.body as OwnerDecision) }));
   const result = row.result as EvaluationResult;
+  // Turned down on the page Openings. That is about the job, so it outlasts a new text.
+  const [rejected] = await tx
+    .select({ id: postingRejections.id })
+    .from(postingRejections)
+    .where(
+      and(
+        mine(postingRejections, h, userId),
+        eq(postingRejections.leadId, row.leadId),
+        isNull(postingRejections.withdrawnAt),
+      ),
+    );
   return {
     id: row.id,
     lead_id: row.leadId,
@@ -855,7 +868,9 @@ async function evaluationView(
     result,
     result_sha256: row.resultSha256,
     decisions,
-    effective: effective(result, decisions, today),
+    effective: rejected
+      ? { action: 'skipped', review: null, waived: [] }
+      : effective(result, decisions, today),
     basis_sha256: sha256Hex(
       canonicalJson({
         basis: basis(row, manifest!),

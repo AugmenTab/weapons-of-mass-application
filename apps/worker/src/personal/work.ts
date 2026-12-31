@@ -732,6 +732,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     boards = await work.onBoards(h, userId);
     counting = new Set(
       (await work.openings(h, userId))
+        .filter((o) => o.state !== 'rejected')
         .filter((o) => ['pursue', 'investigate'].includes(o.recommendation ?? '') && o.key)
         .map((o) => o.key!),
     );

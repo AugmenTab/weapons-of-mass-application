@@ -4,6 +4,8 @@ With the schedule `search` on, WoMA looks for openings on LinkedIn and Indeed, r
 
 **I applied** on an opening records in your history that you applied today, by yourself, and moves it to *Applied*. A mistake can be taken back in the history.
 
+**Reject** turns an opening down for a reason in your own words, and moves it to *Rejected*. It is not read, assessed, verified or applied to any more, also when its text changes. The reason is kept and changes nothing about other openings. **Undo rejection** there takes it back.
+
 *Pursue* holds back, with the reason, what lists no pay, hints at long hours or regular production support, is about leading or mentoring others, or needs a main language or skill that your background does not have. These are under *Look into*.
 
 It submits nothing. What it concludes is advice. An application by itself still needs a verified opening and your standing permission, see [applying.md](applying.md).

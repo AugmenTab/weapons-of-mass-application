@@ -3,10 +3,11 @@
  * where the pages of an employer are, and the passes themselves. Leads and their texts go through
  * `discovery` and `leads`. Nothing here reads the network or permits an application.
  */
-import { and, asc, desc, eq, inArray, isNotNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { linkedInNumber, openness, sameJobKey, type Openness } from '@wma/shared';
 import { rankOf } from '@wma/shared/assessment';
 import type { TenantHandle, Tx } from '../client';
+import { LedgerNotFoundError } from '../ledger/errors';
 import { employmentPostings } from '../ledger/identity';
 import {
   discoveryAliases,
@@ -20,6 +21,7 @@ import {
   ledgerOpportunities,
   ledgerOrganizations,
   postingAssessments,
+  postingRejections,
   webListings,
   workPasses,
 } from '../schema';
@@ -27,6 +29,7 @@ import {
 type Own =
   | typeof webListings
   | typeof postingAssessments
+  | typeof postingRejections
   | typeof employerSources
   | typeof workPasses
   | typeof discoveryAliases
@@ -489,6 +492,7 @@ export async function toAssess(
         .map((d) => d.observation_id),
     );
     const any = new Set(done.map((d) => d.lead_id));
+    const turnedDown = await rejections(tx, h, userId);
     const rules = await byRules(tx, h, userId);
     const web = await tx
       .select({ same: webListings.sameAs, state: webListings.state })
@@ -499,6 +503,7 @@ export async function toAssess(
         (t) =>
           (t.method === 'api' || t.method === 'search') &&
           t.state !== 'missing' &&
+          !turnedDown.has(t.lead_id) &&
           !(t.method === 'search' && allClosed(web.filter((w) => w.same === t.key))) &&
           !current.has(t.observation_id) &&
           rules.get(t.lead_id)?.duplicate?.kind !== 'submitted' &&
@@ -754,7 +759,9 @@ export interface Opening {
   open: Openness;
   /** Where one applies: on LinkedIn or Indeed itself with a click or two, or at the employer. */
   apply: 'on_site' | 'employer_site' | 'not_stated';
-  state: 'ranked' | 'excluded' | 'applied' | 'repeat' | 'waiting';
+  state: 'ranked' | 'excluded' | 'applied' | 'rejected' | 'repeat' | 'waiting';
+  /** Why the owner turned it down, and when. */
+  rejected: { reason: string; at: string } | null;
   recommendation: string | null;
   score: number | null;
   assessed_at: string | null;
@@ -773,6 +780,45 @@ export const newestNumber = (h: TenantHandle, userId: string) =>
 
 /** What applying on the site itself is worth in the order. It rules nothing in or out. */
 const ONE_CLICK = 40;
+/** The openings that the owner turned down and has not taken back. */
+async function rejections(tx: Tx, h: TenantHandle, userId: string) {
+  const rows = await tx
+    .select()
+    .from(postingRejections)
+    .where(and(mine(postingRejections, h, userId), isNull(postingRejections.withdrawnAt)));
+  return new Map(rows.map((r) => [r.leadId, r]));
+}
+/** Turns an opening down, or with null takes that back. The same again changes nothing. */
+export async function rejectOpening(
+  h: TenantHandle,
+  userId: string,
+  leadId: string,
+  reason: string | null,
+  now: Date,
+): Promise<void> {
+  await h.run(async (tx) => {
+    // The lock lets two requests at once go one after the other.
+    const [lead] = await tx
+      .select({ id: leads.id })
+      .from(leads)
+      .where(and(mine(leads, h, userId), eq(leads.id, leadId)))
+      .for('update');
+    if (!lead) throw new LedgerNotFoundError('lead');
+    const held = and(
+      mine(postingRejections, h, userId),
+      eq(postingRejections.leadId, leadId),
+      isNull(postingRejections.withdrawnAt),
+    );
+    const [had] = await tx.select().from(postingRejections).where(held);
+    if ((had?.reason ?? null) === reason) return;
+    if (had) await tx.update(postingRejections).set({ withdrawnAt: now }).where(held);
+    if (reason !== null)
+      await tx
+        .insert(postingRejections)
+        .values({ tenantId: h.tenantId, userId, leadId, reason, createdAt: now });
+  });
+}
+
 /** Every posting with a text, the best first. Nothing that was found is left out of the count. */
 export async function openings(
   h: TenantHandle,
@@ -783,6 +829,7 @@ export async function openings(
   return h.run(async (tx) => {
     const texts = await newestTexts(tx, h, userId);
     const rules = await byRules(tx, h, userId);
+    const turnedDown = await rejections(tx, h, userId);
     const all = await tx
       .select()
       .from(postingAssessments)
@@ -811,18 +858,21 @@ export async function openings(
     const out = [...byLead.values()].map((t): Opening => {
       const a = newest.get(t.lead_id);
       const r = rules.get(t.lead_id);
+      const no = turnedDown.get(t.lead_id);
       const seen = web.filter((w) => w.same === t.key);
       const sent = t.key !== null && applied.keys.some((k) => sameJobKey(k, t.key!));
       const state =
         sent || r?.duplicate?.kind === 'submitted'
           ? 'applied'
-          : repeats(rules, t.lead_id)
-            ? 'repeat'
-            : a?.recommendation === 'reject' || (!a && r?.action === 'reject')
-              ? 'excluded'
-              : a
-                ? 'ranked'
-                : 'waiting';
+          : no
+            ? 'rejected'
+            : repeats(rules, t.lead_id)
+              ? 'repeat'
+              : a?.recommendation === 'reject' || (!a && r?.action === 'reject')
+                ? 'excluded'
+                : a
+                  ? 'ranked'
+                  : 'waiting';
       const apply = seen.some((w) => w.apply === 'on_site')
         ? 'on_site'
         : seen.some((w) => w.apply === 'employer_site')
@@ -852,6 +902,7 @@ export async function openings(
           now,
         }),
         state,
+        rejected: no ? { reason: no.reason, at: no.createdAt.toISOString() } : null,
         recommendation: a?.recommendation ?? null,
         // By today's order, also for what was assessed under an earlier one.
         score: a

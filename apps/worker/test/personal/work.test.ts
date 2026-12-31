@@ -247,6 +247,34 @@ describe('a pass', () => {
     expect(again.asked.slice(0, 2)).toEqual(['search linkedin', 'search indeed']);
   });
 
+  it('leaves alone what the owner rejected, until that is taken back', async () => {
+    await go(codex({ linkedin: [page(LI)], indeed: [] }));
+    const { lead_id } = (await seen())[0]!;
+    const reject = (reason: Parameters<typeof work.rejectOpening>[3], who = o) =>
+      work.rejectOpening(who.handle, who.userId, lead_id, reason, now());
+    await reject('Pay');
+    await reject('Pays less outside the city.');
+    expect(await seen()).toMatchObject([
+      { state: 'rejected', rejected: { reason: 'Pays less outside the city.' } },
+    ]);
+    // Neither read nor assessed again, also when what it is held against has changed.
+    later(24 * 6);
+    const changed = { settings: { ...settings, policy: `${settings.policy} More.` } };
+    const c = codex({ linkedin: [page(LI)], indeed: [] });
+    await go(c, false, changed);
+    expect(c.asked.filter((x) => x === 'read' || x === 'assess')).toEqual([]);
+    // Nothing further is done with it: this is what reading, verifying and applying go by.
+    const day = now().toISOString().slice(0, 10);
+    const e = await leads.evaluate(o.handle, o.userId, lead_id, day, { now }).catch(() => null);
+    if (e) expect(e.effective.action).toBe('skipped');
+    expect(await leads.openLeads(o.handle, o.userId, { now })).toEqual([]);
+    await expect(reject('Pay', await env.makeTenant())).rejects.toThrow('not found');
+    await reject(null);
+    expect(await seen()).toMatchObject([{ state: 'ranked', rejected: null }]);
+    await go(c, false, changed);
+    expect(c.asked).toContain('assess');
+  });
+
   it('does one batch a night by the clock, and then rests until the next', async () => {
     const c = codex({ linkedin: [page(LI)], indeed: [page(IN)] });
     const cut = await go(c, true, { until: clock });

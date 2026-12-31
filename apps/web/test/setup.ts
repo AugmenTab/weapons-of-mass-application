@@ -19,3 +19,11 @@ afterEach(() => {
   resetState();
 });
 afterAll(() => server.close());
+
+// jsdom has the element and not its methods.
+HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+  this.open = false;
+};

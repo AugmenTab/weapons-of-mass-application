@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router-dom';
@@ -166,6 +166,65 @@ describe('the openings of a night', () => {
       facts: { result: 'submitted', mode: 'personal', posting_url: board },
     });
     expect(sent[1]!.idempotency_key).not.toBe(sent[0]!.idempotency_key);
+  });
+
+  it('rejects an opening for a reason in their own words, and takes it back', async () => {
+    let rejected: { reason: string; at: string } | null = null;
+    const sent: unknown[] = [];
+    let fail = true;
+    show([]);
+    cleanup();
+    server.use(
+      http.get('/api/work', () =>
+        HttpResponse.json({
+          openings: [
+            {
+              ...opening('x', '2026-12-29T20:00:00.000Z'),
+              state: rejected ? 'rejected' : 'ranked',
+              rejected,
+            },
+          ],
+          passes: [],
+          sites: {},
+          runs: [],
+          employers: [],
+          researched: 0,
+          attempts: {},
+          next: { search: null, applications: null, discovery: null },
+        }),
+      ),
+      http.put('/api/work/openings/x/rejection', async ({ request }) => {
+        const { reason } = (await request.json()) as { reason: string | null };
+        if (fail) {
+          fail = false;
+          return HttpResponse.json({ code: 'x', message: 'Try again.' }, { status: 500 });
+        }
+        sent.push(reason);
+        rejected = reason ? { reason, at: START } : null;
+        return HttpResponse.json({ reason });
+      }),
+    );
+    render(
+      <MemoryRouter>
+        <OpeningsPage />
+      </MemoryRouter>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Reject' }));
+    const box = within(screen.getByRole('dialog', { name: 'Reject this opening?' }));
+    const go = box.getByRole('button', { name: 'Reject opening' });
+    expect(go).toBeDisabled(); // not without a reason
+    await userEvent.type(box.getByLabelText('Reason'), '  ');
+    expect(go).toBeDisabled();
+    await userEvent.type(box.getByLabelText('Reason'), 'Pays less outside the city.');
+    await userEvent.click(go);
+    expect(await box.findByRole('alert')).toHaveTextContent('Not rejected.');
+    await userEvent.click(go);
+    await userEvent.click(await screen.findByRole('button', { name: 'Rejected (1)' }));
+    expect(screen.getByText('Pays less outside the city.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'I applied' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Undo rejection' }));
+    expect(await screen.findByRole('button', { name: 'Pursue (1)' })).toBeInTheDocument();
+    expect(sent).toEqual(['Pays less outside the city.', null]);
   });
 
   it('says that a batch is done', async () => {

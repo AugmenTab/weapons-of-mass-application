@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { dedupeKey, sameJobKey } from '@wma/shared';
 import type { Checked } from '@wma/shared/assessment';
@@ -20,7 +20,8 @@ interface Opening {
   gone: boolean;
   open?: 'listed_now' | 'recent' | 'old' | 'unknown';
   apply?: 'on_site' | 'employer_site' | 'not_stated';
-  state: 'ranked' | 'excluded' | 'applied' | 'repeat' | 'waiting';
+  state: 'ranked' | 'excluded' | 'applied' | 'rejected' | 'repeat' | 'waiting';
+  rejected?: { reason: string; at: string } | null;
   recommendation: string | null;
   score: number | null;
   assessed_at: string | null;
@@ -88,6 +89,7 @@ const TABS = {
   excluded: 'Excluded',
   waiting: 'Not assessed yet',
   applied: 'Applied',
+  rejected: 'Rejected',
   stale: 'May have expired',
   gone: 'Closed',
   repeat: 'Repeats',
@@ -96,20 +98,22 @@ type Tab = keyof typeof TABS;
 const tabOf = (o: Opening): Tab =>
   o.state === 'applied'
     ? 'applied'
-    : o.state === 'repeat'
-      ? 'repeat'
-      : o.gone
-        ? 'gone'
-        : o.state === 'excluded'
-          ? 'excluded'
-          : o.state === 'waiting'
-            ? 'waiting'
-            : // Worth it only while something shows that it is open.
-              o.open === 'old' || o.open === 'unknown'
-              ? 'stale'
-              : o.recommendation === 'pursue' || o.recommendation === 'deprioritize'
-                ? o.recommendation
-                : 'investigate';
+    : o.state === 'rejected'
+      ? 'rejected'
+      : o.state === 'repeat'
+        ? 'repeat'
+        : o.gone
+          ? 'gone'
+          : o.state === 'excluded'
+            ? 'excluded'
+            : o.state === 'waiting'
+              ? 'waiting'
+              : // Worth it only while something shows that it is open.
+                o.open === 'old' || o.open === 'unknown'
+                ? 'stale'
+                : o.recommendation === 'pursue' || o.recommendation === 'deprioritize'
+                  ? o.recommendation
+                  : 'investigate';
 
 function List({ title, all }: { title: string; all: string[] | undefined }) {
   if (!all?.length) return null;
@@ -300,6 +304,118 @@ function Applied({ o, done }: { o: Opening; done: () => Promise<void> }) {
   );
 }
 
+const decide = (o: Opening, reason: string | null) =>
+  request('PUT', `/api/work/openings/${o.lead_id}/rejection`, { json: { reason } });
+
+/** Turns an opening down, for a reason in the owner's own words. */
+function Reject({ o, done }: { o: Opening; done: () => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className="danger" onClick={() => setOpen(true)}>
+        Reject
+      </button>
+      {open && <RejectBox o={o} done={done} close={() => setOpen(false)} />}
+    </>
+  );
+}
+function RejectBox({
+  o,
+  done,
+  close,
+}: {
+  o: Opening;
+  done: () => Promise<void>;
+  close: () => void;
+}) {
+  const box = useRef<HTMLDialogElement>(null);
+  useEffect(() => box.current?.showModal(), []);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const id = useId();
+  const save = async () => {
+    if (!reason.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await decide(o, reason.trim());
+      await done();
+      close();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <dialog ref={box} className="modal" onClose={close} aria-labelledby={`${id}-title`}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <h3 id={`${id}-title`}>Reject this opening?</h3>
+        <p>{o.label}</p>
+        <label htmlFor={`${id}-reason`}>Reason</label>
+        <textarea
+          id={`${id}-reason`}
+          required
+          rows={5}
+          maxLength={2000}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+        {error && (
+          <p role="alert" className="banner error">
+            Not rejected. {error}
+          </p>
+        )}
+        <div className="row">
+          <button type="submit" className="danger" disabled={busy || !reason.trim()}>
+            Reject opening
+          </button>
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+function Rejected({ o, done }: { o: Opening; done: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const undo = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await decide(o, null);
+      await done();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const { reason, at: when } = o.rejected!;
+  return (
+    <div>
+      <p>You rejected this on {new Date(when).toLocaleDateString()}:</p>
+      <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{reason}</p>
+      <button type="button" disabled={busy} onClick={() => void undo()}>
+        Undo rejection
+      </button>
+      {error && (
+        <p role="alert" className="banner error">
+          Not undone. {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function One({ o, fresh, done }: { o: Opening; fresh: boolean; done: () => Promise<void> }) {
   const k = o.body?.kept;
   const [link, ...others] = linksOf(o);
@@ -338,8 +454,13 @@ function One({ o, fresh, done }: { o: Opening; fresh: boolean; done: () => Promi
         <p>
           You applied. A mistake can be taken back in your <Link to="/ledger">history</Link>.
         </p>
+      ) : o.state === 'rejected' && o.rejected ? (
+        <Rejected o={o} done={done} />
       ) : (
-        <Applied o={o} done={done} />
+        <div className="row">
+          <Applied o={o} done={done} />
+          <Reject o={o} done={done} />
+        </div>
       )}
       {k?.explanation && <p>{k.explanation}</p>}
       <Proof kept={k} />

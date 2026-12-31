@@ -121,6 +121,7 @@ describe('role and RLS configuration (rules 3, 4)', () => {
         'outgoing_messages',
         'pending_jobs',
         'posting_assessments',
+        'posting_rejections',
         'processed_messages',
         'profile_builds',
         'profile_drafts',
