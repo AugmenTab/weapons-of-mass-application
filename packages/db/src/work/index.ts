@@ -9,6 +9,7 @@ import { rankOf } from '@wma/shared/assessment';
 import type { TenantHandle, Tx } from '../client';
 import { LedgerNotFoundError } from '../ledger/errors';
 import { employmentPostings } from '../ledger/identity';
+import { heldRejections } from '../leads/rejected';
 import {
   discoveryAliases,
   employerSources,
@@ -463,6 +464,19 @@ function repeats(rules: Rules, leadId: string): boolean {
   return !(rules.get(d.reference)?.duplicate?.reference === leadId && leadId < d.reference);
 }
 
+/**
+ * Keys that a site gave to a posting which is here under its number on the employer's board too. A
+ * later reading found that out, and one link would be shown twice. Without a text there, the first
+ * lead is all there is, and stays.
+ */
+function superseded(
+  web: readonly { key: string; same: string | null }[],
+  texts: readonly { key: string | null }[],
+): Set<string> {
+  const here = new Set(texts.map((t) => t.key));
+  return new Set(web.filter((w) => w.same !== w.key && here.has(w.same)).map((w) => w.key));
+}
+
 /** None at all is a posting whose text the owner brought along: no site says that it is closed. */
 const allClosed = (seen: readonly { state: string }[]) =>
   seen.length > 0 && seen.every((w) => w.state === 'closed');
@@ -495,15 +509,22 @@ export async function toAssess(
     const turnedDown = await rejections(tx, h, userId);
     const rules = await byRules(tx, h, userId);
     const web = await tx
-      .select({ same: webListings.sameAs, state: webListings.state })
+      .select({ key: webListings.key, same: webListings.sameAs, state: webListings.state })
       .from(webListings)
       .where(and(mine(webListings, h, userId), isNotNull(webListings.sameAs)));
-    return (await newestTexts(tx, h, userId))
+    const texts = await newestTexts(tx, h, userId);
+    const again = superseded(web, texts);
+    const leadOf = new Map(texts.map((t) => [t.key, t.lead_id]));
+    const no = (t: (typeof texts)[number]) =>
+      turnedDown.has(t.lead_id) ||
+      web.some((w) => w.same === t.key && turnedDown.has(leadOf.get(w.key) ?? ''));
+    return texts
       .filter(
         (t) =>
           (t.method === 'api' || t.method === 'search') &&
           t.state !== 'missing' &&
-          !turnedDown.has(t.lead_id) &&
+          !(t.key !== null && again.has(t.key)) &&
+          !no(t) &&
           !(t.method === 'search' && allClosed(web.filter((w) => w.same === t.key))) &&
           !current.has(t.observation_id) &&
           rules.get(t.lead_id)?.duplicate?.kind !== 'submitted' &&
@@ -804,14 +825,21 @@ export async function rejectOpening(
       .where(and(mine(leads, h, userId), eq(leads.id, leadId)))
       .for('update');
     if (!lead) throw new LedgerNotFoundError('lead');
-    const held = and(
-      mine(postingRejections, h, userId),
-      eq(postingRejections.leadId, leadId),
-      isNull(postingRejections.withdrawnAt),
-    );
-    const [had] = await tx.select().from(postingRejections).where(held);
-    if ((had?.reason ?? null) === reason) return;
-    if (had) await tx.update(postingRejections).set({ withdrawnAt: now }).where(held);
+    const held = await heldRejections(tx, h, userId, leadId);
+    if (reason !== null && held.some((x) => x.leadId === leadId && x.reason === reason)) return;
+    if (held.length)
+      await tx
+        .update(postingRejections)
+        .set({ withdrawnAt: now })
+        .where(
+          and(
+            mine(postingRejections, h, userId),
+            inArray(
+              postingRejections.id,
+              held.map((x) => x.id),
+            ),
+          ),
+        );
     if (reason !== null)
       await tx
         .insert(postingRejections)
@@ -850,6 +878,8 @@ export async function openings(
       .from(webListings)
       .where(and(mine(webListings, h, userId), isNotNull(webListings.sameAs)));
     const newestNumber = await newestLinkedIn(tx, h, userId);
+    const again = superseded(web, texts);
+    const leadOf = new Map(texts.map((t) => [t.key, t.lead_id]));
     const byLead = new Map<string, (typeof texts)[number]>();
     for (const t of texts) {
       const had = byLead.get(t.lead_id);
@@ -858,21 +888,27 @@ export async function openings(
     const out = [...byLead.values()].map((t): Opening => {
       const a = newest.get(t.lead_id);
       const r = rules.get(t.lead_id);
-      const no = turnedDown.get(t.lead_id);
       const seen = web.filter((w) => w.same === t.key);
-      const sent = t.key !== null && applied.keys.some((k) => sameJobKey(k, t.key!));
+      // What was said of the posting while it had only the number of a site still holds.
+      const keys = t.key === null ? [] : [t.key, ...seen.map((w) => w.key)];
+      const no = [t.lead_id, ...keys.map((k) => leadOf.get(k) ?? '')]
+        .map((id) => turnedDown.get(id))
+        .find((x) => x !== undefined);
+      const sent = applied.keys.some((k) => keys.some((x) => sameJobKey(k, x)));
       const state =
-        sent || r?.duplicate?.kind === 'submitted'
-          ? 'applied'
-          : no
-            ? 'rejected'
-            : repeats(rules, t.lead_id)
-              ? 'repeat'
-              : a?.recommendation === 'reject' || (!a && r?.action === 'reject')
-                ? 'excluded'
-                : a
-                  ? 'ranked'
-                  : 'waiting';
+        t.key !== null && again.has(t.key)
+          ? 'repeat'
+          : sent || r?.duplicate?.kind === 'submitted'
+            ? 'applied'
+            : no
+              ? 'rejected'
+              : repeats(rules, t.lead_id)
+                ? 'repeat'
+                : a?.recommendation === 'reject' || (!a && r?.action === 'reject')
+                  ? 'excluded'
+                  : a
+                    ? 'ranked'
+                    : 'waiting';
       const apply = seen.some((w) => w.apply === 'on_site')
         ? 'on_site'
         : seen.some((w) => w.apply === 'employer_site')

@@ -4,7 +4,7 @@
  * backup holds it. Nothing here writes to the ledger.
  */
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lte, ne, sql } from 'drizzle-orm';
 import { dedupeKey, hasJobKey } from '@wma/shared';
 import {
   checkExtraction,
@@ -34,6 +34,7 @@ import { evaluateLead, type EvaluateInput } from '@wma/shared/evaluation/engine'
 import type { Observation, ScreeningSource, SourceRole } from '@wma/shared/screening';
 import { cleanUrl, redact } from '@wma/shared/verification';
 import type { TenantHandle, Tx } from '../client';
+import { heldRejections } from './rejected';
 import { listLedgerSubmittedJobKeys } from '../ledger';
 import { LedgerConflictError, LedgerNotFoundError, LedgerValidationError } from '../ledger/errors';
 import { canonicalJson, sha256Hex } from '../ledger/util';
@@ -42,7 +43,6 @@ import { withUserLock } from '../repos/locks';
 import { mustBeNewest, newestText, type Basis } from '../verification/by-rule';
 import {
   leadDecisions,
-  postingRejections,
   leadEvaluations,
   leadExtractions,
   leadObservations,
@@ -60,8 +60,7 @@ type AnyLeadTable =
   | typeof leadObservations
   | typeof leadExtractions
   | typeof leadEvaluations
-  | typeof leadDecisions
-  | typeof postingRejections;
+  | typeof leadDecisions;
 const mine = (t: AnyLeadTable, h: TenantHandle, userId: string) =>
   and(eq(t.tenantId, h.tenantId), eq(t.userId, userId));
 const invalid = (field: string, code: string, message: string) =>
@@ -848,16 +847,7 @@ async function evaluationView(
     .map(({ d }) => ({ id: d.id, decided_on: d.decidedOn, ...(d.body as OwnerDecision) }));
   const result = row.result as EvaluationResult;
   // Turned down on the page Openings. That is about the job, so it outlasts a new text.
-  const [rejected] = await tx
-    .select({ id: postingRejections.id })
-    .from(postingRejections)
-    .where(
-      and(
-        mine(postingRejections, h, userId),
-        eq(postingRejections.leadId, row.leadId),
-        isNull(postingRejections.withdrawnAt),
-      ),
-    );
+  const rejected = (await heldRejections(tx, h, userId, row.leadId)).length > 0;
   return {
     id: row.id,
     lead_id: row.leadId,

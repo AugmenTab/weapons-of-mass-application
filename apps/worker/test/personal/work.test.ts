@@ -350,6 +350,98 @@ describe('a pass', () => {
     expect(ends).toEqual(['partial', 'partial', 'partial', 'resting']);
   });
 
+  it('shows one link once when a later reading finds it on the employer’s board', async () => {
+    await go(codex({ linkedin: [page(LI)], indeed: [] }));
+    const first = (await seen())[0]!;
+    const key = 'greenhouse:hazelexample/42';
+    const url = 'https://job-boards.greenhouse.io/hazelexample/jobs/42';
+    const [had] = await work.readListings(o.handle, o.userId);
+    const again = new Date(now().getTime() + 5 * 24 * 3_600_000);
+    await work.settleListing(
+      o.handle,
+      o.userId,
+      had!.key,
+      { state: 'read', listing: had!.listing, same_as: key, again },
+      now(),
+    );
+    // Until there is a text of it, the first one is all there is.
+    expect(await seen()).toMatchObject([{ lead_id: first.lead_id, state: 'ranked' }]);
+    const reject = (id: string, reason: string | null) =>
+      work.rejectOpening(o.handle, o.userId, id, reason, now());
+    await reject(first.lead_id, 'No.');
+    const { run } = await discovery.claimRun(o.handle, o.userId, null, { now });
+    await discovery.saveReport(
+      o.handle,
+      o.userId,
+      run!,
+      {
+        source: 'x',
+        status: 'ok',
+        detail: null,
+        sightings: [
+          {
+            key,
+            board: 'greenhouse:hazelexample',
+            url,
+            label: 'Tools Engineer (Hazel Example)',
+            role: 'unknown',
+            channel: 'direct',
+            method: 'api',
+            text: `Tools Engineer. ${'Write Haskell services. '.repeat(12)}`,
+          },
+        ],
+      },
+      { now },
+    );
+    await discovery.finishRun(o.handle, o.userId, run!, 'finished', { now });
+    const board = async () => (await seen()).find((x) => x.key === key)!;
+    const old = async () => (await seen()).find((x) => x.lead_id === first.lead_id)!;
+    expect(await old()).toMatchObject({ state: 'repeat' });
+    // What the owner said of the first holds for this one, and is taken back here.
+    expect(await board()).toMatchObject({ state: 'rejected', rejected: { reason: 'No.' } });
+    const { lead_id } = await board();
+    const day = now().toISOString().slice(0, 10);
+    const e = await leads.evaluate(o.handle, o.userId, lead_id, day, { now });
+    expect(e.effective.action).toBe('skipped');
+    const by = { prompt: ASSESSMENT_PROMPT, basis: 'another' };
+    expect(await work.toAssess(o.handle, o.userId, by)).toEqual([]);
+    await reject(lead_id, null);
+    expect(await board()).toMatchObject({ state: 'waiting', rejected: null });
+    expect((await work.toAssess(o.handle, o.userId, by)).map((x) => x.lead_id)).toEqual([lead_id]);
+    const shown = (await seen()).filter((x) => x.state !== 'repeat');
+    const links = shown.flatMap((x) => [x.url, ...x.also]);
+    expect(new Set(links).size).toBe(links.length);
+    // An application by the link of the site counts for it as well.
+    await ledger.recordActivity(
+      o.handle,
+      o.userId,
+      RecordActivityInput.parse({
+        idempotency_key: 'applied-by-site-1',
+        status: 'recorded',
+        classification: { type: 'employment', variant: 'primary' },
+        kind: 'application',
+        new_organization: { display_name: 'Hazel Example' },
+        new_opportunity: { role_title: 'Tools Engineer', url: first.url },
+        duplicate_decision: null,
+        facts: {
+          occurred: { precision: 'date', date: day, zone: 'UTC' },
+          result: 'submitted',
+          method: 'online',
+          mode: 'personal',
+          authorization_ref: null,
+          role_title: 'Tools Engineer',
+          posting_url: first.url,
+          contact: { organization_name: 'Hazel Example' },
+          terms: null,
+          acceptance_description: null,
+          private_note: null,
+        },
+      }),
+      { now },
+    );
+    expect(await board()).toMatchObject({ state: 'applied' });
+  });
+
   it('knows the same opening on two sites, and keeps both addresses', async () => {
     await go(codex({ linkedin: [page(LI)], indeed: [page(IN)] }));
     const all = await seen();

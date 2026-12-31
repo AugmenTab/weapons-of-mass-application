@@ -27,7 +27,7 @@ Run these in `deploy/personal`.
 
 Both sites forbid programs of this kind to read their pages, and let search engines do it. So WoMA opens no page of theirs. It has Codex use its web search, limited to that one site, and takes the addresses from the results that the program itself reports. An address that only the model names is dropped. A posting is read the same way, and so its words are close to the page and no exact copy. The page says so at each one.
 
-When the same posting is on the employer's own board at Greenhouse, Lever or Ashby, it counts as that one, and the daily run replaces the words with the original. One that is on both sites, or here already, or that you applied to, is not shown twice.
+When the same posting is on the employer's own board at Greenhouse, Lever or Ashby, it counts as that one, and the daily run replaces the words with the original. One that is on both sites, or here already, or that you applied to, is not shown twice. When a later reading finds the employer's board, the opening there takes the place of the one from the site, which moves to *Repeats*; what you applied to or rejected stays so.
 
 What leaves this machine: the searches from `work.json` and names of employers go to the web search. Your background, your policy and the posting go to Codex for the assessment, in a call that has no search. Name, contact details, history and principles beyond that text are never sent.
 
