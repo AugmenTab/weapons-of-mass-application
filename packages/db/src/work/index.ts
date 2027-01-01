@@ -576,7 +576,7 @@ export async function saveAssessment(
   );
 }
 
-/** What stands as worth an evening, however long ago, with its text, so that it can be judged again. */
+/** What is not ruled out, however long ago, with its text, so that it can be judged again. */
 export async function standing(h: TenantHandle, userId: string) {
   return h.run(async (tx) => {
     const rows = await tx
@@ -592,7 +592,7 @@ export async function standing(h: TenantHandle, userId: string) {
       .where(mine(postingAssessments, h, userId))
       .orderBy(asc(postingAssessments.createdAt));
     return [...new Map(rows.map((r) => [r.a.leadId, r])).values()].filter(
-      ({ a }) => a.recommendation === 'pursue',
+      ({ a }) => a.recommendation !== 'reject',
     );
   });
 }

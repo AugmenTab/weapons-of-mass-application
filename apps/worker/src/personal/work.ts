@@ -583,7 +583,9 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
         { posting: text, background: settings.background },
         settings.exclusions,
       );
-      if (a.prompt === prompt || checked.final === null || checked.final === 'pursue') continue;
+      const step = (r: string | null) =>
+        ['reject', 'deprioritize', 'investigate', 'pursue', null].indexOf(r);
+      if (a.prompt === prompt || step(checked.final) >= step(a.recommendation)) continue;
       await work.saveAssessment(h, userId, {
         lead_id: a.leadId,
         observation_id: a.observationId,

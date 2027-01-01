@@ -1,6 +1,7 @@
 import {
   agentsCode,
   establishes,
+  FIELD,
   leadsOthers,
   needsLanguage,
   statesPay,
@@ -8,7 +9,7 @@ import {
   wearing,
   yearsShort,
 } from './grounds';
-import { independentEvidence, toLookInto, type Evidence } from './independent';
+import { allElsewhere, independentEvidence, toLookInto, type Evidence } from './independent';
 import { around, findQuote, passages, type Found } from './passages';
 import type { ExclusionPolicy } from './policy';
 import { needless } from './questions';
@@ -70,7 +71,7 @@ function isPartial(posting: string): boolean {
  * Goes up with every change here that can lower a recommendation. What was assessed before is then
  * judged by it as well, from the answer that is kept.
  */
-export const JUDGING = 3;
+export const JUDGING = 4;
 /** So many demands that the background does not meet are more than a detail. */
 const TOO_MANY_GAPS = 3;
 /** What an opening lacks to be worth an evening, or null. */
@@ -350,8 +351,20 @@ export function checkAssessment(
   const against = a.rules?.find(
     (r) => r.standing === 'conflicts' && (r.rule === 'place' || r.rule === 'employer'),
   );
+  const away = allElsewhere(all, policy);
+  const said = a.rules?.find((r) => r.rule === 'place')?.standing;
+  if (away && said === 'conflicts' && final !== 'reject') {
+    const remote = all.some((p) => FIELD.test(p.line) && /\bremote\b/i.test(p.words));
+    const ground = remote ? 'residence_excluded' : 'office_elsewhere';
+    if (!excepted(ground)) {
+      established.push(ground);
+      change('reject', `it cannot be done from your home: “${away.words}”`);
+    }
+  }
   if (against && final === 'investigate')
     change('deprioritize', `${against.rule} speaks against it: “${against.posting_quote}”`);
+  if (away?.abroad && said !== 'fits' && final === 'investigate')
+    change('deprioritize', `it lists only places abroad: “${away.words}”`);
   if (final === null) notes.push('no recommendation');
   const originalQuestions = a.owner_questions ?? [];
   const suppressed: Checked['suppressed'] = [];

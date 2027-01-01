@@ -44,11 +44,11 @@ const line = (s: string) => s.split('\n').find((l) => l.trim().length > 1)!;
 function judge(
   posting: string,
   proposed: Proposed[] = [],
-  o: { recommendation?: Recommendation; match?: string } = {},
+  o: { recommendation?: Recommendation; match?: string; place?: string } = {},
 ) {
   const output = {
     // Everything a good opening shows, so that a test turns on what it is about.
-    rules: [{ rule: 'place', standing: 'fits', posting_quote: line(posting), note: '' }],
+    rules: [{ rule: 'place', standing: o.place ?? 'fits', posting_quote: line(posting), note: '' }],
     central: [
       {
         need: 'Backend',
@@ -196,6 +196,53 @@ describe('where the work is done', () => {
       place('Role\nYou will work on-site in our Tulsa office.', 'on-site in our Tulsa office'),
     ).toBe('reject');
   });
+  it.each([
+    ['Location: San Francisco', 'Location: San Francisco'],
+    ['Location: San Francisco\nOther locations: New York City; Seattle', 'Location: San Francisco'],
+    ['Location: Melbourne, FL', 'Location: Melbourne, FL'],
+    ['Location: Boston\nThe final interview is on-site.', 'Location: Boston'],
+    ['Location: Boston\nYou will build distributed systems.', 'Location: Boston'],
+  ])('takes silence about remote work for an office: %s', (posting, words) =>
+    expect(judge(posting, [], { recommendation: 'pursue' })).toMatchObject({
+      final: 'reject',
+      independent: [{ ground: 'office_elsewhere', words }],
+    }),
+  );
+  it.each([
+    'Location: San Francisco\nOther locations: US - Remote',
+    'Location: San Francisco\nOther locations: Dayton, OH',
+    'Location: San Francisco\nOther locations: United States',
+    'Location: San Francisco\nThis role is open to remote employees.',
+    'Location: Boston\nWe meet in person twice a year.',
+  ])('keeps one that may be done from home: %s', (posting) =>
+    expect(judge(posting, [], { recommendation: 'pursue' }).final).not.toBe('reject'),
+  );
+  const conflict = (posting: string, standing = 'conflicts') =>
+    judge(posting, [], {
+      recommendation: 'investigate',
+      match: 'reasonable_match',
+      place: standing,
+    }).final;
+  it.each([
+    'Location: Tokyo\nWorkplace type: Hybrid\nAbility to work remotely.',
+    'Location: Thailand\nWorkplace type: Remote',
+    'Location: Remote (Canada)\nWe are a remote company.',
+    'Location: San Francisco\nFamiliarity with remote attestation.',
+  ])('believes a conflict that the places bear out: %s', (posting) =>
+    expect(conflict(posting)).toBe('reject'),
+  );
+  it.each([
+    'Location: San Francisco\nOther locations: Remote; Toronto',
+    'Location: United States\nWorkplace type: Hybrid',
+    'Location: Spain\nWorkplace type: Remote\nThis role can be executed globally.',
+    'Location: Dayton, OH\nWorkplace type: on-site',
+  ])('does not when they leave a way: %s', (posting) =>
+    expect(conflict(posting)).toBe('deprioritize'),
+  );
+  it('puts one that lists only places abroad at the end when it is not clear', () => {
+    expect(conflict('Location: Paris\nWorkplace type: Remote', 'unclear')).toBe('deprioritize');
+    expect(conflict('Location: Remote\nWe build.', 'unclear')).toBe('investigate');
+  });
   it('some days at home do not take away the office', () =>
     expect(
       place('Location: Boston\nIn person, with remote work on some days.', 'Location: Boston'),
@@ -219,7 +266,10 @@ describe('where the work is done', () => {
   ])('does not: %s', (posting, quote) => expect(place(posting, quote)).not.toBe('reject'));
   it('does not take the headquarters or a title for a place of work', () =>
     expect(
-      place('Senior Engineer, Boston Team\nLocation: Boston', 'Senior Engineer, Boston Team'),
+      place(
+        'Senior Engineer, Boston Team\nLocation: United States',
+        'Senior Engineer, Boston Team',
+      ),
     ).not.toBe('reject'));
 
   it('lets nothing pass for an office or a limit that only lists places beside remote work', () => {
@@ -880,7 +930,6 @@ describe('what the posting says by itself', () => {
     'Location: Ohio\nWorkplace type: Hybrid',
     'Location: Distributed; Hybrid',
     'Location: In-Office',
-    'Location: Boston\nThe final interview is on-site.',
     'Location: Remote, Americas',
     'Location: Canada - Remote\nCandidates in the US are welcome.',
     'Location: Remote, APAC\nWe hire globally: you can work from anywhere.',
@@ -961,8 +1010,6 @@ describe('what the posting says by itself', () => {
       'Outside the area? You can telework full time.',
       'We are a small company; where you work is up to you.',
     ].map((x) => `Location: Boston\nWorkplace type: Hybrid\n${x}`),
-    'Location: Albuquerque, New Mexico',
-    'Location: Melbourne, FL',
     'Location: UK or US',
     'Location: London, UK\nWe hire in the US as well as the UK, and everyone works from home.',
     'Location: Canada\nWorkplace type: Remote\nWe employ people in the US and Canada.',

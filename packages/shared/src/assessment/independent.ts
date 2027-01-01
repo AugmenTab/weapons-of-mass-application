@@ -158,10 +158,13 @@ const FROM_HOME =
   /\b(?:remote(?:ly)?|fully distributed|(?:hire|hiring) (?:\w+ ){0,3}US|tele(?:commut\w+|work\w*)|work(?:s|ing)? (?:from (?:home|anywhere)|virtually|where)|from (?:their|your) (?:own )?homes?|(?:your|a) home office|(?:are|is|in) (?:a |all )?distributed(?= (?:team|company|workforce)|\W*$)|where you work|anywhere in|wherever you|US time zones)\b/i;
 /** Remote teams, days and allowances are no way to do this job from home. */
 const NOT_THIS =
-  /\ba few roles\b|\bexceptional basis\b|\b(?:remote|distributed)(?:,? (?:and |or )?[\w-]+)? (?:teams?|teammates|colleagues|members|systems?|tracing|databases?|computing|data|training|storage|architectures?|infrastructure|services?|applications?|environments?|query|workloads?|processing|transactions?|consensus|caches?|file ?systems?)\b|\bhome allowance\b|\bhighly distributed\b|\bdays? (?:\w+ ){0,3}remote|\bremote(?:ly)? (?:\w+ ){0,3}days?\b|\b\d remote\b/i;
+  /\ba few roles\b|\bexceptional basis\b|\b(?:remote|distributed)(?:,? (?:and |or )?[\w-]+)? (?:teams?|teammates|colleagues|members|systems?|tracing|databases?|computing|data|training|storage|architectures?|infrastructure|services?|applications?|environments?|query|workloads?|processing|transactions?|consensus|caches?|file ?systems?|attestation|execution)\b|\bhome allowance\b|\bhighly distributed\b|\bdays? (?:\w+ ){0,3}remote|\bremote(?:ly)? (?:\w+ ){0,3}days?\b|\b\d remote\b/i;
 /** The employer has people who work from home, also in the US. */
 const REMOTE_STAFF =
   /\bfully distributed team\b|\bremote (?:team members|teammates|employees|colleagues) (?:throughout|across|in|all over) the (?:US|U\.S\.|United States)\b/i;
+/** Said where the others do not come to an office: who lives near it, or that one meets at times. */
+const MOSTLY_AWAY =
+  /\bwithin (?:\w+ ){0,2}\d+ ?(?:miles?|mi|km|minutes)\b|\b(?:live|living|based|located|people|those|employees) near(?:by)?\b|\bmeet (?:up )?in person (?:once|twice|\w+ times|a few)\b|\b(?:annual|yearly|quarterly) (?:\w+ )?(?:off-?sites?|retreats?|gatherings?|meet-?ups?)\b/i;
 const office: Check = (p, all, policy) => {
   const field = /^(?:available )?locations?\s*:/i.test(p.words);
   const own =
@@ -185,20 +188,13 @@ const office: Check = (p, all, policy) => {
   )
     return false;
   if (own) return true;
-  const named = places(p);
-  if (!named.length || named.some((x) => NO_CITY.test(x) || FULL_STATE.test(x))) return false;
-  return (
-    all.some(
-      (q) =>
-        (FIELD.test(q.line) && /\b(?:hybrid|on-?site|in[- ]office)\b/i.test(q.words)) ||
-        // Said of this job or of the reader, and not of those who live nearby.
-        (!CONDITIONAL.test(q.words) &&
-          !NEGATED.test(q.words) &&
-          /^(?:(?:this|the) (?:role|position|job) is (?:an? )?(?:hybrid|on-?site|in[- ]office|in[- ]person)\b|this is an? (?:hybrid|on-?site|in[- ]office|in[- ]person) (?:role|position|job)\b|(?:hybrid|on-?site|in[- ]office)\b[^.;]{0,30}\b(?:\d|one|two|three|four|five)\+? days?\b|(?:we|you(?:['’]ll| will| must| are expected to)?)\b[^.;]{0,30}\b(?:work|come|be)\b[^.;]{0,40}\boffice\b[^.;]{0,30}\bdays?\b)/i.test(
-            q.words,
-          )),
-    ) || named.every(abroad)
-  );
+  if (all.some((q) => MOSTLY_AWAY.test(q.words))) return false;
+  // A posting that could be done from home says so. One that names only cities, and none of them an
+  // accepted one, is done there, whether or not it calls itself on-site.
+  const named = all
+    .filter((q) => FIELD.test(q.line) && !/^(?:workplace|office)/i.test(q.line))
+    .flatMap(places);
+  return named.length > 0 && !named.some((x) => NO_CITY.test(x) || FULL_STATE.test(x));
 };
 
 const residence: Check = (p, all, policy) => {
@@ -208,7 +204,7 @@ const residence: Check = (p, all, policy) => {
       (q) =>
         !FIELD.test(q.line) &&
         !NEGATED.test(q.words) &&
-        (/\b(?:worldwide|global(?:ly)? remote|from any(?:where(?! in\b)| time zone)|any country)\b/i.test(
+        (/\b(?:worldwide|globally|global remote|from any(?:where(?! in\b)| time zone)|any country)\b/i.test(
           q.words,
         ) ||
           /\b(?:employ|hire|hiring|staff|people|teammates)\b[^.;]{0,40}\b(?:US|USA|United States)\b/.test(
@@ -330,6 +326,32 @@ const CHECKS: Partial<Record<Ground, Check>> = {
       (e) => words.replace(/^(?:company|employer)\s*:\s*/i, '').trim() === e && words !== e,
     ),
 };
+
+/** Words by which the work may be done from the applicant's home after all. */
+const OPEN_TO_HOME =
+  /\b(?:worldwide|globally|from any(?:where(?! (?:with)?in\b)| time zone)|any country)\b|\b(?:open to|or|also|fully) remote(?:ly)?\b(?! (?:from|in|within|across)\b)|\bremote\b[^.;]{0,40}\b(?:US|USA|U\.S\.|United States|North America|Americas)(?!\w)|\b(?:US|USA|U\.S\.|United States|North America|Americas)(?!\w)[^.;]{0,40}\bremote(?:ly)?\b/;
+/**
+ * The places of a posting when every one it lists is a city, a state or a country away from the
+ * applicant's home and from the accepted offices, and no word of it opens another way. It settles
+ * what a reader has said of the place, who may be wrong, and says nothing by itself: a remote job
+ * may be listed under the city of its employer.
+ */
+export function allElsewhere(
+  all: readonly Passage[],
+  { home, offices }: ExclusionPolicy,
+): { words: string; abroad: boolean } | null {
+  const listed = all.filter((q) => FIELD.test(q.line) && !/^(?:workplace|office)/i.test(q.line));
+  const own = [...offices.map((o) => o.split(',')[0]!.trim()), ...(home ? [home.state] : [])];
+  if (all.some((q) => own.some((o) => q.words.includes(o)) || MOSTLY_AWAY.test(q.words)))
+    return null;
+  if (all.some((q) => !listed.includes(q) && OPEN_TO_HOME.test(q.words))) return null;
+  // "Remote, Canada" and "Remote - APAC" name a place. "Remote" alone leaves it open.
+  const named = listed.flatMap((q) =>
+    places(q).map((x) => x.replace(/\bremote\b/gi, '').replace(/^[\s,(–—-]+|[\s,.)–—-]+$/g, '')),
+  );
+  if (!named.length || named.some((x) => !x || NO_CITY.test(x))) return null;
+  return { words: listed[0]!.words, abroad: named.every(abroad) };
+}
 
 export function independentEvidence(all: readonly Passage[], policy: ExclusionPolicy): Evidence[] {
   return (Object.entries(CHECKS) as [Ground, Check][]).flatMap(([ground, check]) => {

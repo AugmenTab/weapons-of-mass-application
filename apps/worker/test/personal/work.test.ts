@@ -591,6 +591,35 @@ describe('a pass', () => {
     expect(c.asked).toHaveLength(asked);
   });
 
+  it('judges again what is only to be looked into, and never raises it', async () => {
+    const c = codex({ linkedin: [page(LI, 'Hazel hiring Tools Engineer | LinkedIn')] });
+    await go(c);
+    const [had] = await work.standing(o.handle, o.userId);
+    const body = had!.a.body as { kept: { rules?: object[] } };
+    const save = (judging: number, recommendation: 'deprioritize' | 'investigate', kept: object) =>
+      work.saveAssessment(o.handle, o.userId, {
+        lead_id: had!.a.leadId,
+        observation_id: had!.a.observationId,
+        prompt: `${ASSESSMENT_PROMPT}+judging/${judging}`,
+        basis: basisOf(settings),
+        recommendation,
+        score: 1,
+        body: { ...body, kept },
+      });
+    await save(1, 'deprioritize', body.kept);
+    later(1);
+    await go(c);
+    expect((await seen())[0]!.recommendation).toBe('deprioritize');
+    await save(2, 'investigate', {
+      ...body.kept,
+      match: 'poor_match',
+      recommendation: 'deprioritize',
+    });
+    later(1);
+    await go(c);
+    expect((await seen())[0]!.recommendation).toBe('deprioritize');
+  });
+
   it('has an opening as applied to once the page recorded it, and as new again when taken back', async () => {
     await go(codex({ linkedin: [page(LI, 'Hazel hiring Tools Engineer | LinkedIn')] }));
     const [had] = await work.openings(o.handle, o.userId, now());
