@@ -21,6 +21,8 @@ interface Opening {
   open?: 'listed_now' | 'recent' | 'old' | 'unknown';
   apply?: 'on_site' | 'employer_site' | 'not_stated';
   state: 'ranked' | 'excluded' | 'applied' | 'rejected' | 'repeat' | 'waiting';
+  changed?: boolean;
+  maybe_same?: { label: string; applied: boolean }[];
   rejected?: { reason: string; at: string } | null;
   recommendation: string | null;
   score: number | null;
@@ -450,6 +452,20 @@ function One({ o, fresh, done }: { o: Opening; fresh: boolean; done: () => Promi
         {' · '}
         <Link to={`/leads/${o.lead_id}`}>record</Link>
       </p>
+      {o.changed && o.state === 'waiting' && (
+        <p>The posting has changed since it was assessed. The next batch assesses it again.</p>
+      )}
+      {!!o.maybe_same?.length && (
+        <p className="banner">
+          Possible duplicate. At this employer the same title is also on{' '}
+          {o.maybe_same.map((x, i) => (
+            <span key={i}>
+              {i > 0 && ', '}“{x.label}”{x.applied && ' (you applied)'}
+            </span>
+          ))}
+          .
+        </p>
+      )}
       {o.state === 'applied' ? (
         <p>
           You applied. A mistake can be taken back in your <Link to="/ledger">history</Link>.

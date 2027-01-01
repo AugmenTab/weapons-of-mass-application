@@ -97,15 +97,21 @@ export function ResearchView({ v }: { v: Verification }) {
                   </ul>
                 </div>
               ))}
-              {d.looks.map((l) => {
-                const said = d.statements.flatMap((s, i) => (s.subject === l.subject ? [i] : []));
+              {[...new Set(d.looks.map((l) => l.subject))].map((subject) => {
+                const all = d.looks.filter((l) => l.subject === subject);
+                const notes = [...new Set(all.map((l) => l.note).filter(Boolean))];
+                const said = d.statements.flatMap((s, i) => (s.subject === subject ? [i] : []));
                 return (
-                  <details key={l.subject}>
+                  <details key={subject}>
                     <summary>
-                      {words(l.subject)}: {said.length || 'nothing'} found
+                      {words(subject)}: {said.length || 'nothing'} found
                     </summary>
                     <ul className="small">{said.map(quote)}</ul>
-                    {l.note && <p className="muted small">{l.note}</p>}
+                    {notes.map((n) => (
+                      <p key={n} className="muted small">
+                        {n}
+                      </p>
+                    ))}
                   </details>
                 );
               })}

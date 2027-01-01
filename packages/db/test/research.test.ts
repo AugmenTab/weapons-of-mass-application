@@ -123,7 +123,16 @@ describe('the switch', () => {
     const lead = await addLead(o, deps);
     await verifyAll(o, deps, lead);
     const before = await verification.verify(o.handle, o.userId, lead.id, deps);
-    await save(dossier());
+    // The page that shows who it is has to have been read, and a few words are no page.
+    const texts = {
+      ...TEXTS,
+      s3: `${TEXTS.s3}\n\n${'It is about the tools they mend and sell. '.repeat(9).trim()}`,
+    };
+    const d = dossier();
+    d.sources = d.sources.map((s) =>
+      s.ok && s.id === 's3' ? { ...s, sha256: digest(texts.s3), characters: texts.s3.length } : s,
+    );
+    await save(d, texts);
     const now = () => verification.currentDecision(o.handle, o.userId, lead.id, deps);
     expect((await now())!.standing).toBe(before.standing);
     expect((await verification.verify(o.handle, o.userId, lead.id, deps)).id).toBe(before.id);

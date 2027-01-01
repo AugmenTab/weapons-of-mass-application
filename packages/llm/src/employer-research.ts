@@ -179,7 +179,13 @@ function batches(pages: Part[]): Part[][] {
   }
   return out;
 }
-const RANK = ['described', 'partly', 'silent', 'not_reached'] as const;
+type Result = Dossier['looks'][number]['result'];
+/** What two parts of one page say together: whole only when both are. */
+const both = (a: Result, b: Result): Result => {
+  if (a === b) return a;
+  if (a === 'not_reached' || b === 'not_reached') return 'not_reached';
+  return a === 'partly' || b === 'partly' ? 'partly' : 'described';
+};
 
 export async function readEmployer(
   llm: StructuredLlm,
@@ -210,7 +216,8 @@ export async function readEmployer(
         .map((p) => p.id),
     );
     const out = { identity: [], statements: [] } as Pick<Dossier, 'identity' | 'statements'>;
-    const looks = new Map<string, Dossier['looks'][number]>();
+    /** By subject and page. A page that stands in two calls needs an answer from both. */
+    const looks = new Map<Subject, Map<string, { result: Result; note: string }>>();
     let refused = 0;
     let parent = collected.employer.parent;
     const once = (page: string, quote: string) => {
@@ -257,9 +264,21 @@ export async function readEmployer(
           cut.add(page);
         }
       }
-      for (const l of reply.looks) {
-        const had = looks.get(l.subject);
-        if (!had || RANK.indexOf(l.result) < RANK.indexOf(had.result)) looks.set(l.subject, l);
+      for (const subject of Subject.options) {
+        const said = reply.looks.filter((l) => l.subject === subject);
+        const result = said
+          .map((l) => l.result)
+          .reduce<Result | null>((a, b) => (a === null ? b : both(a, b)), null);
+        const pages = looks.get(subject) ?? new Map<string, { result: Result; note: string }>();
+        looks.set(subject, pages);
+        for (const id of here) {
+          const had = pages.get(id);
+          const now = result ?? 'not_reached';
+          pages.set(id, {
+            result: had ? both(had.result, now) : now,
+            note: said[0]?.note || had?.note || '',
+          });
+        }
       }
     }
     // What there is no room for was not read, and neither was its page.
@@ -316,7 +335,14 @@ export async function readEmployer(
         reader: EMPLOYER_READER,
         identity: out.identity.slice(0, 10),
         statements: out.statements,
-        looks: [...looks.values()],
+        looks: [...looks].flatMap(([subject, pages]) =>
+          Look.shape.result.options.flatMap((result) => {
+            const at = [...pages].filter(([, l]) => l.result === result);
+            return at.length
+              ? [{ subject, result, note: at[0]![1].note, sources: at.map(([id]) => id) }]
+              : [];
+          }),
+        ),
         sources: collected.sources.map((s) =>
           s.ok ? { ...s, read_in_full: pages.some((p) => p.id === s.id) && !cut.has(s.id) } : s,
         ),

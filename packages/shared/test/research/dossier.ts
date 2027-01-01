@@ -79,9 +79,14 @@ export const dossier = (statements: Statement[] = [say(), NO_SALE], over = {}): 
   ],
   statements,
   looks: [
-    { subject: 'business', result: 'described', note: 'about page' },
-    { subject: 'personal_data', result: 'described', note: 'privacy page' },
-    { subject: 'record', result: 'silent', note: 'encyclopedia and one article' },
+    { subject: 'business', result: 'described', note: 'about page', sources: ['s1'] },
+    { subject: 'personal_data', result: 'described', note: 'privacy page', sources: ['s2'] },
+    {
+      subject: 'record',
+      result: 'silent',
+      note: 'encyclopedia and one article',
+      sources: ['s3', 's4'],
+    },
   ],
   ...over,
 });

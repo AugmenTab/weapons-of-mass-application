@@ -31,7 +31,7 @@ An empty search, a failed page, a search result, or a word that did not occur ar
 - A page counts only if all of it was read. One that a script would have to fill, or that says next to nothing beside the frame of the site, does not, whoever says so.
 - A page from which the reader quoted words that are not there does not count.
 - Who the employer is has to be shown by somebody else's page that names it and names or links to its domain.
-- If a source names a parent, the parent has to be looked at too.
+- If a source names a parent, the parent has to be looked at too. That takes a page read in full that says what the parent does or is for today. Words that are old, unclear or alleged do not do it, and are named beside what is missing.
 - A page counts for whoever runs the site it ends on. Two pages of one site are one publisher.
 - Investors, partners and customers are neither the employer nor independent.
 - Being regulated, answering a subpoena, a rule that keeps certain customers out, and one customer among many are noted and are no connection.
@@ -93,7 +93,7 @@ The collector asks for `robots.txt` first and keeps to it, waits between request
 - `counts` are activities the principle is about, and `shown_at` how large a part they have to be. `by_itself` lists connections that show it whatever the job is; for any other than its own activity or purpose you are asked whether the job takes part.
 - `asks` are always your call. `watches` only where the employer lives by it.
 - `always_asks` are connections worth a question even when small or past, such as a gift. Left out, all of them are.
-- `needs` say what has to be known. `statement`: the pages have to say it, as it is today. `reading`: these kinds of page have to have been read in full, and may be silent.
+- `needs` say what has to be known. `statement`: the pages have to say it, as it is today. `reading`: these kinds of page have to have been read in full, and may be silent. The question has to have been put to those very pages: an answer from other pages, or one in part, leaves it open. Dossiers from before this was kept say nothing about single pages, so they settle no silence until the employer is read again.
 
 ## Limits
 

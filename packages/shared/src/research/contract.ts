@@ -218,6 +218,14 @@ export const Look = z.strictObject({
   result: z.enum(['described', 'partly', 'silent', 'not_reached']),
   note: z.string().trim().max(500),
 });
+/** The same as it is kept, with the pages it holds for. An earlier dossier names none, and then it
+ * says nothing about any page. */
+export const LookAt = Look.extend({
+  sources: z
+    .array(z.string().regex(/^s\d{1,3}$/))
+    .max(60)
+    .optional(),
+});
 
 export const DOSSIER_SCHEMA = 'woma.employer-dossier/1';
 export const Dossier = z.strictObject({
@@ -249,7 +257,8 @@ export const Dossier = z.strictObject({
     .max(10),
   sources: z.array(Source).min(1).max(60),
   statements: z.array(Statement).max(300),
-  looks: z.array(Look).max(20),
+  /** One for each subject and result: pages that were read apart can answer differently. */
+  looks: z.array(LookAt).max(40),
 });
 export type Dossier = z.infer<typeof Dossier>;
 

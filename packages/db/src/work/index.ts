@@ -4,8 +4,9 @@
  * `discovery` and `leads`. Nothing here reads the network or permits an application.
  */
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
-import { linkedInNumber, openness, sameJobKey, type Openness } from '@wma/shared';
+import { dedupeKey, hasJobKey, linkedInNumber, openness, type Openness } from '@wma/shared';
 import { rankOf } from '@wma/shared/assessment';
+import { employerKey, provenApart, roughTitle } from '@wma/shared/same-posting';
 import type { TenantHandle, Tx } from '../client';
 import { LedgerNotFoundError } from '../ledger/errors';
 import { employmentPostings } from '../ledger/identity';
@@ -238,6 +239,7 @@ export async function appliedTo(h: TenantHandle, userId: string) {
     const rows = ids.length
       ? await tx
           .select({
+            id: ledgerOpportunities.id,
             label: ledgerOpportunities.label,
             title: ledgerOpportunities.roleTitle,
             employer: ledgerOrganizations.displayName,
@@ -258,7 +260,12 @@ export async function appliedTo(h: TenantHandle, userId: string) {
             ),
           )
       : [];
-    return { keys: done.flatMap((r) => (r.key ? [r.key] : [])), openings: rows };
+    const keysOf = (id: string) =>
+      done.flatMap((r) => (r.opportunity_id === id && r.key ? [r.key] : []));
+    return {
+      keys: done.flatMap((r) => (r.key ? [r.key] : [])),
+      openings: rows.map(({ id, ...r }) => ({ ...r, keys: keysOf(id) })),
+    };
   });
 }
 
@@ -477,6 +484,47 @@ function superseded(
   return new Set(web.filter((w) => w.same !== w.key && here.has(w.same)).map((w) => w.key));
 }
 
+/**
+ * Leads that the owner applied to, by what the history says now: an evaluation may be from before an
+ * application was taken back. An address counts also where no search or board ever gave it a key.
+ */
+async function applications(
+  tx: Tx,
+  h: TenantHandle,
+  userId: string,
+  applied: readonly string[],
+  web: readonly { key: string; same: string | null }[],
+): Promise<Set<string>> {
+  if (!applied.length) return new Set();
+  const rows = await tx
+    .select({
+      lead_id: leadSources.leadId,
+      url: sql<
+        string | null
+      >`case when ${leadSources.locatorKind} = 'url' then ${leadSources.locator} end`,
+      key: discoveryAliases.key,
+    })
+    .from(leadSources)
+    .leftJoin(
+      discoveryAliases,
+      and(
+        eq(discoveryAliases.tenantId, leadSources.tenantId),
+        eq(discoveryAliases.sourceId, leadSources.id),
+      ),
+    )
+    .where(and(mine(leadSources, h, userId), eq(leadSources.purpose, 'listing')));
+  return new Set(
+    rows
+      .filter((r) => {
+        const own = [...(r.key ? [r.key] : []), ...(r.url ? [dedupeKey({ url: r.url })] : [])];
+        // What was said of the posting while it had only the number of a site still holds.
+        const keys = [...own, ...web.filter((w) => own.includes(w.same ?? '')).map((w) => w.key)];
+        return applied.some((k) => hasJobKey(keys, k));
+      })
+      .map((r) => r.lead_id),
+  );
+}
+
 /** None at all is a posting whose text the owner brought along: no site says that it is closed. */
 const allClosed = (seen: readonly { state: string }[]) =>
   seen.length > 0 && seen.every((w) => w.state === 'closed');
@@ -490,6 +538,7 @@ export async function toAssess(
   userId: string,
   by: { prompt: string; basis: string },
 ): Promise<ToAssess[]> {
+  const applied = await appliedTo(h, userId);
   return h.run(async (tx) => {
     const done = await tx
       .select({
@@ -514,6 +563,7 @@ export async function toAssess(
       .where(and(mine(webListings, h, userId), isNotNull(webListings.sameAs)));
     const texts = await newestTexts(tx, h, userId);
     const again = superseded(web, texts);
+    const sent = await applications(tx, h, userId, applied.keys, web);
     const leadOf = new Map(texts.map((t) => [t.key, t.lead_id]));
     const no = (t: (typeof texts)[number]) =>
       turnedDown.has(t.lead_id) ||
@@ -527,7 +577,7 @@ export async function toAssess(
           !no(t) &&
           !(t.method === 'search' && allClosed(web.filter((w) => w.same === t.key))) &&
           !current.has(t.observation_id) &&
-          rules.get(t.lead_id)?.duplicate?.kind !== 'submitted' &&
+          !sent.has(t.lead_id) &&
           !repeats(rules, t.lead_id),
       )
       .map((t) => ({
@@ -781,6 +831,10 @@ export interface Opening {
   /** Where one applies: on LinkedIn or Indeed itself with a click or two, or at the employer. */
   apply: 'on_site' | 'employer_site' | 'not_stated';
   state: 'ranked' | 'excluded' | 'applied' | 'rejected' | 'repeat' | 'waiting';
+  /** Its text is newer than what was said of it. Until it is assessed again, nothing is. */
+  changed: boolean;
+  /** Others that go by this name at this employer. They may be the same job, and only a look tells. */
+  maybe_same: { label: string; applied: boolean }[];
   /** Why the owner turned it down, and when. */
   rejected: { reason: string; at: string } | null;
   recommendation: string | null;
@@ -847,6 +901,49 @@ export async function rejectOpening(
   });
 }
 
+/** Title and employer of an opening: the label has the employer, or its board, in brackets last. */
+function nameOf(o: Opening): string | null {
+  const m = /^(.*\S)\s*\(([^()]+)\)$/.exec(o.label);
+  const employer =
+    o.employer ?? (o.body as { employer?: string | null } | null)?.employer ?? m?.[2] ?? null;
+  const title = roughTitle(m?.[1] ?? o.label);
+  return employer && title ? `${employerKey(employer)}\n${title}` : null;
+}
+/** Says at each opening which others may be the same job, where no number shows that they are not. */
+function alike(
+  out: Opening[],
+  applied: readonly {
+    label: string;
+    title: string | null;
+    employer: string | null;
+    keys: string[];
+  }[],
+): void {
+  const by = new Map<string, Opening[]>();
+  for (const o of out) {
+    if (!['ranked', 'waiting'].includes(o.state) || o.gone) continue;
+    const name = nameOf(o);
+    if (name) by.set(name, [...(by.get(name) ?? []), o]);
+  }
+  const apart = (o: Opening, keys: string[]) =>
+    o.key !== null && keys.length > 0 && keys.every((k) => provenApart(o.key!, k));
+  for (const [name, all] of by)
+    for (const o of all) {
+      const sent = applied.filter(
+        (x) =>
+          x.employer &&
+          `${employerKey(x.employer)}\n${roughTitle(x.title ?? x.label)}` === name &&
+          !apart(o, x.keys),
+      );
+      o.maybe_same = [
+        ...sent.map((x) => ({ label: x.label, applied: true })),
+        ...all
+          .filter((x) => x !== o && !(x.key && apart(o, [x.key])))
+          .map((x) => ({ label: x.label, applied: false })),
+      ];
+    }
+}
+
 /** Every posting with a text, the best first. Nothing that was found is left out of the count. */
 export async function openings(
   h: TenantHandle,
@@ -863,8 +960,9 @@ export async function openings(
       .from(postingAssessments)
       .where(mine(postingAssessments, h, userId))
       .orderBy(asc(postingAssessments.createdAt));
-    // The newest assessment counts until the text it was made for has a newer one.
-    const newest = new Map(all.map((a) => [a.leadId, a]));
+    // An assessment counts for the text it was made for, and not for a newer one.
+    const newest = new Map(all.map((a) => [a.observationId, a]));
+    const assessed = new Set(all.map((a) => a.leadId));
     const web = await tx
       .select({
         key: webListings.key,
@@ -880,13 +978,18 @@ export async function openings(
     const newestNumber = await newestLinkedIn(tx, h, userId);
     const again = superseded(web, texts);
     const leadOf = new Map(texts.map((t) => [t.key, t.lead_id]));
+    const sentTo = await applications(tx, h, userId, applied.keys, web);
     const byLead = new Map<string, (typeof texts)[number]>();
+    // One that is still there goes first, then one that can be assessed: a pasted text never is.
+    const use = (t: (typeof texts)[number]) =>
+      (t.state === 'missing' ? 0 : 2) + (t.method === 'api' || t.method === 'search' ? 1 : 0);
     for (const t of texts) {
       const had = byLead.get(t.lead_id);
-      if (!had || (had.state === 'missing' && t.state !== 'missing')) byLead.set(t.lead_id, t);
+      if (!had || use(t) > use(had)) byLead.set(t.lead_id, t);
     }
     const out = [...byLead.values()].map((t): Opening => {
-      const a = newest.get(t.lead_id);
+      const a = newest.get(t.observation_id);
+      const changed = !a && assessed.has(t.lead_id);
       const r = rules.get(t.lead_id);
       const seen = web.filter((w) => w.same === t.key);
       // What was said of the posting while it had only the number of a site still holds.
@@ -894,17 +997,16 @@ export async function openings(
       const no = [t.lead_id, ...keys.map((k) => leadOf.get(k) ?? '')]
         .map((id) => turnedDown.get(id))
         .find((x) => x !== undefined);
-      const sent = applied.keys.some((k) => keys.some((x) => sameJobKey(k, x)));
       const state =
         t.key !== null && again.has(t.key)
           ? 'repeat'
-          : sent || r?.duplicate?.kind === 'submitted'
+          : sentTo.has(t.lead_id)
             ? 'applied'
             : no
               ? 'rejected'
               : repeats(rules, t.lead_id)
                 ? 'repeat'
-                : a?.recommendation === 'reject' || (!a && r?.action === 'reject')
+                : a?.recommendation === 'reject' || (!a && !changed && r?.action === 'reject')
                   ? 'excluded'
                   : a
                     ? 'ranked'
@@ -938,6 +1040,8 @@ export async function openings(
           now,
         }),
         state,
+        changed,
+        maybe_same: [],
         rejected: no ? { reason: no.reason, at: no.createdAt.toISOString() } : null,
         recommendation: a?.recommendation ?? null,
         // By today's order, also for what was assessed under an earlier one.
@@ -948,6 +1052,7 @@ export async function openings(
         body: a?.body ?? null,
       };
     });
+    alike(out, applied.openings);
     return out.sort(
       (a, b) => (b.score ?? -1) - (a.score ?? -1) || (a.lead_id < b.lead_id ? -1 : 1),
     );

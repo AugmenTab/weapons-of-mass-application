@@ -14,7 +14,8 @@
     "./verification/engine": "./src/verification/engine.ts",
     "./assessment": "./src/assessment/index.ts",
     "./application": "./src/application/index.ts",
-    "./research": "./src/research/index.ts"
+    "./research": "./src/research/index.ts",
+    "./same-posting": "./src/same-posting/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

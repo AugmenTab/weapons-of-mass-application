@@ -199,6 +199,39 @@ describe('having a model describe an employer', () => {
     expect(m.asked).toHaveLength(6);
     expect(r.ok && r.dossier.sources.some((s) => s.ok && s.read_in_full)).toBe(false);
   });
+  it('keeps what was asked with the pages that were asked, when they are read apart', async () => {
+    // Two calls: the first has all of s1 but its end, the second that end and s2.
+    const long = Array.from({ length: 5 }, (_, i) => `${i} ${'word '.repeat(3500)}`).join('\n\n');
+    const looks = async (...said: string[]) => {
+      let n = 0;
+      const m = model(null);
+      const llm: StructuredLlm = {
+        ...m.llm,
+        generateStructured: async () => ({
+          output: reply([], {
+            looks: said[n] ? [{ subject: 'record', result: said[n++], note: '' }] : (n++, []),
+          }),
+          usage: null,
+        }),
+      };
+      const r = await readEmployer(llm, COLLECTED, { s1: long, s2: TEXTS.s2 });
+      expect(n).toBe(2);
+      return r.ok
+        ? r.dossier.looks.filter((l) => l.subject === 'record').map((l) => [l.result, l.sources])
+        : r;
+    };
+    expect(await looks('described', 'not_reached')).toEqual([['not_reached', ['s1', 's2']]]);
+    expect(await looks('partly', 'silent')).toEqual([
+      ['partly', ['s1']],
+      ['silent', ['s2']],
+    ]);
+    expect(await looks('described', 'silent')).toEqual([
+      ['described', ['s1']],
+      ['silent', ['s2']],
+    ]);
+    // A call that says nothing of a subject did not answer it.
+    expect(await looks('silent', '')).toEqual([['not_reached', ['s1', 's2']]]);
+  });
   it('takes no other shape for an answer', async () => {
     expect(await go(model({ statements: 'none' }))).toEqual({
       ok: false,

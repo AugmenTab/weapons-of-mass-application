@@ -35,7 +35,22 @@ const show = (steps: unknown[]) => {
             url: 'https://jobs.ashbyhq.com/a/1',
             also: ['https://www.linkedin.com/jobs/view/1'],
           },
-          { ...opening('board', '2026-12-29T20:00:00.000Z'), source: 'ashby' },
+          {
+            ...opening('board', '2026-12-29T20:00:00.000Z'),
+            source: 'ashby',
+            maybe_same: [
+              { label: 'Job twin', applied: false },
+              { label: 'Job sent before', applied: true },
+            ],
+          },
+          {
+            ...opening('moved', '2026-12-29T20:00:00.000Z'),
+            state: 'waiting',
+            changed: true,
+            recommendation: null,
+            score: null,
+            assessed_at: null,
+          },
           { ...opening('stale', '2026-12-30T07:00:00.000Z'), open: 'unknown' },
           {
             ...opening('sent', '2026-12-29T20:00:00.000Z'),
@@ -101,7 +116,14 @@ describe('the openings of a night', () => {
     expect(screen.getByRole('button', { name: 'Pursue (4)' })).toBeInTheDocument();
     expect(screen.getByText('Job board')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Applied (1)' })).toBeInTheDocument();
+    expect(screen.getByText(/Possible duplicate/)).toHaveTextContent(
+      'the same title is also on “Job twin”, “Job sent before” (you applied).',
+    );
     expect(screen.queryByText('Job stale')).toBeNull();
+    expect(screen.queryByText('Job moved')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Not assessed yet (1)' }));
+    expect(screen.getByText(/has changed since it was assessed/)).toBeInTheDocument();
+    expect(screen.queryByText(/rank/)).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'May have expired (1)' }));
     expect(screen.getByText('Job stale')).toBeInTheDocument();
   });

@@ -25,6 +25,7 @@ import {
   daysBehind,
   oldestRecent,
   parseAtsJobUrl,
+  sameJobKey,
   RECENT_DAYS,
   type AtsJobRef,
   type InferenceReason,
@@ -37,6 +38,7 @@ import {
   JUDGING,
   rankOf,
 } from '@wma/shared/assessment';
+import { employerKey, isBoardKey, titleKey } from '@wma/shared/same-posting';
 import { partyKey } from '@wma/shared/screening';
 import { postingUrl } from '../discovery/alerts';
 import { readEmployers } from './research/commands';
@@ -102,21 +104,10 @@ const PROMPTS = [
   ASSESSMENT_PROMPT,
 ];
 
-const squeeze = (s: string) => partyKey(s).replaceAll(' ', '');
-/** What two sites both call the same job, without what each adds to it. */
-export const titleKey = (title: string) =>
-  title
-    .toLowerCase()
-    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
-    .replace(/\bsr\b\.?/g, 'senior')
-    .replace(/[^\p{L}\p{N}+#]+/gu, ' ')
-    .replace(/\b(?:remote|usa?|united states|full time|w2|contract)\b/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
 /** Whether a board can be this employer's, going by its name. A model's word alone is not enough. */
 export function boardFits(slug: string, employer: string | null): boolean {
   if (!employer) return false;
-  const [a, b] = [slug.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''), squeeze(employer)];
+  const [a, b] = [slug.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''), employerKey(employer)];
   const short = a.length < b.length ? a : b;
   // "thinkahead" is the board of AHEAD. A short name inside a longer one says too little.
   return (
@@ -134,6 +125,44 @@ export function ageOf(key: string, newest: number): number {
   return Number.isNaN(n) ? 15 : Math.min(200, Math.floor((newest - n) / 12e6) * 10);
 }
 
+const siteOf = (key: string) => key.split(':')[0]!;
+/** Earlier versions kept a posting under such a name when its title was like one applied to. */
+const wasApplied = (key: string | null) => key?.startsWith('applied:') ?? false;
+/** The posting that a key of a board names. */
+function refOf(key: string): AtsJobRef | null {
+  const m = /^(ashby|greenhouse|lever)(-eu)?:([^/]+)\/([^/]+)$/.exec(key);
+  return (
+    m && {
+      ats: m[1] as AtsJobRef['ats'],
+      region: m[2] ? 'eu' : '',
+      boardSlug: m[3]!,
+      atsJobId: m[4]!,
+    }
+  );
+}
+const plain = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}+#$%]+/gu, ' ')
+    .trim();
+const lines = (all: string[]) => [...new Set(all.map(plain))].sort();
+/**
+ * What a recommendation rests on, without case, punctuation and order. A reading that puts the same
+ * in other words counts as a change too: one more assessment costs less than a demand nobody saw.
+ */
+export const factsOf = (l: Listing | null) =>
+  l &&
+  JSON.stringify([
+    titleKey(l.title ?? ''),
+    l.employer && employerKey(l.employer),
+    l.pay && plain(l.pay),
+    l.workplace,
+    l.location && plain(l.location),
+    lines(l.duties),
+    lines(l.required),
+    lines(l.terms),
+  ]);
+
 /** The posting it counts as: the one on the employer's board, one that is here already, or itself. */
 export function identify(
   l: Listing,
@@ -147,27 +176,41 @@ export function identify(
     .map(parseAtsJobUrl)
     .find((r) => r !== null && boardFits(r.boardSlug, l.employer));
   if (ref) return { key: atsJobKey(ref), ref, here: false };
-  if (l.employer && l.title) {
-    const title = titleKey(l.title);
+  const title = l.title && titleKey(l.title);
+  const onBoard = (label: string) => titleKey(label.replace(/ \([^()]*\)$/, ''));
+  // That it is one of a board was found out before. A reading that does not say so again changes
+  // nothing about it, unless the board has another title for that one.
+  const had = known.read.find((r) => r.key === own)?.same_as;
+  if (had && isBoardKey(had)) {
+    const there = known.boards.find((b) => b.key === had);
+    if (!there || onBoard(there.label) === title) return { key: had, ref: refOf(had), here: true };
+  }
+  if (l.employer && title) {
     const listed = known.boards.filter(
       (b) =>
         boardFits(b.board.slice(b.board.indexOf(':') + 1), l.employer) &&
-        titleKey(b.label.replace(/ \([^()]*\)$/, '')) === title,
+        onBoard(b.label) === title,
     );
     // Two of the same name are two jobs, and which one this is cannot be told.
     if (listed.length === 1) return { key: listed[0]!.key, ref: null, here: true };
-    const twin = known.read.find((r) => {
+    const twins = known.read.filter((r) => {
       const o = r.listing as Listing | null;
       return (
-        r.key !== own &&
+        // A site that gave two numbers may mean two jobs. Only another site can have the same one.
+        siteOf(r.key) !== siteOf(own) &&
+        r.same_as &&
+        !wasApplied(r.same_as) &&
         o?.employer &&
         o.title &&
-        squeeze(o.employer) === squeeze(l.employer!) &&
+        employerKey(o.employer) === employerKey(l.employer!) &&
         titleKey(o.title) === title &&
         (o.location ?? '') === (l.location ?? '')
       );
     });
-    if (twin?.same_as) return { key: twin.same_as, ref: null, here: true };
+    const keys = new Set(twins.map((t) => t.same_as!));
+    const [twin] = keys;
+    if (twin && keys.size === 1)
+      return { key: twin, ref: isBoardKey(twin) ? refOf(twin) : null, here: true };
   }
   return { key: own, ref: null, here: false };
 }
@@ -201,6 +244,8 @@ function toAdd(a: work.Uncontacted, known: work.Contact): work.Contact {
   );
 }
 interface Reachable {
+  /** Of the step in which it is looked up. */
+  name: string;
   mine: work.Uncontacted[];
   known: work.Contact;
   /** The web is searched only for what the record of the employer does not have. */
@@ -215,9 +260,17 @@ async function unreached(d: WorkDeps): Promise<Reachable[]> {
     d.userId,
     new Date(since).toISOString().slice(0, 10),
   )) {
-    const k = partyKey(a.employer);
+    // Two employers can go by one name. What is known of one is never written down for the other.
+    const k = a.organization_id;
     by.set(k, [...(by.get(k) ?? []), a]);
   }
+  // One of the same name that was looked up does not count for another.
+  const stepOf = (a: work.Uncontacted) =>
+    [...by.values()].some(
+      ([o]) => o!.organization_id !== a.organization_id && o!.employer === a.employer,
+    )
+      ? `${contactStep(a.employer)} ${a.organization_id.slice(0, 8)}`
+      : contactStep(a.employer);
   const late = (await work.latestPasses(d.handle, d.userId)).filter(
     (p) => Date.parse(p.started_at) > d.now().getTime() - DAY,
   );
@@ -231,10 +284,10 @@ async function unreached(d: WorkDeps): Promise<Reachable[]> {
       if (a.contact.email) known.email = a.contact.email;
       if (a.contact.city) for (const f of PLACE) known[f] = a.contact[f] ?? null;
     }
-    for (const a of new Map(mine.map((x) => [x.organization_id, x])).values())
-      if ([...PLACE, 'phone'].some((f) => known[f] && known[f] !== a.known[f]))
-        await work.keepContact(d.handle, d.userId, a.organization_id, known);
-    const name = contactStep(mine[0]!.employer);
+    const { organization_id, known: kept } = mine[0]!;
+    if ([...PLACE, 'phone'].some((f) => known[f] && known[f] !== kept[f]))
+      await work.keepContact(d.handle, d.userId, organization_id, known);
+    const name = stepOf(mine[0]!);
     const asked = await work.lastDone(d.handle, d.userId, name);
     // What goes wrong again and again rests for a day.
     const failed = late.filter((p) =>
@@ -246,7 +299,7 @@ async function unreached(d: WorkDeps): Promise<Reachable[]> {
       (asked === null || asked.getTime() < since) &&
       failed.length < BATCH_TRIES;
     if (ask || mine.some((a) => Object.keys(toAdd(a, known)).length))
-      out.push({ mine, known, ask });
+      out.push({ name, mine, known, ask });
   }
   return out;
 }
@@ -361,9 +414,6 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
   const looked = new Set<string>();
   /** Postings that are worth it so far. */
   let counting = new Set<string>();
-  /** The words of a reading differ every time. Only these say that the posting itself did. */
-  const facts = (l: Listing | null) =>
-    l && JSON.stringify([titleKey(l.title ?? ''), l.pay, l.workplace, l.employer]);
   const read = async (): Promise<boolean> => {
     const all = await work.dueListings(h, userId, now());
     const newest = await work.newestNumber(h, userId);
@@ -375,14 +425,19 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
       // Too old to be worth a reading. A saved copy of it would only say that it is open.
       .filter((l) => (daysBehind(l.key, newest) ?? 0) <= RECENT_DAYS)
       .filter(
-        (l) => !l.readAt || l.state === 'closed' || (l.sameAs !== null && counting.has(l.sameAs)),
+        (l) =>
+          !l.readAt ||
+          l.state === 'closed' ||
+          wasApplied(l.sameAs) ||
+          (l.sameAs !== null && counting.has(l.sameAs)),
       )
       .sort((a, b) => Number(!!a.readAt) - Number(!!b.readAt) || points(b) - points(a))
       .slice(0, ROUND.read);
     if (!due.length) return false;
     const applied = await work.appliedTo(h, userId);
     const known = { boards, read: await work.readListings(h, userId) };
-    const found: { sighting: discovery.Sighting; settle: () => Promise<void> }[] = [];
+    const found: { sighting: discovery.Sighting; settle: () => Promise<void>; main: boolean }[] =
+      [];
     let end: unknown = null;
     for (const w of due) {
       try {
@@ -411,14 +466,9 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
           continue;
         }
         const same = identify(l, w.key, known);
-        const before = applied.openings.some(
-          (o) =>
-            o.employer &&
-            l.employer &&
-            l.title &&
-            squeeze(o.employer) === squeeze(l.employer) &&
-            titleKey(o.title ?? o.label) === titleKey(l.title),
-        );
+        // Only its number shows that it was applied to. What merely has the same name stays in view,
+        // and the page says so there. This one is kept too, in case the application is taken back.
+        const before = applied.keys.some((k) => sameJobKey(k, same.key) || sameJobKey(k, w.key));
         const settle = () =>
           work.settleListing(
             h,
@@ -427,14 +477,17 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
             {
               state: 'read',
               listing: l,
-              same_as: before ? `applied:${w.key}` : same.key,
+              same_as: same.key,
               again: new Date(now().getTime() + AGAIN_DAYS * DAY),
             },
             now(),
           );
         known.read.push({ key: w.key, same_as: same.key, listing: l });
-        const unchanged = w.state === 'read' && facts(w.listing as Listing | null) === facts(l);
-        if (before || same.here || unchanged) {
+        const again = w.state === 'read' && !wasApplied(w.sameAs);
+        const unchanged = again && factsOf(w.listing as Listing | null) === factsOf(l);
+        // The words of the board itself are here already, and newer than those of any copy.
+        const onBoard = boards.some((b) => b.key === same.key);
+        if (unchanged || onBoard || (same.here && !again)) {
           await settle();
           add('read', before ? 'applied_before' : unchanged ? 'still_open' : 'known_already');
           continue;
@@ -443,6 +496,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
         const title = l.title ?? w.title;
         found.push({
           settle,
+          main: w.key === same.key,
           sighting: {
             key: same.key,
             board:
@@ -455,7 +509,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
             text: listingText(l, w.url, day, w.title),
           },
         });
-        add('read', 'read');
+        add('read', before ? 'applied_before' : again ? 'changed' : 'read');
       } catch (e) {
         end = e;
         break;
@@ -463,10 +517,23 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     }
     if (found.length) {
       // The readings are kept as operations, so what cannot be saved now is not paid for twice.
-      const claim = await discovery.claimRun(h, userId, null, { now });
-      if (claim.run) {
+      // One run holds one text of a posting. The copy on the other site has a run of its own, and the
+      // one that the posting is known by comes last, since the newest text is the one that counts.
+      const rounds: (typeof found)[] = [];
+      for (const f of found.sort((x, y) => Number(x.main) - Number(y.main))) {
+        const free = rounds.find((r) => r.every((x) => x.sighting.key !== f.sighting.key));
+        if (free) free.push(f);
+        else rounds.push([f]);
+      }
+      for (const round of rounds) {
+        const claim = await discovery.claimRun(h, userId, null, { now });
+        if (!claim.run) {
+          unsettled = true;
+          add('read', 'to_be_saved', round.length);
+          continue;
+        }
         const bySite = new Map<string, typeof found>();
-        for (const f of found) {
+        for (const f of round) {
           const site = f.sighting.text!.includes('indeed.com/viewjob') ? 'indeed' : 'linkedin';
           bySite.set(site, [...(bySite.get(site) ?? []), f]);
         }
@@ -481,9 +548,6 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
           for (const f of list) await f.settle();
         }
         await discovery.finishRun(h, userId, claim.run, 'finished', { now });
-      } else {
-        unsettled = true;
-        add('read', 'to_be_saved', found.length);
       }
     }
     await save();
@@ -661,10 +725,9 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
 
   /** The log of a job search asks how each employer can be reached. What the owner wrote stays. */
   const reach = async () => {
-    for (const { mine, known, ask } of await unreached(d)) {
+    for (const { name, mine, known, ask } of await unreached(d)) {
       go();
       const { employer, title, posting } = mine.find((a) => a.kind === 'application') ?? mine[0]!;
-      const name = contactStep(employer);
       let got = known;
       let reason = 'Contact details taken from the record of this employer';
       if (ask) {
@@ -685,8 +748,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
           email: known.email ?? email,
         };
         reason = `Contact details found by a web search: ${pages.join(' ')}`.slice(0, 2000);
-        for (const id of new Set(mine.map((a) => a.organization_id)))
-          await work.keepContact(h, userId, id, got);
+        await work.keepContact(h, userId, mine[0]!.organization_id, got);
         step(name);
       }
       const added = ask ? name : 'contacts';

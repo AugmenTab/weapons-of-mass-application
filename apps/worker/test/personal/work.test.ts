@@ -3,6 +3,7 @@ import { discovery, inference, leads, ledger, work } from '@wma/db';
 import type { CodexPort, Listing, SeenPage } from '@wma/llm';
 import { RecordActivityInput, setStopProbe } from '@wma/shared';
 import { ASSESSMENT_PROMPT } from '@wma/shared/assessment';
+import { titleKey } from '@wma/shared/same-posting';
 import { liveClient } from '../../src/personal/semantic';
 import { FoundFile, importFound } from '../../src/personal/found-import';
 import { Settings } from '../../src/personal/settings';
@@ -11,8 +12,8 @@ import {
   basisOf,
   boardFits,
   identify,
+  factsOf,
   runWork,
-  titleKey,
   type WorkDeps,
 } from '../../src/personal/work';
 import { batchTimes, WorkSettings, worthReading } from '../../src/personal/work-settings';
@@ -211,6 +212,40 @@ const go = (c: { port: CodexPort }, scheduled = false, over: Partial<WorkDeps> =
     ...over,
   });
 const seen = () => work.openings(o.handle, o.userId);
+/** What the button "I applied" sends. */
+const apply = (title: string, url: string | null, employer = 'Hazel Example') =>
+  ledger.recordActivity(
+    o.handle,
+    o.userId,
+    RecordActivityInput.parse({
+      idempotency_key: `ui-applied-${title}-${url}`.replace(/[^\w-]+/g, '-').slice(0, 100),
+      status: 'recorded',
+      classification: { type: 'employment', variant: 'primary' },
+      kind: 'application',
+      new_organization: { display_name: employer },
+      new_opportunity: { role_title: title, url },
+      duplicate_decision: { confirm_new: true },
+      facts: {
+        occurred: { precision: 'date', date: now().toISOString().slice(0, 10), zone: 'UTC' },
+        result: 'submitted',
+        method: 'online',
+        mode: 'personal',
+        authorization_ref: null,
+        role_title: title,
+        posting_url: url,
+        contact: { organization_name: employer },
+        terms: null,
+        acceptance_description: null,
+        private_note: null,
+      },
+    }),
+  );
+const takeBack = (r: { activity_id: string; revision: number }) =>
+  ledger.voidActivity(o.handle, o.userId, r.activity_id, {
+    idempotency_key: `ui-void-${r.activity_id}`,
+    expected_revision: r.revision,
+    reason: 'a mistake',
+  });
 const later = (hours: number) => (clock = new Date(clock.getTime() + hours * 3_600_000));
 
 describe('a pass', () => {
@@ -660,10 +695,216 @@ describe('a pass', () => {
     expect(await seen()).toMatchObject([{ state: 'ranked' }]);
   });
 
+  describe('postings that go by one name', () => {
+    const board = (n: number) => `https://job-boards.greenhouse.io/hazelexample/jobs/${n}`;
+    const on = (title: string, url: string, n: number | null) => ({
+      linkedin: [page(url)],
+      indeed: [],
+      read: () => ({
+        listing: listing({ title, same_opening: n ? [board(n)] : [] }),
+        pages: [page(url), ...(n ? [page(board(n))] : [])],
+      }),
+    });
+    const other = LI.replace('7001', '7002');
+
+    it('are two when the board of the employer gave them two numbers, whatever was applied to', async () => {
+      await apply('Software Engineer (Payments)', board(41));
+      const c = codex(on('Software Engineer (Infrastructure)', LI, 42));
+      await go(c);
+      expect(c.asked).toContain('assess');
+      expect(await seen()).toMatchObject([
+        { key: 'greenhouse:hazelexample/42', state: 'ranked', maybe_same: [] },
+      ]);
+      // Also when the title is the very same.
+      later(24);
+      await go(codex(on('Software Engineer (Payments)', other, 43)));
+      const same = (await seen()).find((x) => x.key === 'greenhouse:hazelexample/43');
+      expect(same).toMatchObject({ state: 'ranked', maybe_same: [] });
+    });
+
+    it('stay in view as possible duplicates when no number tells', async () => {
+      const a = await apply('Software Engineer (Payments)', other);
+      await go(codex(on('Software Engineer', LI, null)));
+      expect(await seen()).toMatchObject([{ state: 'ranked', maybe_same: [{ applied: true }] }]);
+      await takeBack(a);
+      expect(await seen()).toMatchObject([{ state: 'ranked', maybe_same: [] }]);
+    });
+
+    it('are two on one site that numbered them twice, and say so of each other', async () => {
+      await go(
+        codex({
+          linkedin: [page(LI), page(other)],
+          indeed: [],
+          read: () => ({ listing: listing(), pages: [page(LI), page(other)] }),
+        }),
+      );
+      const all = await seen();
+      expect(all.map((x) => [x.state, x.maybe_same.length])).toEqual([
+        ['ranked', 1],
+        ['ranked', 1],
+      ]);
+    });
+
+    it('are one when the number was applied to on either site, until that is taken back', async () => {
+      const a = await apply('Tools Engineer', LI);
+      const c = codex({ linkedin: [page(LI)], indeed: [page(IN)] });
+      await go(c);
+      expect(c.asked).not.toContain('assess');
+      expect(await seen()).toMatchObject([{ state: 'applied', recommendation: null }]);
+      expect((await seen())[0]!.also).toHaveLength(1);
+      await takeBack(a);
+      expect(await seen()).toMatchObject([{ state: 'waiting' }]);
+      later(1);
+      await go(c);
+      expect(await seen()).toMatchObject([{ state: 'ranked' }]);
+    });
+
+    it('are read again when an earlier version had put one away by its title', async () => {
+      const c = codex({ linkedin: [page(LI)], indeed: [] });
+      await work.keepFound(
+        o.handle,
+        o.userId,
+        [{ key: 'linkedin:7001', site: 'linkedin', url: LI, title: 'Tools Engineer', snippet: '' }],
+        () => true,
+        now(),
+      );
+      await work.settleListing(
+        o.handle,
+        o.userId,
+        'linkedin:7001',
+        { state: 'read', listing: listing(), same_as: 'applied:linkedin:7001', again: now() },
+        now(),
+      );
+      await go(c);
+      expect(await seen()).toMatchObject([{ key: 'linkedin:7001', state: 'ranked' }]);
+    });
+  });
+
+  describe('a posting that changes', () => {
+    const with_ = (over: Partial<Listing>, w: World = {}) =>
+      codex({
+        linkedin: [page(LI)],
+        indeed: [],
+        read: () => ({ listing: listing(over), pages: [page(LI), page(IN)] }),
+        ...w,
+      });
+    const ON_CALL = ['Open to residents of any state.', 'You will join the on-call rotation.'];
+
+    it('loses what was said of it, and is assessed again', async () => {
+      await go(with_({}));
+      expect(await seen()).toMatchObject([{ recommendation: 'pursue', changed: false }]);
+      later(24 * 6);
+      // Title, pay, workplace and employer are as before. The assessment fails.
+      const c = with_({ terms: ON_CALL });
+      const run = c.port.run;
+      c.port.run = async (r) =>
+        r.search ? run(r) : (c.asked.push('assess'), { ok: false, reason: 'timeout' });
+      await go(c);
+      expect(c.asked).toContain('assess');
+      const pending = {
+        state: 'waiting',
+        changed: true,
+        recommendation: null,
+        score: null,
+        assessed_at: null,
+        body: null,
+      };
+      expect(await seen()).toMatchObject([pending]);
+      later(24);
+      await go(with_({ terms: ON_CALL }));
+      const [after] = await seen();
+      expect(after).toMatchObject({ changed: false });
+      expect(after!.recommendation).not.toBe('pursue');
+    });
+
+    it('is noticed when it is on two sites', async () => {
+      await go(with_({}, { indeed: [page(IN)] }));
+      expect(await seen()).toHaveLength(1);
+      later(24 * 6);
+      const c = with_({ terms: ON_CALL }, { indeed: [page(IN)] });
+      await go(c);
+      expect(c.asked).toContain('assess');
+      const all = await seen();
+      expect(all).toHaveLength(1);
+      expect(all[0]!.recommendation).not.toBe('pursue');
+    });
+
+    it('is the same when only case, points and order differ', async () => {
+      await go(with_({}));
+      later(24 * 6);
+      const { duties, required } = listing();
+      const c = with_({
+        duties: [...duties].reverse(),
+        required: required.map((x) => x.toUpperCase().replace(/\.$/, '')),
+      });
+      await go(c);
+      expect(c.asked).toContain('read');
+      expect(c.asked).not.toContain('assess');
+      for (const over of [
+        { duties: [...duties, 'Carry a pager.'] },
+        { required: [] },
+        { terms: ON_CALL },
+        { location: 'Dayton, OH' },
+      ])
+        expect(factsOf(listing(over))).not.toBe(factsOf(listing()));
+    });
+  });
+
+  it('knows an application to a posting that no search gave a number, and forgets it when taken back', async () => {
+    const url = 'https://careers.hazel.example/jobs/tools-engineer/';
+    const { id } = await leads.createLead(
+      o.handle,
+      o.userId,
+      {
+        request_key: 'm1',
+        label: 'Tools Engineer (Hazel Example)',
+        context: {
+          type: 'employment',
+          variant: 'primary',
+          engagement: 'employee',
+          channel: 'direct',
+        },
+        source: { role: 'unknown', url },
+      },
+      { now },
+    );
+    const [source] = (await leads.getLead(o.handle, o.userId, id, { now })).sources;
+    await leads.observe(
+      o.handle,
+      o.userId,
+      source!.id,
+      {
+        request_key: 'm2',
+        method: 'search',
+        text: 'Tools Engineer\nCompany: Hazel Example\nWorkplace type: remote',
+        observed_at: now().toISOString(),
+      },
+      { now },
+    );
+    const c = codex({});
+    await go(c);
+    const [before] = await seen();
+    expect(before).toMatchObject({ key: null, state: 'ranked' });
+    const asked = c.asked.length;
+    const a = await apply('Tools Engineer', before!.url);
+    expect(await seen()).toMatchObject([{ state: 'applied' }]);
+    // An evaluation from in between says "submitted", and that is over when it is taken back.
+    const day = now().toISOString().slice(0, 10);
+    await leads.evaluate(o.handle, o.userId, id, day, { now });
+    await takeBack(a);
+    expect(await seen()).toEqual([before]);
+    expect(c.asked).toHaveLength(asked);
+  });
+
   describe('how an employer can be reached', () => {
     const nothing = { value: null, pages: [] };
     const own = 'https://hazel.example/contact';
-    const applied = async (employer: string, title: string, contact: object = {}) => {
+    const applied = async (
+      employer: string,
+      title: string,
+      contact: object = {},
+      site = 'hazel.example',
+    ) => {
       // As the page does it: an employer that is on record is taken from there.
       const [org] = await ledger.listOrganizations(o.handle, o.userId, employer);
       return ledger.recordActivity(o.handle, o.userId, {
@@ -671,7 +912,7 @@ describe('a pass', () => {
         classification: { type: 'employment', variant: 'primary' },
         kind: 'application',
         ...(org ? { organization_id: org.id } : { new_organization: { display_name: employer } }),
-        new_opportunity: { role_title: title, url: `https://hazel.example/jobs/${title.length}` },
+        new_opportunity: { role_title: title, url: `https://${site}/jobs/${title.length}` },
         duplicate_decision: { confirm_new: true },
         facts: {
           occurred: { precision: 'date', date: now().toISOString().slice(0, 10), zone: 'UTC' },
@@ -803,6 +1044,35 @@ describe('a pass', () => {
       const b = await applied('Hazel Example', 'Backend Engineer');
       await go(c, true);
       expect(await newest(b.activity_id)).toMatchObject({ phone: '(555) 201-3000' });
+    });
+
+    it('is never written down for another employer of the same name', async () => {
+      const c = codex({ linkedin: [page(LI)], indeed: [page(IN)], contact: hazel });
+      await go(c, true);
+      const a = await applied('Hazel Inc.', 'Tools Engineer');
+      await go(c, true);
+      // The second one is at another domain, and nobody can say how it is reached.
+      c.port.run = async () => ({
+        ok: true,
+        reply: { ...hazel.reply, domain: null, phone: nothing, address: nothing },
+        usage: null,
+        pages: [],
+      });
+      const b = await applied('Hazel LLC', 'Data Engineer', {}, 'hazel-tools.example');
+      await go(c, true);
+      await go(c, true);
+      const contactOf = async (id: string) =>
+        (await facts(id)).sort((x, y) => x.revision - y.revision).at(-1)!.facts.contact;
+      expect(await contactOf(a.activity_id)).toMatchObject({ city: 'Dayton' });
+      expect(await facts(b.activity_id)).toHaveLength(1);
+      expect((await contactOf(b.activity_id)).city ?? null).toBeNull();
+      const orgs = await ledger.listOrganizations(o.handle, o.userId, 'Hazel');
+      expect(orgs).toHaveLength(2);
+      const log = await work.applicationsSince(o.handle, o.userId, '2000-01-01');
+      expect(log.map((x) => [x.employer, x.known.phone, x.known.city]).sort()).toEqual([
+        ['Hazel Inc.', '(555) 201-3000', 'Dayton'],
+        ['Hazel LLC', null, null],
+      ]);
     });
 
     it('is left blank when nobody says it, and is not asked about without end', async () => {
@@ -994,7 +1264,8 @@ describe('the start of a batch', () => {
 
 describe('telling postings apart', () => {
   it('compares titles without what a site adds, and boards by the name of the employer', () => {
-    expect(titleKey('Sr. Backend Engineer (Remote, US)')).toBe('senior backend engineer');
+    expect(titleKey('Sr. Backend Engineer (Remote, U.S.)')).toBe('senior backend engineer');
+    expect(titleKey('Engineer (Payments)')).not.toBe(titleKey('Engineer (Infrastructure)'));
     expect(boardFits('hazelexample', 'Hazel Example, Inc.')).toBe(true);
     expect(boardFits('thinkhazel', 'Hazel')).toBe(true);
     expect(boardFits('oak', 'Hazel Example')).toBe(false);

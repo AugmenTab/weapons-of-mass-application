@@ -13,7 +13,7 @@ export const DECISION_SCHEMA = 'woma.decision/1';
  * 8: a link on the employer's own site to one posting vouches for that posting.
  * Earlier decisions are shown as they were made. They are not computed again.
  */
-export const DECISION_RULESET = 'verification/8';
+export const DECISION_RULESET = 'verification/9';
 
 /**
  * `verified`: eligible, and every check stands for now. `hold`: the same, but the way to apply is

@@ -58,7 +58,10 @@ export const staleFrom = (d: Dossier, s: Standard): string =>
     s.max_age_days,
   );
 
-/** Whether somebody else's page shows who this is: it names the employer and its own domain. */
+/**
+ * Whether somebody else's page shows who this is: it names the employer and its own domain. Only a
+ * page that was read to its end counts, as for everything else that speaks for having read enough.
+ */
 export function identified(d: Dossier): boolean {
   const plain = (t: string) =>
     ` ${nameKey(t)
@@ -69,6 +72,7 @@ export function identified(d: Dossier): boolean {
     const s = d.sources.find((x) => x.id === q.source);
     return (
       s?.ok === true &&
+      s.read_in_full &&
       INDEPENDENT.includes(s.publisher) &&
       s.names_domain &&
       plain(q.quote).includes(name)
@@ -182,13 +186,23 @@ export function assess(
   if (ownPages.length < standard.employer_pages) say(missing, 'few_employer_pages', null);
   if (others.size < standard.independent_publishers) say(missing, 'few_independent_pages', null);
   if (!identified(d)) say(missing, 'identity_not_shown', null);
-  if (
-    d.employer.parent &&
-    !d.statements.some(
-      (s) => s.entity === 'parent' && (s.subject === 'business' || s.subject === 'purpose'),
-    )
-  )
-    say(missing, 'parent_not_read', 'ownership');
+  if (d.employer.parent) {
+    const about = d.statements.flatMap((s, i) =>
+      s.entity === 'parent' && (s.subject === 'business' || s.subject === 'purpose') ? [i] : [],
+    );
+    const says = about.some((i) => {
+      const s = d.statements[i]!;
+      return (
+        s.says === 'does' &&
+        s.standing !== 'alleged' &&
+        s.period === 'current' &&
+        (s.weight === 'central' || s.weight === 'material') &&
+        read.some((x) => x.id === s.source)
+      );
+    });
+    // What was found and does not settle it is named, so that it can be looked at.
+    if (!says) say(missing, 'parent_not_read', 'ownership', about);
+  }
   const met = (n: Need): boolean => {
     const stated = d.statements.some((s) => {
       const from = read.find((x) => x.id === s.source);
@@ -206,13 +220,22 @@ export function assess(
       );
     });
     if (stated && n.by === 'statement') return true;
-    const pages = n.pages.every((p) =>
-      read.some((s) => p.publishers.includes(s.publisher) && p.kinds.includes(s.kind)),
-    );
     if (n.by === 'statement') return false;
-    // Somebody has to have asked the question of those pages, whatever they answered.
-    const look = d.looks.find((l) => l.subject === n.subject);
-    return pages && look !== undefined && look.result !== 'not_reached';
+    // Somebody has to have asked the question of those very pages and got a whole answer, also where
+    // that is silence. What another page says, or what a page says in part, settles nothing for them.
+    const answers = (id: string) =>
+      d.looks
+        .filter((l) => l.subject === n.subject && l.sources?.includes(id))
+        .map((l) => l.result);
+    return n.pages.every((p) => {
+      const those = read
+        .filter((s) => p.publishers.includes(s.publisher) && p.kinds.includes(s.kind))
+        .map((s) => answers(s.id));
+      return (
+        !those.some((a) => a.includes('partly')) &&
+        those.some((a) => a.length > 0 && a.every((r) => r === 'described' || r === 'silent'))
+      );
+    });
   };
   for (const n of rule.needs) if (!met(n)) say(missing, 'not_covered', n.subject);
 

@@ -211,6 +211,42 @@ describe('insufficient: finding nothing is no result by itself', () => {
     ]);
     expect(missing(dossier([say()]))).toEqual(['not_covered:personal_data']);
   });
+  it('when a required page answered in part, or another page is the one that answered', () => {
+    const d = dossier();
+    const record = (
+      ...looks: [result: 'described' | 'partly' | 'silent' | 'not_reached', ids?: string[]][]
+    ) => ({
+      ...d,
+      looks: [
+        ...d.looks.filter((l) => l.subject !== 'record'),
+        ...looks.map(([result, sources]) => ({
+          subject: 'record' as const,
+          result,
+          note: '',
+          ...(sources ? { sources } : {}),
+        })),
+      ],
+    });
+    const open = ['not_covered:record'];
+    expect(missing(record(['partly', ['s3', 's4']]))).toEqual(open);
+    expect(missing(record(['silent', ['s3']], ['partly', ['s4']]))).toEqual(open);
+    // The employer's own pages are not where such a record would stand.
+    expect(missing(record(['described', ['s1', 's2']]))).toEqual(open);
+    expect(missing(record(['described', ['s1']], ['not_reached', ['s3', 's4']]))).toEqual(open);
+    // A dossier from before this was kept does not say which pages it means.
+    expect(missing(record(['silent']))).toEqual(open);
+    expect(go(record(['silent', ['s3']], ['not_reached', ['s4']])).result).toBe('adequate');
+  });
+  it('when the page that shows who it is was not read to its end', () => {
+    const d = without('s3');
+    d.sources.push(
+      { ...d.sources[3]!, id: 's5', final_url: 'https://works.example/other' },
+      { ...d.sources[3]!, id: 's6', final_url: 'https://third.example/other' },
+    );
+    d.looks[2] = { ...d.looks[2]!, sources: ['s4', 's5', 's6'] };
+    expect(identified(d)).toBe(false);
+    expect(missing(d)).toEqual(['identity_not_shown']);
+  });
   it('when two pages come from one publisher', () => {
     const d = dossier();
     d.sources[2] = { ...d.sources[2]!, final_url: 'https://en.works.example/juniper' };
@@ -240,8 +276,27 @@ describe('insufficient: finding nothing is no result by itself', () => {
     const d = dossier();
     const owned = { ...d, employer: { ...d.employer, parent: 'Birch' } };
     expect(missing(owned)).toEqual(['parent_not_read:ownership']);
-    const looked = [...owned.statements, say({ entity: 'parent', field: 'investment' })];
-    expect(go({ ...owned, statements: looked }).result).toBe('adequate');
+    const parent = (over: Partial<Statement> = {}) => ({
+      ...owned,
+      statements: [...owned.statements, say({ entity: 'parent', field: 'investment', ...over })],
+    });
+    expect(go(parent()).result).toBe('adequate');
+    for (const over of [
+      { period: 'historical' },
+      { period: 'unresolved' },
+      { says: 'unclear' },
+      { standing: 'alleged' },
+      { weight: 'unclear' },
+      { period: 'historical', says: 'unclear' },
+    ] as const) {
+      expect(missing(parent(over))).toEqual(['parent_not_read:ownership']);
+      // What was found is named, and does not vanish because it settles nothing.
+      expect(go(parent(over)).missing[0]!.statements).toEqual([2]);
+    }
+    const cut = parent({ source: 's5' });
+    cut.sources = [...cut.sources, { ...cut.sources[0]!, id: 's5' }];
+    expect(go(cut).result).toBe('adequate');
+    expect(missing(without('s5', cut))).toEqual(['parent_not_read:ownership']);
   });
   it('when it is old, not yet made, read by somebody else, or for a principle without a standard', () => {
     expect(missing(dossier(), standard(), '2027-03-20')).toEqual(['out_of_date']);
