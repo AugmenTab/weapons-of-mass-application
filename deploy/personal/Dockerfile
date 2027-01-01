@@ -51,5 +51,7 @@ RUN install -d -o ${WOMA_UID} -g ${WOMA_GID} -m 700 /woma /woma/config /woma/fil
  && install -d -o ${WOMA_UID} -g ${WOMA_GID} -m 2770 /alerts
 ENV NODE_ENV=production HOME=/tmp \
     PATH=/usr/local/bin:/usr/lib/postgresql/16/bin:/usr/bin:/bin
+# So that a cleanup of unnamed images can tell these from those of something else.
+LABEL project=woma
 WORKDIR /app/packages/db
 USER ${WOMA_UID}:${WOMA_GID}
