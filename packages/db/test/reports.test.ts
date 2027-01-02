@@ -136,9 +136,10 @@ describe('employment history oracle (02-A)', () => {
     ]);
     expect(d.weeks.map((w) => pick(w.metrics!))).toEqual([WEEK_1, WEEK_2, WEEK_3]);
     expect(pick(d.employment!)).toEqual(TOTAL);
-    // G01 is the one undated submission: excluded from every dated total, warned once.
-    expect(d.undated.map((x) => x.organization)).toEqual(['Ginkgo Example']);
-    expect(d.warnings.filter((w) => w.code === 'undated')).toHaveLength(1);
+    // G01 is the one undated submission. It is counted as left out, and not in the report.
+    expect(d.undated).toEqual([]);
+    expect(d.excluded).toEqual([{ reason: 'Undated', count: 1 }]);
+    expect(JSON.stringify(d)).not.toContain('Ginkgo');
     // A02 is a confirmation, never a submission; A04 a rejection independent of A01's period.
     expect(
       d.rows.find((x) => x.organization === 'Acorn Example' && x.kind === 'confirmation')!.category,
@@ -179,7 +180,8 @@ describe('employment history oracle (02-A)', () => {
       ['2026-12-13', '2026-12-13', true],
     ]);
     expect(d.evidence.filter((e) => e.purpose === 'confirmation')).toHaveLength(1);
-    expect(d.warnings.map((w) => w.code)).toContain('partial_week');
+    // Any dates will do. They are no fault of the report.
+    expect(d.warnings.map((w) => w.code)).not.toContain('partial_week');
   });
 
   it('filters intersect; one-record and empty ranges warn plainly', async () => {
@@ -266,22 +268,10 @@ describe('employment history oracle (02-A)', () => {
 });
 
 describe('snapshots and revisions (02-F)', () => {
-  it('a correction makes revision 2; revision 1 stays byte-identical; stale weekly selections are flagged', async () => {
+  it('a correction makes revision 2; revision 1 stays byte-identical', async () => {
     const o = await owner();
     const { ids } = await seedOracle(o, o.root, o.deps);
     const b01 = await ledger.getActivityDetail(o.handle, o.userId, ids.B01!);
-    await reports.selectForWeek(
-      o.handle,
-      o.userId,
-      {
-        week_start: '2026-12-13',
-        activity_id: ids.B01!,
-        revision: b01.activity.revision,
-        reviewed_assisted: false,
-      },
-      'America/Chicago',
-      o.deps,
-    );
     const r1 = await create(o, employment('2026-12-06', '2026-12-26'));
     const stored1 = (
       await env.owner.query('select data_sha256, data from report_snapshots where id = $1', [r1.id])
@@ -315,16 +305,13 @@ describe('snapshots and revisions (02-F)', () => {
       await env.owner.query('select data_sha256, data from report_snapshots where id = $1', [r1.id])
     ).rows[0];
     expect(after1).toEqual(stored1);
-    // The weekly log now flags B01's selection as stale and leaves it out.
-    const weekly = await create(o, {
-      version: 1,
-      request_key: k(),
-      type: 'weekly',
-      start: '2026-12-13',
-      end: '2026-12-19',
-    });
-    expect(weekly.data.rows).toHaveLength(0);
-    expect(weekly.data.warnings.map((w) => w.code)).toContain('stale_selection');
+    // A log prepared now lists it on its new day, with nothing to confirm again.
+    const log = async (start: string, end: string) =>
+      (await create(o, { version: 1, request_key: k(), type: 'weekly', start, end })).data.rows.map(
+        (x) => x.organization,
+      );
+    expect(await log('2026-12-13', '2026-12-19')).not.toContain('Birch, Example');
+    expect(await log('2026-12-12', '2026-12-12')).toEqual(['Acorn Example', 'Birch, Example']);
     // The app role cannot rewrite a snapshot.
     expect(
       await pgErrorMessage(
@@ -393,213 +380,87 @@ describe('snapshots and revisions (02-F)', () => {
   });
 });
 
-describe('weekly work-search log (02-C)', () => {
-  it('a selected action whose linked receipt is missing makes the log incomplete', async () => {
-    const o = await owner();
-    const { ids, links } = await seedOracle(o, o.root, o.deps);
-    const select = async (week: string, id: string) =>
-      reports.selectForWeek(
-        o.handle,
-        o.userId,
-        {
-          week_start: week,
-          activity_id: id,
-          revision: (await ledger.getActivityDetail(o.handle, o.userId, id)).activity.revision,
-          reviewed_assisted: false,
-        },
-        'America/Chicago',
-        o.deps,
-      );
-    const log = (start: string, end: string) =>
-      create(o, { version: 1, request_key: k(), type: 'weekly', start, end } as never);
-    const prepare = (id: string, accept: boolean) =>
-      reports.prepareExport(
-        o.handle,
-        o.userId,
-        id,
-        {
-          request_key: k(),
-          formats: ['pdf'],
-          zip: false,
-          evidence_link_ids: [],
-          accept_incomplete: accept,
-        },
-        o.deps,
-      );
-    const missing = (d: { warnings: Array<{ code: string; message: string }> }) =>
-      d.warnings.filter((w) => w.code === 'attachment_unavailable');
+describe('work-search log (02-C)', () => {
+  const log = (o: Owner, start: string, end: string, over: object = {}) =>
+    create(o, { version: 1, request_key: k(), type: 'weekly', start, end, ...over });
+  const names = (d: ReportData) => d.rows.map((r) => `${r.organization}:${r.kind}`);
 
-    await select('2026-12-06', ids.A01!);
-    const intact = await log('2026-12-06', '2026-12-12');
-    expect(intact.data.incomplete).toBe(false);
-    // A01's receipt sits on the later confirmation A02; its file disappears.
-    const blobs = await env.owner.query(
-      `select b.blob_key from ledger_evidence_links l join ledger_evidence e on e.id = l.evidence_id
-         join ledger_blobs b on b.id = e.blob_id where l.id = $1`,
-      [links.A02.link_id],
-    );
-    unlinkSync(join(o.root, blobs.rows[0].blob_key));
-    const v = await log('2026-12-06', '2026-12-12');
-    expect(v.data.incomplete).toBe(true);
-    expect(v.data.weeks[0]!.selected).toBe(1);
-    expect(v.data.rows).toHaveLength(1);
-    expect(missing(v.data)).toEqual([
-      {
-        code: 'attachment_unavailable',
-        message:
-          'The receipt file for Acorn Example (Backend Engineer) is missing or damaged; it is counted without a receipt.',
-        row_id: v.data.rows[0]!.row_id,
-      },
-    ]);
-    await expect(prepare(v.id, false)).rejects.toMatchObject({
-      code: 'incomplete_needs_decision',
-    });
-    await expect(prepare(v.id, true)).resolves.toMatchObject({ prior: null });
-
-    // Controls: B01 never had a receipt, and A03 is an interview of the affected application,
-    // which is itself not selected in this week.
-    await select('2026-12-13', ids.B01!);
-    await select('2026-12-13', ids.A03!);
-    const next = await log('2026-12-13', '2026-12-19');
-    expect(next.data.weeks[0]!.selected).toBe(2);
-    expect(missing(next.data)).toEqual([]);
-    expect(next.data.incomplete).toBe(false);
-    // The affected application, unselected, leaves its own week's log alone too.
-    await reports.deselectForWeek(o.handle, o.userId, '2026-12-06', ids.A01!);
-    expect(missing((await log('2026-12-06', '2026-12-12')).data)).toEqual([]);
-  });
-
-  it('two reviewed selections against a target of three; nothing is selected automatically', async () => {
+  it('lists what the owner did in any dates, less what they take out; the rest only when ticked', async () => {
     const o = await owner();
     const { ids } = await seedOracle(o, o.root, o.deps);
-    const week = await reports.weekCandidates(o.handle, o.userId, '2026-12-13', 'America/Chicago');
+    const week = await reports.logCandidates(
+      o.handle,
+      o.userId,
+      { start: '2026-12-13', end: '2026-12-19' },
+      'America/Chicago',
+    );
     const state = Object.fromEntries(
       week.candidates.map((c) => [`${c.organization}:${c.kind}`, c.state]),
     );
     expect(state).toMatchObject({
       'Birch, Example:application': 'selectable',
       'Acorn Example:interview': 'selectable',
-      'Cedar Example:application': 'needs_review',
-      'Dogwood Example:application': 'not_creditable',
+      'Cedar Example:application': 'selectable',
+      'Dogwood Example:application': 'needs_review',
       'Acorn Example:outcome': 'not_an_action',
       'Elm Example:attempt': 'not_an_action',
       'Hickory Example:employer_contact': 'selectable',
       'Indigo Example:job_fair': 'selectable',
     });
-    expect(week.candidates.every((c) => !c.selected)).toBe(true);
-    const sel = async (id: string, reviewed = false) => {
-      const det = await ledger.getActivityDetail(o.handle, o.userId, id);
-      return reports.selectForWeek(
-        o.handle,
-        o.userId,
-        {
-          week_start: '2026-12-13',
-          activity_id: id,
-          revision: det.activity.revision,
-          reviewed_assisted: reviewed,
-        },
-        'America/Chicago',
-        o.deps,
-      );
-    };
-    await sel(ids.B01!);
-    await sel(ids.A03!);
-    await expect(sel(ids.D01!)).rejects.toMatchObject({ code: 'not_allowed' });
-    await expect(sel(ids.C01!)).rejects.toThrow(/individually/);
-    await expect(sel(ids.A04!)).rejects.toMatchObject({ code: 'not_allowed' });
-    await reports.addRequirement(o.handle, o.userId, {
-      effective_sunday: '2026-12-06',
-      end_sunday: null,
-      status: 'value',
-      value: 3,
-      note: 'Synthetic target',
-    });
-    const weekly = (
-      await create(o, {
-        version: 1,
-        request_key: k(),
-        type: 'weekly',
-        start: '2026-12-13',
-        end: '2026-12-19',
-        claimant_name: 'Sample Person',
-      })
-    ).data;
-    expect(weekly.rows.map((r) => `${r.organization}:${r.kind}`)).toEqual([
-      'Birch, Example:application',
+    const mine = [
       'Acorn Example:interview',
-    ]);
-    expect(weekly.weeks[0]).toMatchObject({
-      selected: 2,
-      requirement: { status: 'value', value: 3 },
-      difference: 1,
-    });
-    expect(weekly.excluded.find((e) => e.reason === 'Not selected')!.count).toBeGreaterThanOrEqual(
-      2,
+      'Birch, Example:application',
+      'Cedar Example:application',
+      'Hickory Example:employer_contact',
+      'Indigo Example:job_fair',
+    ];
+    const all = (await log(o, '2026-12-13', '2026-12-19', { claimant_name: 'Sample Person' })).data;
+    expect(names(all).sort()).toEqual(mine);
+    expect(all.requirement).toEqual({ status: 'none', value: null });
+    expect(JSON.stringify(all)).not.toMatch(/eligible|certif|complian/i);
+    // Dates across two weeks are one list in order, whole, and no draft.
+    const both = (await log(o, '2026-12-12', '2026-12-16')).data;
+    expect(both.weeks).toEqual([]);
+    expect(both.incomplete).toBe(false);
+    expect(both.rows.map((r) => r.date)).toEqual(both.rows.map((r) => r.date).sort());
+    expect(both.rows.every((r) => r.date >= '2026-12-12' && r.date <= '2026-12-16')).toBe(true);
+    // One taken out, one not recorded as the owner's own ticked. An incoming answer is no search.
+    const chosen = (
+      await log(o, '2026-12-13', '2026-12-19', {
+        leave_out: [ids.B01!],
+        reviewed: [ids.D01!, ids.A04!],
+      })
+    ).data;
+    expect(names(chosen).sort()).toEqual(
+      [...mine.filter((x) => !x.startsWith('Birch')), 'Dogwood Example:application'].sort(),
     );
-    expect(JSON.stringify(weekly)).not.toMatch(/eligible|certif|complian/i);
-    // Unknown, exempt and a change at the following Sunday apply only to their weeks.
-    await reports.addRequirement(o.handle, o.userId, {
-      effective_sunday: '2026-12-13',
-      end_sunday: '2026-12-13',
-      status: 'unknown',
-      value: null,
-      note: null,
-    });
-    let w = (
-      await create(o, {
-        version: 1,
-        request_key: k(),
-        type: 'weekly',
-        start: '2026-12-13',
-        end: '2026-12-26',
-      })
-    ).data;
-    expect(w.weeks.map((x) => [x.requirement!.status, x.difference])).toEqual([
-      ['unknown', null],
-      ['value', 3],
-    ]);
-    await reports.addRequirement(o.handle, o.userId, {
-      effective_sunday: '2026-12-13',
-      end_sunday: '2026-12-13',
-      status: 'exempt',
-      value: null,
-      note: null,
-    });
-    await reports.addRequirement(o.handle, o.userId, {
-      effective_sunday: '2026-12-20',
-      end_sunday: null,
-      status: 'value',
-      value: 5,
-      note: null,
-    });
-    w = (
-      await create(o, {
-        version: 1,
-        request_key: k(),
-        type: 'weekly',
-        start: '2026-12-13',
-        end: '2026-12-26',
-      })
-    ).data;
-    expect(w.weeks.map((x) => [x.requirement!.status, x.requirement!.value, x.difference])).toEqual(
-      [
-        ['exempt', null, null],
-        ['value', 5, 5],
-      ],
-    );
-    expect(await reports.listRequirements(o.handle, o.userId)).toHaveLength(4);
-    // An assisted entry counts only after an individual review.
-    await sel(ids.C01!, true);
-    const w3 = (
-      await create(o, {
-        version: 1,
-        request_key: k(),
-        type: 'weekly',
-        start: '2026-12-13',
-        end: '2026-12-19',
-      })
-    ).data;
-    expect(w3.rows).toHaveLength(3);
+    expect(chosen.excluded).toContainEqual({ reason: 'Left out by you', count: 1 });
+  });
+
+  it('prints the number entered when it is the same in all weeks of the dates', async () => {
+    const o = await owner();
+    const add = (
+      from: string,
+      to: string | null,
+      status: 'value' | 'exempt',
+      value: number | null,
+    ) =>
+      reports.addRequirement(o.handle, o.userId, {
+        effective_sunday: from,
+        end_sunday: to,
+        status,
+        value,
+        note: null,
+      });
+    const over = async (start: string, end: string) => (await log(o, start, end)).data.requirement;
+    await add('2026-12-06', null, 'value', 3);
+    expect(await over('2026-12-15', '2026-12-29')).toEqual({ status: 'value', value: 3 });
+    await add('2026-12-20', null, 'value', 5);
+    expect(await over('2026-12-13', '2026-12-19')).toEqual({ status: 'value', value: 3 });
+    expect(await over('2026-12-13', '2026-12-20')).toEqual({ status: 'varies', value: null });
+    await add('2026-12-13', '2026-12-13', 'exempt', null);
+    expect(await over('2026-12-14', '2026-12-15')).toEqual({ status: 'exempt', value: null });
+    expect(await reports.listRequirements(o.handle, o.userId)).toHaveLength(3);
   });
 
   it('reminders: states from the clock, dedupe, acknowledge and snooze; incomplete-week warning', async () => {
@@ -651,7 +512,7 @@ describe('weekly work-search log (02-C)', () => {
     dash = await reports.dashboard(o.handle, o.userId, 'America/Chicago', { now });
     expect(dash.weeks[0]).toMatchObject({
       week_start: '2026-12-13',
-      selected: 0,
+      done: 0,
       incomplete: true,
     });
     clock = new Date('2026-12-21T18:00:00Z');
@@ -677,7 +538,7 @@ describe('mixed history isolation (02-H)', () => {
     expect(base.data.employment!.supplemental).toBe(1);
     const whole = await create(o, employment('2026-12-06', '2026-12-26'));
     expect(whole.data.employment!.submitted).toBe(6);
-    expect(whole.data.undated).toHaveLength(1);
+    expect(whole.data.undated).toEqual([]);
     void salt;
     await seedMixed(o, o.deps);
     const again = await reports.regenerateReport(o.handle, o.userId, base.id, k(), o.deps);
@@ -735,36 +596,21 @@ describe('mixed history isolation (02-H)', () => {
     expect(JSON.stringify(withTerms)).not.toMatch(/PRIV_/);
   });
 
-  it('cross-scope selections fail: weekly, export evidence and a shared blob', async () => {
+  it('cross-scope selections fail: log, download evidence and a shared blob', async () => {
     const o = await owner();
     const { ids } = await seedOracle(o, o.root, o.deps);
     await seedMixed(o, o.deps);
     const mixed = await (await import('./report-fixture')).activityIds(o, 'mixed-v2');
-    // A commercial activity can never be a weekly selection (also refused by the schema).
-    const b06 = await ledger.getActivityDetail(o.handle, o.userId, mixed.B06!);
-    await expect(
-      reports.selectForWeek(
-        o.handle,
-        o.userId,
-        {
-          week_start: '2026-12-13',
-          activity_id: mixed.B06!,
-          revision: b06.activity.revision,
-          reviewed_assisted: false,
-        },
-        'America/Chicago',
-        o.deps,
-      ),
-    ).rejects.toMatchObject({ code: 'not_allowed' });
-    expect(
-      await pgErrorMessage(
-        o.handle.run((tx) =>
-          tx.execute(
-            `insert into report_selections (tenant_id, user_id, week_start, activity_id, domain, revision, selected_at) values ('${o.id}', '${o.userId}', '2026-12-13', '${mixed.B06}', 'commercial', 1, now())`,
-          ),
-        ),
-      ),
-    ).toMatch(/violates/);
+    // A commercial activity never gets into a log, also when it is named.
+    const named = await create(o, {
+      version: 1,
+      request_key: k(),
+      type: 'weekly',
+      start: '2026-12-01',
+      end: '2026-12-31',
+      reviewed: [mixed.B06!],
+    });
+    expect(named.data.rows.map((r) => r.activity_id)).not.toContain(mixed.B06);
     // The same neutral bytes linked to an employment and a commercial action stay two associations.
     const shared = 'Synthetic neutral file (fictional).\n';
     const emp = await attach(
@@ -803,14 +649,12 @@ describe('mixed history isolation (02-H)', () => {
     expect(linkIds).not.toContain(comShared.link_id);
     for (const forged of [com.link_id, comShared.link_id]) {
       await expect(
-        reports.prepareExport(
+        reports.prepareDownload(
           o.handle,
           o.userId,
           empReport.id,
           {
-            request_key: k(),
-            formats: ['json'],
-            zip: true,
+            format: 'zip',
             evidence_link_ids: [forged],
             accept_incomplete: false,
           },
@@ -830,14 +674,12 @@ describe('mixed history isolation (02-H)', () => {
       [com.link_id, comShared.link_id].sort(),
     );
     await expect(
-      reports.prepareExport(
+      reports.prepareDownload(
         o.handle,
         o.userId,
         comReport.id,
         {
-          request_key: k(),
-          formats: ['json'],
-          zip: true,
+          format: 'zip',
           evidence_link_ids: [emp.link_id],
           accept_incomplete: false,
         },
@@ -984,7 +826,7 @@ describe('late evidence and delayed outcomes (02-B)', () => {
       },
       o.deps,
     );
-    const interview = await ledger.recordActivity(
+    await ledger.recordActivity(
       o.handle,
       o.userId,
       {
@@ -1006,18 +848,6 @@ describe('late evidence and delayed outcomes (02-B)', () => {
     const row = (kind: string) => r.data.rows.find((x) => x.kind === kind)!;
     expect(row('application').address).toBe('https://rowan.example/jobs/3');
     expect(row('interview').address).toBe('https://rowan.example/jobs/3');
-    await reports.selectForWeek(
-      o.handle,
-      o.userId,
-      {
-        week_start: '2026-12-13',
-        activity_id: interview.activity_id,
-        revision: 1,
-        reviewed_assisted: false,
-      },
-      'America/Chicago',
-      o.deps,
-    );
     const weekly = await create(o, {
       version: 1,
       request_key: k(),
@@ -1026,11 +856,22 @@ describe('late evidence and delayed outcomes (02-B)', () => {
       end: '2026-12-19',
     });
     expect(weekly.data.rows.map((x) => [x.kind, x.address])).toEqual([
+      ['application', 'https://rowan.example/jobs/3'],
       ['interview', 'https://rowan.example/jobs/3'],
     ]);
     expect(weekly.data.warnings.map((w) => w.message).join('\n')).not.toMatch(
       /Rowan Example: missing/,
     );
+    // What an agency asks for and nobody filled in is said, and makes no draft of it.
+    expect(
+      weekly.data.warnings.filter((w) => w.code === 'blank_fields').map((w) => w.message),
+    ).toEqual([
+      expect.stringMatching(
+        /^Rowan Example: the phone number and the city, state and ZIP are blank/,
+      ),
+      'Your name is blank.',
+    ]);
+    expect(weekly.data.incomplete).toBe(false);
   });
 
   it('a late receipt, a correction and a later rejection never move the submission', async () => {

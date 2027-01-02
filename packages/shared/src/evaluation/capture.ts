@@ -92,11 +92,15 @@ export function toCapture(
       evidence: cite(a),
     })),
   ];
-  const employer = all('location').map((a) => ({
-    mode: a.mode,
-    residence: a.residence,
-    evidence: cite(a),
-  }));
+  // What only a field of the board says counts here where it speaks against the job. Otherwise it is
+  // a label like any other. Beside a statement about an office it stands against that one, and both
+  // are kept.
+  const attended = all('location').some((a) => a.mode === 'hybrid' || a.mode === 'onsite');
+  const label = (a: Extract<Annotation, { kind: 'location' }>) =>
+    !attended && a.board === true && a.mode === 'remote' && a.residence.rule !== 'outside_us';
+  const employer = all('location')
+    .filter((a) => !label(a))
+    .map((a) => ({ mode: a.mode, residence: a.residence, evidence: cite(a) }));
 
   // Unread passages, no title or a cut-off end mean the text was not fully accounted for, whatever
   // was declared. Both the early screen and the later checks go by this.
@@ -140,7 +144,9 @@ export function toCapture(
     titles: { advertised: title('advertised'), role: title('role') },
     duties: [...duties.values()],
     location: {
-      labels: all('location_badge').map((a) => ({ mode: a.mode, evidence: cite(a) })),
+      labels: [...all('location_badge'), ...all('location').filter(label)]
+        .slice(0, 20)
+        .map((a) => ({ mode: a.mode, evidence: cite(a) })),
       employer,
     },
     absences,

@@ -1,3 +1,4 @@
+import type { ReplyIssue } from './reply';
 /**
  * The inference policy. The only model execution WoMA may ever use is the local Codex CLI signed
  * in with the owner's ChatGPT plan, inside that plan's included usage. There is no other provider,
@@ -35,6 +36,8 @@ export const INFERENCE_REASONS = [
   'cancelled',
   'invalid_result',
   'execution_failed',
+  /** The owner's permission allows no more calls today, in this run, or at all. */
+  'limit_reached',
   /** A worker stopped partway through this operation. */
   'interrupted',
 ] as const;
@@ -104,6 +107,8 @@ export interface InferenceReport {
   elapsed_ms: number;
   /** When it may run again by itself. Null: only after somebody resumes it. */
   next_retry_at: string | null;
+  /** What was wrong with the reply, when there was one. */
+  issues?: ReplyIssue[];
 }
 
 export class InferenceDeniedError extends Error {

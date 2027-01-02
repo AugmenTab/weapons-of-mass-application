@@ -24,7 +24,7 @@ check 'and the project starts again' '0 {"status":200}' "$(dc up -d --no-build >
 fresh
 check 'before a restore there is nothing to turn a schedule on for' '~not at this version' "$(piped admin schedule discovery on </dev/null)"
 # As if both had been turned on all the same.
-dc run --rm -T --entrypoint sh admin -c 'for s in discovery applications; do echo early >/woma/run/schedule-$s; done' </dev/null
+dc run --rm -T --entrypoint sh admin -c 'for s in discovery search applications; do echo early >/woma/run/schedule-$s; done' </dev/null
 check 'both schedules look on' '~discovery ON.*applications ON' "$(admin status | tr -s '\n ' ' ')"
 piped admin restore <"$OUT/archive.wbk" >"$OUT/early.txt" & early=$!
 at_file /woma/run/restoring STOP; holder=$(admin_run)

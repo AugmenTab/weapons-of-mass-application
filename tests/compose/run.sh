@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks deploy/personal the way it is run: real containers, made-up job boards, throwaway projects.
-#   tests/compose/run.sh [basic|sending|crash|recovery|together|upgrade|private|guard ...]
+#   tests/compose/run.sh [basic|sending|crash|recovery|together|upgrade|private|guard|reading ...]
 # One build first. Then the parts side by side, each in projects of its own (woma-ct-<this run>-*).
 # Ends with 0 only when every part that was asked for ran to its end and passed something.
 set -uo pipefail
@@ -12,7 +12,7 @@ WOMA_CT_LOGS=${WOMA_CT_LOGS:-$(mktemp -d)}
 WOMA_CT_IMAGE=woma-ct-$WOMA_CT_RUN
 export WOMA_CT_RUN WOMA_CT_BASE WOMA_CT_LOGS WOMA_CT_IMAGE
 mkdir -p "$WOMA_CT_LOGS"
-parts=("$@"); ((${#parts[@]})) || parts=(basic sending crash recovery together upgrade private guard)
+parts=("$@"); ((${#parts[@]})) || parts=(basic sending crash recovery together upgrade private guard reading)
 if docker image inspect "$WOMA_CT_IMAGE" >/dev/null 2>&1; then echo "$WOMA_CT_IMAGE is there already"; exit 1; fi
 docker build -q -t "$WOMA_CT_IMAGE" -f ../../deploy/personal/Dockerfile ../.. >"$WOMA_CT_LOGS/build.log" 2>&1 ||
   { cat "$WOMA_CT_LOGS/build.log"; exit 1; }

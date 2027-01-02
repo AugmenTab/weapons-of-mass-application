@@ -14,6 +14,7 @@ settings 00:01 | piped admin set-settings >/dev/null
 probe signin >/dev/null; probe profile >/dev/null; ids=$(probe record)
 a=$(sed -E 's/.*"activity_id":"([^"]+).*/\1/' <<<"$ids"); e=$(sed -E 's/.*"evidence_id":"([^"]+).*/\1/' <<<"$ids")
 kept=$(probe kept "$a" "$e"); probe grant >/dev/null; pass
+dc run --rm -T evaluation allow --no-credits --reload-off --calls 4 --per-day 4 --days 1 --model m-1 </dev/null >/dev/null
 probe set '{"more":[6],"answer":"cut"}' >/dev/null; pass
 check 'one was received and one is unclear' '~"attempts":\["reserved>sending>acknowledged","reserved>sending>unknown"\]' "$(probe show)"
 
@@ -63,9 +64,10 @@ check 'started over in an empty project, it goes through' '~Stop is ON, and ever
 dc up -d --no-build >/dev/null; probe signin >/dev/null
 check 'the entry has its id and the PDF its bytes' "$kept" "$(probe kept "$a" "$e")"
 check 'attempts, receipts and the unclear one are as they were, and no permission is' "$(sed 's/"grant":true/"grant":false/' <<<"$shown")" "$(probe show)"
+check 'nor may Codex read, until the owner says so again' 'restored' "$(sql 'select ended_because from inference_permissions')"
 check 'every earlier session is over' 1 "$(sql 'select count(*) from sessions')"
 check 'status says so' '~stop +ON.*may be sent +0 standing permission, 0 unused' "$(admin status | tr '\n' ' ')"
-check 'both schedules are off' '~discovery off.*applications off' "$(admin status | tr -s '\n ' ' ')"
+check 'all schedules are off' '~discovery off.*search off.*applications off' "$(admin status | tr -s '\n ' ' ')"
 check 'and with stop on nothing is sent' '~stop flag' "$(dc run --rm -T applications auto </dev/null)"
 
 # --- what was sent after the backup is recorded by the owner, then sending may go on

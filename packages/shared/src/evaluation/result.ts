@@ -1,4 +1,4 @@
-import type { SectionName } from '../owner-profile/contract';
+import type { SectionName, Workplace } from '../owner-profile/contract';
 import type { SourceDecision } from '../screening/screen';
 import type { SkippedCheck } from './input';
 import type { WorkflowFact } from './extraction';
@@ -13,6 +13,14 @@ export const EVALUATION_SCHEMA = 'woma.evaluation/1';
  * 5: readings by fixed rules count while the rules still give them. They never lift what the owner
  *    checked, and hold no longer than their text. Nothing of something is within every limit.
  * 6: conditions in a title are read like any others, and a title that is not understood is unread.
+ * 7: ranked workplaces and cities, writing by hand, forbidden AI tools, gaps and standing count,
+ *    where the owner set a rule for them. Without one, everything is as in 6.
+ * 8: the fixed rules read whole sentences and the fields of a board (`posting-forms/3`).
+ * 9: what a model read counts beside the rules, while its words still pass every check made here.
+ * 10: a skill is known by its other names, and years that are firmly demanded and clearly not there
+ *    reject, whatever is said about gaps, unless agents do the work.
+ * 11: a skill is known behind praise and size, an office abroad is one also when no way of working is
+ *    named, and what a model read more fully in a field of the board stands for that field.
  */
 export type EvaluationRuleset =
   | 'evaluation/1'
@@ -20,11 +28,18 @@ export type EvaluationRuleset =
   | 'evaluation/3'
   | 'evaluation/4'
   | 'evaluation/5'
-  | 'evaluation/6';
-export const EVALUATION_RULESET = 'evaluation/6' satisfies EvaluationRuleset;
+  | 'evaluation/6'
+  | 'evaluation/7'
+  | 'evaluation/8'
+  | 'evaluation/9'
+  | 'evaluation/10'
+  | 'evaluation/11';
+export const EVALUATION_RULESET = 'evaluation/11' satisfies EvaluationRuleset;
 /** Whether a ruleset has what the numbered one introduced. */
-export const since = (ruleset: EvaluationRuleset, n: 2 | 3 | 4 | 5): boolean =>
-  Number(ruleset.split('/')[1]) >= n;
+export const since = (
+  ruleset: EvaluationRuleset,
+  n: 2 | 3 | 4 | 5 | 7 | 8 | 9 | 10 | 11,
+): boolean => Number(ruleset.split('/')[1]) >= n;
 
 export type Dimension =
   'eligibility' | 'daily_work' | 'workload' | 'terms' | 'compensation' | 'principles' | 'evidence';
@@ -67,7 +82,7 @@ export interface SourceEvaluation {
   screening: SourceDecision | null;
   /** Null when no check past the early screen ran. */
   requirements: RequirementResult | null;
-  workflow: Record<WorkflowFact, 'yes' | 'no' | 'unclear' | 'unknown'> | null;
+  workflow: Partial<Record<WorkflowFact, 'yes' | 'no' | 'unclear' | 'unknown'>> | null;
   findings: Finding[];
   skipped: SkippedCheck[];
   action: Action;
@@ -93,7 +108,12 @@ export interface EvaluationResult {
   sources: SourceEvaluation[];
   /** Separate from the action: a repeat keeps its own reasons and is only not acted on again. */
   duplicate: { kind: 'submitted' | 'other_lead'; reference: string } | null;
-  priority: { level: 'higher' | 'normal' | 'lower' | 'none'; because: string[] };
+  priority: {
+    level: 'higher' | 'normal' | 'lower' | 'none';
+    because: string[];
+    /** The best way of working on offer that the owner accepts. Lower `order` is better. */
+    place?: { mode: Workplace; city: string | null; order: number };
+  };
   /** At most one question, the one whose answer could change the action. Never sent. */
   question: { code: string; subject: string | null } | null;
   missing_approvals: SectionName[];

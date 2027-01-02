@@ -201,7 +201,13 @@ async function seedDecision(
   deps: { now: () => Date },
 ) {
   const lead = await addLead(o, deps);
+  // Today's code asks whether the owner turned it down. An empty stand-in answers.
+  await pool.query(
+    `create table posting_rejections (id uuid, tenant_id uuid, user_id uuid, lead_id uuid, withdrawn_at timestamptz);
+     grant select on posting_rejections to wma_app`,
+  );
   const e = await leads.evaluate(o.handle, o.userId, lead.id, '2026-12-21', deps);
+  await pool.query('drop table posting_rejections');
   // Through SQL, because today's code knows newer columns.
   const { rows } = await pool.query<{ id: string }>(
     `insert into verification_decisions (tenant_id, user_id, lead_id, evaluation_id, number, input, input_sha256, result, result_sha256)
@@ -371,7 +377,7 @@ describe('upgrade of an instance already in use', () => {
             unsupported_ruleset: 'verification/1',
           });
           const next = await verification.verify(handle, user.id, old1.lead, deps);
-          expect([next.number, next.result.ruleset]).toEqual([2, 'verification/7']);
+          expect([next.number, next.result.ruleset]).toEqual([2, 'verification/9']);
         }
         await db.close();
       } finally {

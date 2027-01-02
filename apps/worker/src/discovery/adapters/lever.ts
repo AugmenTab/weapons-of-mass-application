@@ -1,7 +1,7 @@
 import { Candidate } from '@wma/shared';
 import { boardApiUrl, boardPublicUrl } from '@wma/discovery';
 import { z } from 'zod';
-import { eitherText, htmlToText, toIso } from '../text';
+import { eitherText, hasWords, htmlToText, toIso } from '../text';
 import type { SourceAdapter } from '../types';
 import { readRows, sweepBoards } from './board';
 
@@ -46,6 +46,13 @@ export const leverAdapter: SourceAdapter = {
         const p = Posting.parse(row);
         // Sections and a footer around a missing description do not make up for it.
         const main = eitherText(p.descriptionPlain, p.description);
+        // Unless Lever says that there is none, in both of its fields, and the employer wrote the
+        // posting as named sections. A field that is left out says nothing, and one section is a footer.
+        const sections = (p.lists ?? []).filter(
+          (l) => hasWords(l.text ?? '') && hasWords(htmlToText(l.content ?? '')),
+        );
+        const inSections =
+          p.descriptionPlain === '' && p.description === '' && sections.length >= 2;
         const description = [
           main,
           ...(p.lists ?? []).map((l) =>
@@ -64,7 +71,7 @@ export const leverAdapter: SourceAdapter = {
           url: p.hostedUrl ?? `${boardPublicUrl('lever', board.boardSlug, board.region)}/${p.id}`,
           ats: 'lever',
           atsJobId: p.id.toLowerCase(),
-          description: main ? description : null,
+          description: main || inSections ? description : null,
           location: p.categories?.location ?? null,
           postedAt: toIso(p.createdAt),
           raw: { pay: p.salaryRange ?? null, workplaceType: p.workplaceType ?? null },

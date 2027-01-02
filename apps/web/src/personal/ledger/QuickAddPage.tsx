@@ -9,6 +9,7 @@ import {
 } from '@wma/shared';
 import { ApiError, errorMessage } from '../../api';
 import { usePersonalSession } from '../PersonalLayout';
+import { todayIn } from '../reports/period';
 import { fieldIssues, ledgerApi, newRequestKey, type Organization } from './api';
 import {
   KIND_LABEL,
@@ -29,8 +30,6 @@ interface Candidate {
   organization: string | null;
   reason: 'same_posting' | 'same_employer_and_title';
 }
-
-const today = () => new Date().toISOString().slice(0, 10);
 
 /**
  * One compact screen. Defaults: a job application, done by me. Only the fields that apply to the
@@ -72,10 +71,13 @@ export function QuickAddPage() {
   const [label, setLabel] = useState('');
   const [url, setUrl] = useState('');
   const [dateMode, setDateMode] = useState<'date' | 'time' | 'unknown'>('date');
-  const [date, setDate] = useState(today());
+  const [date, setDate] = useState(() => todayIn(zone));
   const [time, setTime] = useState('');
   const [result, setResult] = useState('');
-  const [method, setMethod] = useState('online');
+  const [method, setMethod] = useState(() =>
+    // How an interview was held is asked and not assumed: the work-search log says it.
+    params.get('kind') === 'interview' ? 'unknown' : 'online',
+  );
   const [mode, setMode] = useState('personal');
   const [authRef, setAuthRef] = useState('');
   const [contact, setContact] = useState<Record<string, string>>({});

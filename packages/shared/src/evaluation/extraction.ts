@@ -1,7 +1,14 @@
 import { z } from 'zod';
 import { OpportunityType, OpportunityVariant, UsState } from '../ledger';
 import { DayDate, PartialDate } from '../owner-profile/dates';
-import { Channel, Money, PayBasis, PayPeriod, WorkloadLimit } from '../owner-profile/contract';
+import {
+  Channel,
+  City,
+  Money,
+  PayBasis,
+  PayPeriod,
+  WorkloadLimit,
+} from '../owner-profile/contract';
 import {
   DutyKind,
   PartyRole,
@@ -47,6 +54,8 @@ export const WorkflowFact = z.enum([
   'agent_implementation',
   'delegation_permitted',
   'independent_repair',
+  /** The work itself may not use AI tools. Rules for the application or interview are not this. */
+  'ai_forbidden',
 ]);
 export type WorkflowFact = z.infer<typeof WorkflowFact>;
 
@@ -120,6 +129,8 @@ export const RequirementTest = z.discriminatedUnion('test', [
     competency: short,
     level: z.enum(['familiar', 'proficient', 'independent']),
   }),
+  /** Wanting to learn something. It asks for no knowledge of it. */
+  z.strictObject({ test: z.literal('interest'), competency: short }),
   z.strictObject({
     test: z.literal('education'),
     level: z.enum(['secondary', 'associate', 'bachelor', 'master', 'doctorate']),
@@ -141,6 +152,8 @@ export const RequirementTest = z.discriminatedUnion('test', [
     /** Must be allowed to work, or must not need sponsorship. */
     what: z.enum(['work_authorization', 'no_sponsorship', 'citizenship']),
   }),
+  /** A standing that is no credential: being able to get a clearance, or having served. */
+  z.strictObject({ test: z.literal('status'), what: z.enum(['clearance_obtainable', 'veteran']) }),
   z.strictObject({ test: z.literal('other'), summary: short }),
 ]);
 export type RequirementTest = z.infer<typeof RequirementTest>;
@@ -184,7 +197,23 @@ export const Annotation = z.discriminatedUnion('kind', [
     cadence: Cadence,
   }),
   z.strictObject({ ...base, kind: z.literal('location_badge'), mode: WorkMode }),
-  z.strictObject({ ...base, kind: z.literal('location'), mode: WorkMode, residence: Residence }),
+  z.strictObject({
+    ...base,
+    kind: z.literal('location'),
+    mode: WorkMode,
+    residence: Residence,
+    /** Where the office is. A state is null when the text does not make it certain. */
+    offices: z
+      .array(City.extend({ state: UsState.nullable() }))
+      .min(1)
+      .max(50)
+      .optional(),
+    /** The text offers this as one of several ways to choose from. */
+    option: z.literal(true).optional(),
+    /** Only a field of the board says it. That can speak against a job, and never clears one. */
+    board: z.literal(true).optional(),
+  }),
+  z.strictObject({ ...base, kind: z.literal('relocation_help') }),
   z.strictObject({
     ...base,
     kind: z.literal('requirement'),
@@ -269,6 +298,11 @@ export const Extraction = z.strictObject({
   groups: z.array(RequirementGroup).max(50),
   /** Passages the reader looked at and found irrelevant. */
   ignored: z.array(Range).max(400),
+  /**
+   * Passages of which something was lost: a claim that did not pass, or a part of the reply that
+   * could not be used. They stay unread, whatever else cites the same words.
+   */
+  unread: z.array(Range).max(400).optional(),
 });
 export type Extraction = z.infer<typeof Extraction>;
 
@@ -323,6 +357,10 @@ export function checkExtraction(text: string, x: Extraction): ExtractionIssue[] 
   x.ignored.forEach((r, i) => {
     const p = rangeProblem(text, r);
     if (p) add(`ignored.${i}`, p);
+  });
+  x.unread?.forEach((r, i) => {
+    const p = rangeProblem(text, r);
+    if (p) add(`unread.${i}`, p);
   });
   x.groups.forEach((g, i) => claim(g.id, 'group', `groups.${i}.id`));
 
@@ -381,11 +419,22 @@ export function payScope(a: Extract<Annotation, { kind: 'pay' }>): PayScope {
  */
 export function uncoveredPassages(
   text: string,
-  x: Pick<Extraction, 'annotations' | 'ignored'>,
+  x: Pick<Extraction, 'annotations' | 'ignored' | 'unread'>,
 ): Range[] {
-  const covered = [...x.annotations.flatMap((a) => a.evidence), ...x.ignored].sort(
-    (a, b) => a.start - b.start,
-  );
+  const covered = (x.unread ?? [])
+    .reduce(
+      (left, u) =>
+        left.flatMap((r) =>
+          r.end <= u.start || u.end <= r.start
+            ? [r]
+            : [
+                { start: r.start, end: u.start },
+                { start: u.end, end: r.end },
+              ].filter((q) => q.start < q.end),
+        ),
+      [...x.annotations.flatMap((a) => a.evidence), ...x.ignored],
+    )
+    .sort((a, b) => a.start - b.start);
   const out: Range[] = [];
   const gap = (from: number, to: number) => {
     for (const m of text.slice(from, to).matchAll(/[^\r\n]+/g)) {

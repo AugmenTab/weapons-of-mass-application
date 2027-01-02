@@ -11,6 +11,8 @@ Traced from the root `package.json` through `apps/api/src/main.ts`, `apps/worker
 | `apps/worker/src/main.ts` | Constructs the model client, starts pg-boss, registers every job handler and schedule, starts the pending-job dispatcher and optionally the demo forms server. | Exits before constructing anything. A missing or unknown mode exits non-zero. The stop flag wins over any mode. |
 | `apps/worker/src/personal/main.ts` | Added in phase 06. | Not part of Record mode. Starts only with `WMA_MODE=discover`, reads public job interfaces and the pages named in its settings, saves leads and judges them by fixed rules. Loads no `.env`, mail, model, browser or queue client. See [discovery.md](discovery.md). |
 | `apps/worker/src/personal/apply-main.ts` | Added in phase 07. | Not part of Record mode. Starts only with `WMA_MODE=apply`. Opens the form of a verified lead, and sends a version the owner approved, or that a standing permission covers (off by default), once, through one connection it controls (`exit.ts`). Loads no `.env`, mail, model or queue client. See [applying.md](applying.md). |
+| `apps/worker/src/personal/evaluation-main.ts` | Added in phase 09. | Not part of Record mode. Starts only with `WMA_MODE=read`. Has Codex read open public postings, and collected public pages about employers, inside a bounded permission the owner gave, and judges them again. See [inference.md](inference.md). |
+| `apps/worker/src/personal/codex-main.ts` | Added in phase 09. | The Codex CLI behind a service with two questions, its sign-in, and the gate that lets it reach two addresses. |
 | `apps/web/vite.config.ts` | Dev server on 5173 that proxies `/api`, `/auth`, `/confirm` and `/captcha` to the API. | Not used. The API serves the static build from the same loopback origin. |
 
 ## Background work (pg-boss, worker)
@@ -35,7 +37,7 @@ In Record mode none of these are registered, scheduled or polled. Rows already i
 
 | Client | Constructed in | Guard |
 |---|---|---|
-| Codex CLI, the only model backend ([inference.md](inference.md)) | `packages/llm/src/{client,codex}.ts` | `model_call`, `cli_exec` |
+| Codex CLI, the only model backend ([inference.md](inference.md)) | `packages/llm/src/{client,codex,live,service}.ts` | `model_call`, `cli_exec` |
 | Google OAuth, Drive, Gmail, Calendar | `packages/google/src/*` | `account_change`, `external_read`, `outbound_email`, `calendar_write` |
 | Discovery HTTP (job boards, company pages) | `packages/discovery/src/http.ts` | `external_read` |
 | Playwright Chromium | `apps/worker/src/submission/browser.ts` | `browser_action` |

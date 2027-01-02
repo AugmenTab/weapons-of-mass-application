@@ -24,49 +24,52 @@ test('02-A/E/H: prepare an employment report, export it, and keep commercial dat
   await expect(page.getByText(/Reconciliation|COMMERCIAL_ONLY|Maple Example/)).toHaveCount(0);
   await page.screenshot({ path: evidence('02-report-view.png'), fullPage: true });
 
-  // Minimal export by default; add CSV and download it.
-  await expect(page.getByText(/Will save: PDF\./)).toBeVisible();
-  await page.getByRole('checkbox', { name: 'CSV' }).check();
-  await page.getByRole('button', { name: 'Save export' }).click();
-  await expect(page.getByRole('status')).toContainText('Saved 2 files.');
-  const csvLink = page.getByRole('link', { name: /\.csv$/ });
-  const [download] = await Promise.all([page.waitForEvent('download'), csvLink.click()]);
-  expect(download.suggestedFilename()).toBe('woma-employment-2026-12-13-to-2026-12-19-r1.csv');
+  // The PDF is one click. So is the CSV.
+  const [pdf] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download PDF' }).click(),
+  ]);
+  expect(pdf.suggestedFilename()).toBe('employment-history-2026-12-13-to-2026-12-19-r1.pdf');
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download CSV' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe('employment-history-2026-12-13-to-2026-12-19-r1.csv');
   const csv = readFileSync((await download.path())!, 'utf8');
   expect(csv).toContain('Willow Example');
   expect(csv).toContain('https://willow.example/jobs/7');
   expect(csv).not.toMatch(/utm_source|EMP_PRIVATE|PRIV_|Reconciliation|COMMERCIAL_ONLY/);
 
   // A packet with one chosen receipt.
-  await page.getByRole('checkbox', { name: 'Bundle in a ZIP' }).check();
+  await page.getByText('With receipts or other files (ZIP)').click();
   await page
     .getByRole('checkbox', { name: /for Willow Example/ })
     .first()
     .check();
-  await expect(page.getByText(/in one ZIP with 1 evidence file\./)).toBeVisible();
-  await page.getByRole('button', { name: 'Save export' }).click();
-  await expect(page.getByRole('status')).toContainText('Saved 1 file.');
-  await expect(page.getByRole('link', { name: /\.zip$/ })).toBeVisible();
+  const [zip] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download ZIP' }).click(),
+  ]);
+  expect(zip.suggestedFilename()).toMatch(/\.zip$/);
   done();
 });
 
-test('02-C: select actions for a weekly log by hand and prepare it', async ({ page }) => {
+test('02-C: a work-search log of any dates lists what I did', async ({ page }) => {
   const done = guardEgress(page);
   await signIn(page);
-  await page.goto('/reports/weekly?week=2026-12-13');
-  await expect(page.getByText(/Week of Sun, Dec 13, 2026/)).toBeVisible();
+  await page.goto('/reports/weekly?period=custom&start=2026-12-10&end=2026-12-17');
+  await expect(page.getByText(/Thu, Dec 10, 2026 – Thu, Dec 17, 2026/)).toBeVisible();
   const willow = page
     .getByRole('checkbox', { name: /Include Application: Willow Example/ })
     .first();
-  await expect(willow).not.toBeChecked();
-  await willow.check();
   await expect(willow).toBeChecked();
-  await expect(page.getByText(/Selected: 1/)).toBeVisible();
-  await page.getByLabel('Name to print (optional)').fill('Sample Person');
-  await page.getByRole('button', { name: "Prepare this week's log" }).click();
-  await expect(page.getByRole('heading', { name: /Weekly work-search log: / })).toBeVisible();
-  await expect(page.getByRole('cell', { name: 'Willow Example' }).first()).toBeVisible();
-  await expect(page.getByRole('cell', { name: 'Acorn Example' })).toHaveCount(0);
+  await page.getByLabel('Your name, as the log prints it').fill('Sample Person');
+  const [log] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download PDF' }).click(),
+  ]);
+  expect(log.suggestedFilename()).toBe('work-search-log-2026-12-10-to-2026-12-17.pdf');
+  await expect(page.getByText('Downloaded.')).toBeVisible();
   await page.screenshot({ path: evidence('02-weekly-log.png'), fullPage: true });
   done();
 });
@@ -86,7 +89,7 @@ test('02-H: the commercial history is separate and private', async ({ page }) =>
   ).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Maple Example' }).first()).toBeVisible();
   await expect(page.getByText(/Willow Example|Support role/)).toHaveCount(0);
-  await page.getByRole('link', { name: 'Saved exports' }).click();
+  await page.getByRole('link', { name: 'Past reports' }).click();
   await expect(page.getByRole('link', { name: 'Commercial history (private)' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Employment history' }).first()).toBeVisible();
   done();

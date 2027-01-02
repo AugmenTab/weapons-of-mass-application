@@ -3,8 +3,8 @@ import { resolve } from 'node:path';
 import { personalPaths, scheduleTurn, TURN_ENV } from '@wma/db/ops';
 
 /**
- * The clock of one service in deploy/personal/compose.yaml: `schedule.ts discovery` or
- * `schedule.ts applications`. Each waits, and starts nothing, until the owner turns that one on with
+ * The clock of one service in deploy/personal/compose.yaml: `schedule.ts discovery`, `search` or
+ * `applications`. Each waits, and starts nothing, until the owner turns that one on with
  * `admin schedule`. So one can be on without the other, and the one that reads has no way to send.
  * It only asks. Whether a run is due, who has it, and whether anything may be sent is decided by the
  * command and the database, so asking twice, or late, changes nothing.
@@ -13,6 +13,13 @@ import { personalPaths, scheduleTurn, TURN_ENV } from '@wma/db/ops';
  */
 export const SCHEDULES = {
   discovery: { mode: 'discover', run: ['src/personal/main.ts', 'due'], minutes: 15 },
+  // Searches LinkedIn and Indeed through Codex, reads and assesses. It has no way out but Codex.
+  // One batch a night or a week: asking often only means that a batch that was cut off goes on soon.
+  search: {
+    mode: 'read',
+    run: ['src/personal/evaluation-main.ts', 'work', '--minutes', '80'],
+    minutes: 10,
+  },
   // One pass for each discovery run, so asking more often only means that it starts sooner.
   applications: { mode: 'apply', run: ['src/personal/apply-main.ts', 'auto'], minutes: 5 },
 } as const;
@@ -88,7 +95,7 @@ async function keepAsking(name: Schedule): Promise<void> {
 if (process.argv[1] && /personal[/\\]schedule\.ts$/.test(process.argv[1])) {
   const name = process.argv[2] ?? '';
   if (!Object.hasOwn(SCHEDULES, name)) {
-    process.stderr.write('schedule: discovery or applications\n');
+    process.stderr.write(`schedule: ${Object.keys(SCHEDULES).join(', ')}\n`);
     process.exitCode = 2;
   } else await keepAsking(name as Schedule);
 }

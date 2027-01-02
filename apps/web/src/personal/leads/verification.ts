@@ -8,6 +8,7 @@ import type {
   standing,
   Topic,
 } from '@wma/shared/verification';
+import type { Assessment, Dossier } from '@wma/shared/research';
 import { request } from '../../api';
 import type { Field } from '../profile/fields';
 import type { LeadSummary } from './api';
@@ -34,6 +35,17 @@ export interface Verification {
   suggestions: (Match & { other_lead_id: string })[];
   checks: { id: string; recorded_at: string; check: Check }[];
   decisions: DecisionView[];
+  /** Absent from an app that is older than this page. */
+  research?: {
+    /** Whether a standard is switched on. Without one it is shown and decides nothing. */
+    counts: boolean;
+    employers: {
+      organization_id: string;
+      dossier: Dossier;
+      identified: boolean;
+      assessments: (Assessment & { label: string })[];
+    }[];
+  };
   evidence: { kept: number; failed_looks: number; damaged: string[]; unfinished_reads: number };
 }
 const post = <T>(path: string, json: unknown) => request<T>('POST', `${V}${path}`, { json });
@@ -90,6 +102,16 @@ export const TOPICS: Record<Topic, TopicForm> = {
     fields: [
       { key: 'tenant', label: 'Board', type: 'text', help: 'Such as greenhouse:acme.' },
       says('endorsed', 'denied'),
+    ],
+  },
+  job: {
+    label: 'Its own site lists this job',
+    scope: 'opening_id',
+    help: 'Quote the link to exactly this posting from the organization’s own site. It counts for this posting only, and for fourteen days.',
+    blank: { posting: '', says: 'listed' },
+    fields: [
+      { key: 'posting', label: 'Posting', type: 'text', help: 'Such as greenhouse:acme/42.' },
+      says('listed', 'denied'),
     ],
   },
   vacancy: {
@@ -285,6 +307,14 @@ const FOUND: Record<string, string> = {
   no_rule_for_relation: 'Your principle has no rule for this connection',
   needs_independent_evidence: 'Only weak or second-hand evidence supports this',
   incidental_but_excluded: 'Your rule excludes even an incidental connection',
+  research_identity: 'A page by somebody else shows who this employer is',
+  research_violation: 'Public pages show what your rule excludes',
+  research_ambiguous: 'Public pages leave a question only you can answer',
+  research_unfinished: 'Public pages raise a doubt, and more has to be read first',
+  research_contradictory: 'Public pages disagree',
+  research_adequate: 'Enough public pages were read, and nothing of the kind was found',
+  research_insufficient: 'Too little was read about the employer to say',
+  research_disagrees: 'Public pages say something else than what is on record',
   role_contribution: 'It is not shown that this role would contribute',
 };
 export function found(f: { topic: string; code: string; subject: string | null }): string {

@@ -6,6 +6,7 @@
 import { and, asc, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { EvaluationResult, Extraction } from '@wma/shared/evaluation';
 import type { SectionItems } from '@wma/shared/owner-profile';
+import type { Standard } from '@wma/shared/research';
 import {
   AnswerInput,
   Check,
@@ -27,7 +28,7 @@ import type { TenantHandle, Tx } from '../client';
 import { LedgerConflictError, LedgerNotFoundError, LedgerValidationError } from '../ledger/errors';
 import { canonicalJson, sha256Hex } from '../ledger/util';
 import { cleanAddress, evaluate, findDuplicate, type LeadDeps, type PinnedInput } from '../leads';
-import { loadManifest } from '../owner-profile';
+import { getSection, loadManifest } from '../owner-profile';
 import { withUserLock } from '../repos/locks';
 import {
   leadAttempts,
@@ -46,9 +47,11 @@ import {
 } from '../schema';
 
 import { mustBeNewest, type Basis } from './by-rule';
+import { currentStandard, newestDossiers, researchView } from './research';
 
 export * from './acquire';
 export * from './by-rule';
+export * from './research';
 
 type Table =
   | typeof leads
@@ -379,6 +382,8 @@ async function gather(
   e: EvaluationView,
   principles: VerifyInput['principles'],
   employers: SectionItems['employers'],
+  /** Another standard than the one that is switched on, or null for none. Only for comparing. */
+  instead?: Standard | null,
 ): Promise<VerifyInput> {
   const sources = await tx
     .select()
@@ -493,7 +498,21 @@ async function gather(
     .from(verificationAnswers)
     .where(mine(verificationAnswers, h, userId))
     .orderBy(...inOrder(verificationAnswers));
+  const standard =
+    instead === undefined ? (await currentStandard(tx, h, userId))?.standard : instead;
+  // Left out while the owner has switched no standard on, so that it is part of no decision.
+  const research = standard
+    ? {
+        research: {
+          standard,
+          dossiers: (await newestDossiers(tx, h, userId, direct)).map(
+            ({ organization_id, sha256, dossier }) => ({ organization_id, sha256, dossier }),
+          ),
+        },
+      }
+    : {};
   return {
+    ...research,
     as_of: e.as_of,
     evaluation: {
       source_id: e.result.source_id,
@@ -625,11 +644,14 @@ async function basisNow(
   asOf: string,
   deps: LeadDeps,
   basis?: Basis,
+  instead?: Standard | null,
 ): Promise<{ evaluationId: string; input: VerifyInput; result: Decision }> {
   const e = await evaluate(lh, userId, leadId, asOf, deps, basis);
   const { items, revisions } = await loadManifest(lh, userId, e.manifest_id);
   const principles = revisions.principles ? items.principles : null;
-  const input = await lh.run((tx) => gather(tx, lh, userId, e, principles, items.employers));
+  const input = await lh.run((tx) =>
+    gather(tx, lh, userId, e, principles, items.employers, instead),
+  );
   if (input.evaluation.duplicate?.kind !== 'submitted') {
     const more = await openingDuplicate(
       lh,
@@ -739,6 +761,31 @@ async function worthNow(
     if (!(e instanceof Undo) && !(e instanceof LedgerValidationError)) throw e;
   }
   return decisionView(last, today, now !== last.inputSha256);
+}
+
+/**
+ * What a decision about this lead would be by another standard for research, or by none. Worked out
+ * by the same steps and undone: nothing is decided, and nothing is kept.
+ */
+export async function compareResearch(
+  h: TenantHandle,
+  userId: string,
+  leadId: string,
+  standards: (Standard | null)[],
+  deps: LeadDeps,
+): Promise<Decision[]> {
+  const out: Decision[] = [];
+  const today = dayOf(deps.now());
+  try {
+    await withUserLock(h, userId, async (lh) => {
+      for (const s of standards)
+        out.push((await basisNow(lh, userId, leadId, today, deps, undefined, s)).result);
+      throw new Undo();
+    });
+  } catch (e) {
+    if (!(e instanceof Undo)) throw e;
+  }
+  return out;
 }
 
 /**
@@ -901,6 +948,7 @@ export async function leadVerification(
 ) {
   await h.run((tx) => mustOwn(tx, h, userId, leads, leadId));
   const newest = await currentDecision(h, userId, leadId, deps);
+  const principles = (await getSection(h, userId, 'principles')).approved?.items ?? [];
   return h.run(async (tx) => {
     const sources = await tx
       .select()
@@ -980,6 +1028,16 @@ export async function leadVerification(
         rule: l.rule,
         at: l.createdAt.toISOString(),
       })),
+      research: await researchView(
+        tx,
+        h,
+        userId,
+        opened
+          .filter((o) => here.has(o.id))
+          .map((o) => ({ organization_id: o.organizationId, division: o.division })),
+        principles,
+        today,
+      ),
       suggestions: await suggestions(tx, h, userId, leadId),
       checks: checks
         .filter(

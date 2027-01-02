@@ -1,18 +1,22 @@
 import type {
   CommercialItem,
   EmployerItem,
+  Focus,
   PreferenceItem,
   SectionItems,
   SectionName,
 } from '../owner-profile/contract';
+import { bareSkill, competencyKey } from '../owner-profile/competency';
 import {
   compensationRule,
   independentProficiency,
   nameKey,
+  sameName,
   screeningPolicy,
 } from '../owner-profile/rules';
 import type { Capture, ScreeningSource } from '../screening/contract';
 import { partyKey, SCREENING_SCHEMA } from '../screening/contract';
+import { answer as homeAnswer } from '../screening/claims';
 import { screenVacancy, type SourceDecision } from '../screening/screen';
 import {
   EMPTY_READING,
@@ -25,10 +29,12 @@ import {
 } from './extraction';
 import { blocksRole } from './decide';
 import { FORMS_READER, provenanceOf } from './forms';
+import { passagesOf, readByModel, semanticHolds, together } from './semantic';
+import { isCityAbroad, mayBeRemote, mayTakeUs } from './statements';
 import { missingApprovals, type SkippedCheck } from './input';
 import { readingGaps, toCapture } from './capture';
 import { legacyPayArea, type PayArea } from './legacy-places';
-import { checkRequirements, type RequirementResult } from './requirements';
+import { checkRequirements, type LeafResult, type RequirementResult } from './requirements';
 import {
   EVALUATION_RULESET,
   EVALUATION_SCHEMA,
@@ -54,6 +60,8 @@ export interface EvaluateInput {
   extractions: Readonly<Record<string, Extraction>>;
   /** Snapshots with facts newer than the ones above that the owner has not checked. */
   unchecked?: readonly string[];
+  /** What a model read, by snapshot. It only ever adds to what the rules read in the same text. */
+  semantic?: Readonly<Record<string, Extraction>>;
   profile: {
     as_of: string;
     items: SectionItems;
@@ -166,9 +174,10 @@ function readEvidence(r: Reader) {
   if (!x.reviewed) {
     // Drafts were left out before. From `evaluation/5` on, what is left here was read by rules.
     const byRules = since(r.ruleset, 5);
+    const byModel = readByModel(x.producer);
     r.add(
       'evidence',
-      byRules ? 'read_by_rules' : 'not_checked_by_owner',
+      byModel ? 'read_by_model' : byRules ? 'read_by_rules' : 'not_checked_by_owner',
       byRules ? 'note' : 'investigate',
       [],
       {
@@ -196,11 +205,24 @@ function readEvidence(r: Reader) {
   }
 }
 
+/** Which part of the owner's rule about gaps a point falls under. */
+const GAPS: Record<string, 'years' | 'skills'> = {
+  time_short: 'years',
+  experience_absent: 'years',
+  time_not_recorded: 'years',
+  time_precision: 'years',
+  skill_absent: 'skills',
+  skill_not_recorded: 'skills',
+  skill_shown_in_part: 'skills',
+  interest_not_recorded: 'skills',
+};
+
 /** What a requirement names, when it names something. */
 function named(needs: Of<'requirement'>['needs']): string | null {
   switch (needs.test) {
     case 'experience':
     case 'skill':
+    case 'interest':
       return needs.competency;
     case 'education':
       return needs.field;
@@ -211,36 +233,108 @@ function named(needs: Of<'requirement'>['needs']): string | null {
   }
 }
 
+/** Under a year short is an ordinary gap: nearly five years against "5+" is for the owner to weigh. */
+const ORDINARY_MONTHS = 12;
+/**
+ * The posting demands years, and what is recorded cannot reach them. A profile that says nothing
+ * about a skill proves no lack of it, so that never counts here.
+ */
+const clearlyShort = (l: LeafResult): boolean =>
+  l.strength === 'required' &&
+  (l.code === 'experience_absent' ||
+    (l.code === 'time_short' && l.months!.needed - l.months!.possible >= ORDINARY_MONTHS));
+
+/** Agents do the implementing, the owner may let them, and nobody has to repair it by hand. */
+function agentsDoIt(r: Reader): boolean {
+  const says = (fact: WorkflowFact) =>
+    new Set(r.all('workflow').flatMap((a) => (a.fact === fact ? [a.value] : [])));
+  const only = (fact: WorkflowFact, v: string) =>
+    says(fact).size === 1 && says(fact).has(v as 'yes');
+  return (
+    only('agent_implementation', 'yes') &&
+    only('delegation_permitted', 'yes') &&
+    (says('independent_repair').size === 0 || only('independent_repair', 'no'))
+  );
+}
+
 function readRequirements(r: Reader): RequirementResult {
   const { profile } = r.input;
   const result = checkRequirements(r.x, {
     as_of: profile.as_of,
     facts: profile.items.facts,
     answers: profile.items.answers,
+    eligibility: since(r.ruleset, 7) ? r.pref('eligibility')[0] : undefined,
+    willing: r.pref('hand_coding')[0]?.willing,
+    not_learning: r.pref('stack').flatMap((s) => (s.veto_required_learning ? [s.technology] : [])),
+    exact_names: !since(r.ruleset, 10),
+    bare_names: since(r.ruleset, 11),
   });
+  const agents = since(r.ruleset, 10) && agentsDoIt(r);
+  const gaps = since(r.ruleset, 7) ? r.pref('gaps')[0] : undefined;
   const byId = new Map(r.all('requirement').map((a) => [a.id, a]));
   const inside = (id: string): string[] => {
     const g = result.groups.find((q) => q.id === id);
     return g ? g.members.flatMap(inside) : [id];
   };
+  /** What else the same line demands and the profile does not show: read as one demand with it. */
+  const besides = (of: LeafResult[]) => {
+    const spans = (l: LeafResult) => byId.get(l.id)!.evidence;
+    const together = (a: LeafResult, b: LeafResult) =>
+      spans(a).some((p) =>
+        spans(b).some(
+          (q) =>
+            !r.capture.text
+              .slice(Math.min(p.end, q.end), Math.max(p.start, q.start))
+              .includes('\n'),
+        ),
+      );
+    return result.leaves.filter(
+      (l) =>
+        !of.includes(l) &&
+        l.strength === 'required' &&
+        l.standing !== 'clear' &&
+        of.some((a) => together(a, l)),
+    );
+  };
   for (const o of result.open) {
     const leaves = inside(o.id).map((id) => result.leaves.find((l) => l.id === id)!);
     // Only the members that kept it open are cited as the reason.
     const why = leaves.filter((l) => l.standing !== 'clear');
+    // The owner said what a gap means. It stays shown as one, and is never called met.
+    const group = result.groups.find((g) => g.id === o.id);
+    // Years that are firmly demanded and clearly not there are no gap that can be waved through.
+    const beyond = (l: LeafResult) =>
+      since(r.ruleset, 10) && !agents && group?.strength !== 'unclear' && clearlyShort(l);
+    const stances = gaps
+      ? why.map((l) => (GAPS[l.code] && !beyond(l) ? gaps[GAPS[l.code]!] : null))
+      : [];
+    // One acceptable alternative is enough. Everything else has to be acceptable together.
+    const either = group?.op === 'any' && group.members.every((m) => byId.has(m));
+    const settled = either ? stances.filter((s) => s !== null) : stances;
+    const has = (s: 'accept' | 'review') => settled.includes(s);
+    const gap =
+      !settled.length || settled.includes(null)
+        ? null
+        : (either ? has('accept') : settled.every((s) => s === 'accept'))
+          ? ('note' as const)
+          : has('review') && (either || !settled.includes('exclude'))
+            ? ('owner_choice' as const)
+            : null;
     const ownerOnly = why.some((l) => ['answer_needed', 'owner_must_read'].includes(l.code));
     r.add(
       'eligibility',
       why.length === 1 ? why[0]!.code : 'no_alternative_met',
-      o.standing === 'reject'
-        ? 'reject'
-        : o.standing === 'review' || ownerOnly
-          ? 'owner_choice'
-          : 'investigate',
-      why.map((l) => byId.get(l.id)!),
+      gap ??
+        (o.standing === 'reject'
+          ? 'reject'
+          : o.standing === 'review' || ownerOnly
+            ? 'owner_choice'
+            : 'investigate'),
+      [...why, ...(!gap && why.some(beyond) ? besides(why) : [])].map((l) => byId.get(l.id)!),
       {
         of: o.id,
         subject: why.length === 1 ? named(byId.get(why[0]!.id)!.needs) : null,
-        profile_ids: [...new Set(why.flatMap((l) => l.fact_ids))],
+        profile_ids: [...new Set([...why.flatMap((l) => l.fact_ids), ...(gap ? [gaps!.id] : [])])],
       },
     );
   }
@@ -262,14 +356,15 @@ function readRequirements(r: Reader): RequirementResult {
 
 function readDailyWork(r: Reader): NonNullable<SourceEvaluation['workflow']> {
   const workflow = Object.fromEntries(
-    WorkflowFact.options.map((fact) => {
+    WorkflowFact.options.flatMap((fact) => {
+      if (fact === 'ai_forbidden' && !since(r.ruleset, 7)) return [];
       const said = new Set(
         r
           .all('workflow')
           .filter((a) => a.fact === fact)
           .map((a) => a.value),
       );
-      return [fact, said.size === 0 ? 'unknown' : said.size === 1 ? [...said][0]! : 'unclear'];
+      return [[fact, said.size === 0 ? 'unknown' : said.size === 1 ? [...said][0]! : 'unclear']];
     }),
   ) as NonNullable<SourceEvaluation['workflow']>;
   // Delegation takes both: an agent does the implementing, and the owner is allowed to let it.
@@ -281,13 +376,19 @@ function readDailyWork(r: Reader): NonNullable<SourceEvaluation['workflow']> {
   const said = (...facts: WorkflowFact[]) =>
     r.all('workflow').filter((a) => facts.includes(a.fact));
 
+  const byHandRule = since(r.ruleset, 7) ? r.pref('hand_coding')[0] : undefined;
+  const key10 = since(r.ruleset, 11)
+    ? (s: string) => competencyKey(bareSkill(s).skill)
+    : since(r.ruleset, 10)
+      ? competencyKey
+      : nameKey;
   const names = new Map<string, Of<'technology'>[]>();
   for (const a of r.all('technology')) {
-    names.set(nameKey(a.name), [...(names.get(nameKey(a.name)) ?? []), a]);
+    names.set(key10(a.name), [...(names.get(key10(a.name)) ?? []), a]);
   }
   for (const [key, all] of names) {
     const subject = all[0]!.name;
-    const pref = r.pref('stack').find((p) => nameKey(p.technology) === key);
+    const pref = r.pref('stack').find((p) => key10(p.technology) === key);
     const demands = (d: string) => all.filter((a) => a.demand === d && a.strength !== 'preferred');
     let vetoed = false;
     for (const [demand, on, code] of [
@@ -304,7 +405,35 @@ function readDailyWork(r: Reader): NonNullable<SourceEvaluation['workflow']> {
       });
     }
     if (vetoed) continue;
-    const skill = independentProficiency(r.input.profile.items.facts, subject);
+    const willing = byHandRule?.willing.some((w) => key10(w) === key) ?? false;
+    const written = demands('hand_coding');
+    if (byHandRule && written.length && !willing) {
+      const open = byHandRule.ask.some((w) => key10(w) === key);
+      const effect = open ? 'owner_choice' : STANCE[byHandRule.others];
+      const sure = written.some((a) => a.strength === 'required');
+      if (effect !== 'note') {
+        r.add(
+          'daily_work',
+          open ? 'hand_coding_unsettled' : 'vetoed_hand_coding',
+          effect === 'reject' && !sure ? 'owner_choice' : effect,
+          written,
+          { subject, profile_ids: [byHandRule.id] },
+        );
+        continue;
+      }
+    }
+    if (willing) {
+      r.add('daily_work', 'willing_by_hand', 'note', all, {
+        subject,
+        profile_ids: [byHandRule!.id],
+      });
+      continue;
+    }
+    const skill = independentProficiency(
+      r.input.profile.items.facts,
+      subject,
+      since(r.ruleset, 10) ? undefined : sameName,
+    );
     if (skill === 'evidenced') continue;
     const byHand = [...demands('hand_coding'), ...demands('independent_repair')];
     if (byHand.length) {
@@ -325,7 +454,188 @@ function readDailyWork(r: Reader): NonNullable<SourceEvaluation['workflow']> {
       }
     }
   }
+  readForbiddenAi(r, workflow.ai_forbidden);
   return workflow;
+}
+
+/** A job that forbids AI tools is only acceptable for work in the languages the owner named. */
+function readForbiddenAi(r: Reader, says: string | undefined) {
+  const rule = r.pref('ai_forbidden')[0];
+  if (!rule || !since(r.ruleset, 7) || !says || says === 'unknown' || says === 'no') return;
+  const words = r.all('workflow').filter((a) => a.fact === 'ai_forbidden');
+  const used = r.all('technology').filter((a) => a.strength !== 'preferred');
+  const key = since(r.ruleset, 11)
+    ? (s: string) => competencyKey(bareSkill(s).skill)
+    : since(r.ruleset, 10)
+      ? competencyKey
+      : nameKey;
+  const fine = (a: Of<'technology'>) => rule.except.some((e) => key(e) === key(a.name));
+  const excepted = used.length > 0 && used.every(fine);
+  // Some of the work may be in one of them. Which part that is has to be found out first.
+  const open = says === 'unclear' || !used.length || (used.some(fine) && !excepted);
+  const effect = excepted ? 'note' : open ? 'investigate' : STANCE[rule.when_forbidden];
+  r.add(
+    'daily_work',
+    excepted ? 'ai_forbidden_excepted' : 'ai_forbidden',
+    STANCE[rule.when_forbidden] === 'note' ? 'note' : effect,
+    [...words, ...used],
+    { profile_ids: [rule.id] },
+  );
+}
+
+type Option = {
+  a: Of<'location'>;
+  verdict: 'yes' | 'no' | 'unknown';
+  code: string;
+  city: string | null;
+  order: number;
+};
+/** Where one stated way of working leads under the owner's rule. */
+function placeOption(
+  a: Of<'location'>,
+  rule: Pref<'workplace'>,
+  home: string | null,
+  homes: readonly Of<'location'>[],
+): Option {
+  const out = (verdict: Option['verdict'], code: string, city: string | null = null, n = 0) => ({
+    a,
+    verdict,
+    code,
+    city,
+    order: rule.order.indexOf(a.mode as 'remote') * 100 + n,
+  });
+  if (a.mode === 'unspecified' || !rule.order.includes(a.mode))
+    return out('no', 'workplace_not_accepted');
+  if (a.mode === 'remote') {
+    if (home === null) return out('unknown', 'home_not_confirmed');
+    // A rule that names no way of working holds for this one as well.
+    const answers = new Set([a, ...homes].map((x) => homeAnswer(x.residence, home)));
+    if (answers.has('no'))
+      return answers.has('yes') || answers.has('weak')
+        ? out('unknown', 'home_not_confirmed')
+        : out('no', 'home_excluded');
+    return answers.has('yes') || answers.has('weak')
+      ? out('yes', 'place_accepted')
+      : out('unknown', 'home_not_confirmed');
+  }
+  if (!a.offices) return out('unknown', 'office_not_named');
+  const n = rule.cities.findIndex((c) =>
+    a.offices!.some((o) => nameKey(o.city) === nameKey(c.city) && o.state === c.state),
+  );
+  if (n >= 0) {
+    const city = rule.cities[n]!;
+    // Whoever takes the office lives there or stays where they are. A rule that allows neither is open.
+    const barred = [a, ...homes].some(
+      (h) =>
+        homeAnswer(h.residence, city.state) === 'no' &&
+        (home === null || homeAnswer(h.residence, home) !== 'yes'),
+    );
+    return barred
+      ? out('unknown', 'home_not_confirmed')
+      : out('yes', 'place_accepted', `${city.city}, ${city.state}`, n);
+  }
+  // The right name without its state may be another place of that name.
+  const maybe = a.offices.some(
+    (o) => o.state === null && rule.cities.some((c) => nameKey(c.city) === nameKey(o.city)),
+  );
+  return maybe ? out('unknown', 'office_not_named') : out('no', 'office_elsewhere');
+}
+
+/**
+ * "Hybrid" in one line and the office in another are one statement. A way of working that names no
+ * office is about the offices that are named without a way of working. Where another statement of
+ * the same way names its office, the bare one adds nothing.
+ */
+function withOffices(ways: Of<'location'>[], all: readonly Of<'location'>[]): Of<'location'>[] {
+  const bare = (a: Of<'location'>) =>
+    (a.mode === 'hybrid' || a.mode === 'onsite') && !a.offices?.length && !a.option;
+  const named = all
+    .filter((a) => a.mode === 'unspecified' && !a.option)
+    .flatMap((a) => a.offices ?? []);
+  return ways.flatMap((a) => {
+    if (!bare(a)) return [a];
+    if (ways.some((b) => b.mode === a.mode && !b.option && b.offices?.length)) return [];
+    return [named.length ? { ...a, offices: named } : a];
+  });
+}
+
+/** Only an office, in cities that are known to lie abroad. It says nothing about where people live. */
+const officeAbroad = (a: Of<'location'>): boolean =>
+  a.mode === 'unspecified' &&
+  a.residence.rule === 'unspecified' &&
+  !!a.offices?.length &&
+  a.offices.every((o) => o.state === null && isCityAbroad(o.city));
+
+/**
+ * Remote, hybrid or on site, and where, against the owner's order. A badge decides nothing. Ways
+ * that the text offers to choose from are alternatives; without that, two ways are a contradiction.
+ */
+function readPlace(r: Reader): NonNullable<EvaluationResult['priority']['place']> | null {
+  const rule = r.pref('workplace')[0];
+  if (!rule || !since(r.ruleset, 7)) return null;
+  const home = r.pref('location')[0]?.home ?? null;
+  const all = r.all('location');
+  const homes = all.filter((a) => a.mode === 'unspecified' && a.residence.rule !== 'unspecified');
+  const ways = all.filter((a) => a.mode !== 'unspecified');
+  const more = (o?: Option) => ({
+    subject: o ? [o.a.mode, o.city].filter(Boolean).join(', ') : null,
+    profile_ids: [rule.id],
+  });
+  if (!ways.length) {
+    // Whoever may work from home does so from where the office is, unless the posting says more.
+    const abroad = since(r.ruleset, 11) ? all.filter(officeAbroad) : [];
+    if (
+      abroad.length &&
+      abroad.length === all.length &&
+      !r.all('location_badge').some((b) => b.mode === 'remote') &&
+      !passagesOf(r.capture.text).some((p) => mayBeRemote(p.words) || mayTakeUs(p.words))
+    ) {
+      r.add('eligibility', 'office_elsewhere', 'reject', abroad, more());
+      return null;
+    }
+    const no =
+      homes.length > 0 &&
+      home !== null &&
+      homes.every((h) => homeAnswer(h.residence, home) === 'no');
+    if (no) r.add('eligibility', 'home_excluded', 'reject', homes, more());
+    else
+      r.add(
+        'eligibility',
+        'place_not_stated',
+        'investigate',
+        [...homes, ...r.all('location_badge')],
+        more(),
+      );
+    return null;
+  }
+  const placed = since(r.ruleset, 11) ? withOffices(ways, all) : ways;
+  const options = placed.map((a) => placeOption(a, rule, home, homes));
+  const fixed = new Set(options.filter((o) => !o.a.option).map((o) => o.a.mode));
+  const good = options.filter((o) => o.verdict === 'yes').sort((x, y) => x.order - y.order)[0];
+  // Where a way of working got its office from another line, that line is a part of the reason.
+  const lent = placed.some((a) => !ways.includes(a));
+  const where = lent ? all.filter((a) => a.mode === 'unspecified' && a.offices?.length) : [];
+  const evidence = [...ways, ...homes, ...where].filter((a, i, list) => list.indexOf(a) === i);
+  if (options.every((o) => o.verdict === 'no')) {
+    r.add('eligibility', options[0]!.code, 'reject', evidence, more(options[0]));
+    return null;
+  }
+  // One statement that rules it out stands against one that accepts it, unless they are a choice.
+  const against = good && options.some((o) => o.verdict === 'no' && !o.a.option);
+  if (fixed.size > 1 || against) {
+    r.add('eligibility', 'place_contradictory', 'investigate', evidence, more());
+    return null;
+  }
+  if (!good) {
+    const open = options.find((o) => o.verdict === 'unknown')!;
+    r.add('eligibility', open.code, 'investigate', evidence, more(open));
+    return null;
+  }
+  // A field of the board is enough to rank by and to look into. The posting itself has to say it.
+  const own = options.some((o) => o.verdict === 'yes' && !o.a.board);
+  if (own) r.add('eligibility', 'place_accepted', 'note', [good.a, ...homes], more(good));
+  else r.add('eligibility', 'place_only_on_board', 'investigate', evidence, more(good));
+  return { mode: good.a.mode as 'remote', city: good.city, order: good.order };
 }
 
 const PRESENCE: Record<string, string> = {
@@ -366,7 +676,14 @@ function readWorkload(r: Reader) {
     const limit = r.pref('workload').find((p) => p.what === a.what);
     const more = { of: a.id, subject: a.what, profile_ids: limit ? [limit.id] : [] };
     const v5 = since(r.ruleset, 5);
-    if (!limit) r.add('workload', 'workload_stated', 'note', [a], more);
+    // "No on-call" in one line and a pager in another: which one holds has to be found out. Where the
+    // owner recorded the duty, they have done that.
+    const denied = r
+      .all('workload')
+      .some((q) => q.what === a.what && (q.value === 0) !== (a.value === 0));
+    if (limit && denied && !r.x.reviewed && since(r.ruleset, 9) && limit.beyond !== 'accept')
+      r.add('workload', 'workload_contradictory', 'investigate', [a], more);
+    else if (!limit) r.add('workload', 'workload_stated', 'note', [a], more);
     else if (v5 && a.value === 0) r.add('workload', 'within_limit', 'note', [a], more);
     // Where none is acceptable, some is too much, however much it turns out to be.
     else if (limit.limit !== null && a.value === null && !(v5 && limit.limit === 0)) {
@@ -571,6 +888,7 @@ const LATER: SkippedCheck[] = [
 /** What rules a listing out can be in any part of it, so every reading is asked for these alone. */
 function readReasons(r: Reader, strategy: EvaluationResult['strategy']) {
   readRequirements(r);
+  readPlace(r);
   readDailyWork(r);
   readWorkload(r);
   readPay(r, readPrecedents(r));
@@ -647,6 +965,7 @@ function evaluateSource(
   strategy: EvaluationResult['strategy'],
   missing: readonly ('location' | 'exclusions')[],
   ruleset: EvaluationRuleset,
+  places: Map<string, NonNullable<EvaluationResult['priority']['place']>>,
 ): SourceEvaluation {
   const captures = source.observations.filter((o): o is Capture => o.kind === 'capture');
   // The newest complete text stands. Later partial copies and failures never replace it.
@@ -719,6 +1038,7 @@ function evaluateSource(
     const r = capture && x ? new Reader(input, capture, x, ruleset) : null;
     if (r) {
       readRequirements(r);
+      readPlace(r);
       readDailyWork(r);
       readWorkload(r);
       readPrecedents(r);
@@ -744,6 +1064,7 @@ function evaluateSource(
   const r = new Reader(input, capture, x, ruleset);
   readEvidence(r);
   const requirements = readRequirements(r);
+  const place = readPlace(r);
   const workflow = readDailyWork(r);
   readWorkload(r);
   const employer = readPrecedents(r);
@@ -751,6 +1072,7 @@ function evaluateSource(
   readTerms(r, strategy);
   const own = paraphrase ? paraphrased(r.findings, 'investigate') : r.findings;
   const findings = sorted([...early, ...own, ...others(r.findings)]);
+  if (place) places.set(source.source_id, place);
   return {
     ...base,
     requirements,
@@ -861,12 +1183,29 @@ function compareSources(
   }
 }
 
+/** The words of a title that name a field of work. */
+const FOCUS: Record<Focus, RegExp> = {
+  backend: /\b(?:back-?end|server|api|platform|integrations?)\b/i,
+  data: /\b(?:data|etl|analytics)\b/i,
+  machine_learning: /\b(?:machine learning|ml|ai|llm)\b/i,
+  functional: /\b(?:haskell|purescript|functional|ocaml|elm|scala|clojure|compilers?)\b|\bf#/i,
+  agent_workflow: /\b(?:agents?|agentic)\b/i,
+  frontend: /\b(?:front-?end|ui|web)\b/i,
+  mobile: /\b(?:mobile|ios|android)\b/i,
+  infrastructure: /\b(?:infrastructure|devops|sre|reliability|cloud)\b/i,
+  security: /\bsecurity\b/i,
+  embedded: /\b(?:embedded|firmware|hardware)\b/i,
+  management: /\b(?:manager|director|head of|vp|chief)\b/i,
+};
+
 const ACTION_RANK: Record<Action, number> = { continue: 2, review: 1, reject: 0 };
 
 function prioritize(
   input: EvaluateInput,
   chosen: SourceEvaluation,
   strategy: EvaluationResult['strategy'],
+  place: EvaluationResult['priority']['place'],
+  ruleset: EvaluationRuleset,
 ): EvaluationResult['priority'] {
   if (chosen.action === 'reject') return { level: 'none', because: ['rejected'] };
   // Kinds of work are not ranked against each other.
@@ -875,14 +1214,15 @@ function prioritize(
   const up: string[] = [];
   const down: string[] = [];
   const x = chosen.snapshot_id ? input.extractions[chosen.snapshot_id] : undefined;
+  const key = since(ruleset, 10) ? competencyKey : nameKey;
   const stack = new Map(
     input.profile.items.preferences.flatMap((p) =>
-      p.kind === 'stack' && p.state === 'stated' ? [[nameKey(p.technology), p.interest]] : [],
+      p.kind === 'stack' && p.state === 'stated' ? [[key(p.technology), p.interest]] : [],
     ),
   );
   for (const a of x?.annotations ?? []) {
     if (a.kind === 'technology' && a.strength !== 'preferred') {
-      const interest = stack.get(nameKey(a.name));
+      const interest = stack.get(key(a.name));
       if (interest === 'preferred') up.push('preferred_stack');
       if (interest === 'unwanted') down.push('unwanted_stack');
     }
@@ -891,9 +1231,39 @@ function prioritize(
       down.push(a.what);
     }
   }
+  if (since(ruleset, 7)) {
+    const prefs = input.profile.items.preferences.filter((p) => p.state === 'stated');
+    const wanted = prefs.flatMap((p) => (p.kind === 'focus' ? [p] : []));
+    const text = input.sources
+      .find((s) => s.source_id === chosen.source_id)
+      ?.observations.find((o) => o.kind === 'capture' && o.snapshot_id === chosen.snapshot_id);
+    const title = (x?.annotations ?? [])
+      .filter((a) => a.kind === 'title')
+      .flatMap((a) => a.evidence)
+      .map((e) => (text?.kind === 'capture' ? text.text.slice(e.start, e.end) : ''))
+      .join(' ');
+    for (const p of wanted) {
+      if (!FOCUS[p.what].test(title)) continue;
+      (p.interest === 'preferred' ? up : down).push(`${p.interest}_focus`);
+    }
+    const rule = prefs.find((p) => p.kind === 'workplace');
+    // Help with moving only matters where moving would be needed.
+    const away = place !== undefined && place.mode !== 'remote' && place.order % 100 > 0;
+    if (
+      away &&
+      rule?.kind === 'workplace' &&
+      rule.relocation_help === 'improves_rank' &&
+      x?.annotations.some((a) => a.kind === 'relocation_help')
+    )
+      up.push('relocation_help');
+  }
   const because = [...new Set([...up, ...down])].sort();
   const n = new Set(up).size - new Set(down).size;
-  return { level: n > 0 ? 'higher' : n < 0 ? 'lower' : 'normal', because };
+  return {
+    level: n > 0 ? 'higher' : n < 0 ? 'lower' : 'normal',
+    because,
+    ...(place ? { place } : {}),
+  };
 }
 
 /** The open point most worth asking about: one a recruiter or client could answer. */
@@ -921,7 +1291,11 @@ function checkedOnly(input: EvaluateInput, ruleset: EvaluationRuleset): Evaluate
       s.observations.flatMap((o) => (o.kind === 'capture' ? [[o.snapshot_id, o] as const] : [])),
     ),
   );
-  const reader = ruleset === 'evaluation/5' ? 'posting-forms/1' : FORMS_READER;
+  const reader = since(ruleset, 8)
+    ? FORMS_READER
+    : ruleset === 'evaluation/5'
+      ? 'posting-forms/1'
+      : 'posting-forms/2';
   const counts = (id: string, x: Extraction) => {
     const o = texts.get(id);
     // Only what an interface returned starts with its title, as the rules expect.
@@ -951,12 +1325,41 @@ function checkedOnly(input: EvaluateInput, ruleset: EvaluationRuleset): Evaluate
   };
 }
 
+/**
+ * Adds what a model read to what the rules read in the same text. Runs after drafts were left out,
+ * so it never stands beside the owner's own facts, or beside a reading that does not count.
+ *
+ * Only for the text that an interface returned last. An earlier one is what the posting used to say,
+ * so however well it was read, it does not stand against the newer one.
+ */
+function withSemantic(input: EvaluateInput, ruleset: EvaluationRuleset): EvaluateInput {
+  const extractions = { ...input.extractions };
+  const sources = input.sources.map((s) => ({
+    ...s,
+    observations: s.observations.map((o) => {
+      if (o.kind !== 'capture') return o;
+      const [rules, model] = [extractions[o.snapshot_id], input.semantic?.[o.snapshot_id]];
+      if (!rules || rules.reviewed) return o;
+      const later = s.observations.findLast((q) => q.kind === 'capture' && q.method === 'api');
+      const old = o.method === 'api' && later !== o;
+      if (!old && !(model && semanticHolds(o.text, model))) return o;
+      const x = old
+        ? { ...rules, completeness: 'partial' as const }
+        : together(o.text, rules, model!, since(ruleset, 11));
+      extractions[o.snapshot_id] = x;
+      return toCapture(o, x, new Map(), ruleset);
+    }),
+  }));
+  return { ...input, extractions, sources };
+}
+
 /** `ruleset` is only given to compute a saved evaluation again. */
 export function evaluateLead(
   supplied: EvaluateInput,
   ruleset: EvaluationRuleset = EVALUATION_RULESET,
 ): EvaluationResult {
-  const input = ruleset === 'evaluation/1' ? supplied : checkedOnly(supplied, ruleset);
+  const checked = ruleset === 'evaluation/1' ? supplied : checkedOnly(supplied, ruleset);
+  const input = since(ruleset, 9) ? withSemantic(checked, ruleset) : checked;
   const strategy = strategyOf(input.lead);
   const { items, revisions } = input.profile;
   const policy = screeningPolicy(items.preferences, revisions.preferences ?? 'none');
@@ -974,10 +1377,19 @@ export function evaluateLead(
     if (!screened.ok) throw new EvaluationInputError(screened.issues);
     decisions = new Map(screened.decisions.map((d) => [d.source_id, d]));
   }
+  const places = new Map<string, NonNullable<EvaluationResult['priority']['place']>>();
   const sources = [...input.sources]
     .sort((a, b) => (a.source_id < b.source_id ? -1 : 1))
     .map((s) =>
-      evaluateSource(input, s, decisions.get(s.source_id) ?? null, strategy, missing, ruleset),
+      evaluateSource(
+        input,
+        s,
+        decisions.get(s.source_id) ?? null,
+        strategy,
+        missing,
+        ruleset,
+        places,
+      ),
     );
   compareSources(input, sources, ruleset);
 
@@ -1021,7 +1433,7 @@ export function evaluateLead(
     source_id: chosen.source_id,
     sources,
     duplicate: input.duplicate,
-    priority: prioritize(input, chosen, strategy),
+    priority: prioritize(input, chosen, strategy, places.get(chosen.source_id), ruleset),
     question: ask ? { code: ask.code, subject: ask.subject } : null,
     missing_approvals: missingApprovals(revisions),
   };

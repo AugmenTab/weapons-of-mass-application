@@ -2,21 +2,22 @@ import { z } from 'zod';
 
 type Json = Record<string, unknown>;
 
-/** Keywords that blow up the constrained-decoding grammar; the zod schema re-checks them locally. */
-const STRIPPED = new Set([
-  '$schema',
-  'pattern',
-  'format',
-  'minLength',
-  'maxLength',
-  'minimum',
-  'maximum',
-  'exclusiveMinimum',
-  'exclusiveMaximum',
-  'multipleOf',
-  'maxItems',
-  'default',
-]);
+/** Never sent. What they say is checked here, on the whole reply. */
+const DROPPED = new Set(['$schema', 'default']);
+/**
+ * Limits that go along as words and not as rules. The strict format is documented to know some of
+ * them for some models only, and one that it does not know fails the whole call. Whoever asks has
+ * to expect that they are broken.
+ */
+const IN_WORDS: Record<string, (v: unknown) => string> = {
+  minLength: (v) => `at least ${String(v)} characters`,
+  maxLength: (v) => `at most ${String(v)} characters`,
+  pattern: (v) => `matches ${String(v)}`,
+  format: (v) => `format ${String(v)}`,
+  multipleOf: (v) => `a multiple of ${String(v)}`,
+};
+/** What stands for "any whole number" in JSON Schema is no limit that anybody meant. */
+const HUGE = new Set<unknown>([Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER]);
 
 const isObj = (v: unknown): v is Json => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -35,45 +36,55 @@ function nonNullVariant(node: unknown): Json | null {
 }
 
 /**
- * Wire form of a schema node: bounds and formats dropped, objects closed, and nullable
- * properties turned into optional non-null ones (too many unions makes the grammar too large).
+ * Wire form of a schema node, for the strict output format: every field is present and an empty one
+ * is null, objects are closed, and the size of a list and the range of a number are sent as they
+ * are. `described` collects what could only be said in words.
  */
-function simplify(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(simplify);
+function toWire(node: unknown, path = '', described: string[] = []): unknown {
   if (!isObj(node)) return node;
   const out: Json = {};
+  const words: string[] = [];
   for (const [k, v] of Object.entries(node)) {
-    if (STRIPPED.has(k)) continue;
-    out[k] = k === 'properties' && isObj(v) ? simplifyProperties(v) : simplify(v);
+    if (DROPPED.has(k) || HUGE.has(v)) continue;
+    if (IN_WORDS[k]) {
+      words.push(IN_WORDS[k](v));
+      described.push(`${path} ${k}`.trim());
+    } else if (k === 'const') out.enum = [v];
+    else if (k === 'properties' && isObj(v))
+      out[k] = Object.fromEntries(
+        Object.entries(v).map(([n, p]) => [n, toWire(p, `${path}.${n}`, described)]),
+      );
+    else if (k === 'items') out[k] = toWire(v, `${path}[]`, described);
+    else if (k === '$defs' && isObj(v))
+      out[k] = Object.fromEntries(Object.entries(v).map(([n, p]) => [n, toWire(p, n, described)]));
+    else if ((k === 'anyOf' || k === 'oneOf') && Array.isArray(v))
+      out.anyOf = v.map((p) => toWire(p, path, described));
+    else out[k] = v;
   }
+  if (words.length) out.description = [out.description, ...words].filter(Boolean).join('; ');
   if (isObj(out.properties)) {
-    const required = new Set<string>(
-      Array.isArray(node.required) ? (node.required as string[]) : [],
-    );
-    for (const [name, p] of Object.entries(node.properties as Json)) {
-      if (nonNullVariant(p)) required.delete(name);
+    const needed = new Set(Array.isArray(node.required) ? (node.required as string[]) : []);
+    for (const [name, p] of Object.entries(out.properties)) {
+      // One that may be left out is asked for as null instead. `restore` takes that away again.
+      if (!needed.has(name) && !nonNullVariant(p))
+        out.properties[name] = { anyOf: [p, { type: 'null' }] };
     }
-    out.required = [...required];
+    out.required = Object.keys(out.properties);
+    out.additionalProperties = false;
   }
-  if (out.type === 'object') out.additionalProperties = false;
-  if (typeof out.minItems === 'number' && out.minItems > 1) out.minItems = 1;
   return out;
 }
 
-function simplifyProperties(props: Json): Json {
-  return Object.fromEntries(
-    Object.entries(props).map(([k, p]) => [k, simplify(nonNullVariant(p) ?? p)]),
-  );
-}
-
-/** Puts back `null` for nullable properties the model left out (the inverse of `simplify`). */
+/** The inverse of `toWire`: null for a nullable field that is missing, and nothing for an optional one. */
 function restore(schema: unknown, value: unknown): unknown {
   const inner = nonNullVariant(schema);
   if (inner) return value !== null ? restore(inner, value) : value;
   if (isObj(schema) && isObj(schema.properties) && isObj(value)) {
     const out: Json = { ...value };
+    const needed = new Set(Array.isArray(schema.required) ? (schema.required as string[]) : []);
     for (const [name, p] of Object.entries(schema.properties)) {
-      if (!(name in out)) {
+      if (out[name] === null && !needed.has(name) && !nonNullVariant(p)) delete out[name];
+      else if (!(name in out)) {
         if (nonNullVariant(p)) out[name] = null;
       } else {
         out[name] = restore(p, out[name]);
@@ -90,6 +101,8 @@ function restore(schema: unknown, value: unknown): unknown {
 export interface OutputFormatSchema {
   /** Sent as `output_config.format.schema`. */
   wire: Record<string, unknown>;
+  /** Limits that `wire` states in words only, by path. A reply can break these. */
+  described: string[];
   /** Fills nullable properties the model omitted with null, before local zod validation. */
   restore(value: unknown): unknown;
 }
@@ -100,8 +113,10 @@ export interface OutputFormatSchema {
  */
 export function outputFormatFor(schema: z.ZodType): OutputFormatSchema {
   const full = z.toJSONSchema(schema, { io: 'output', unrepresentable: 'any' });
+  const described: string[] = [];
   return {
-    wire: simplify(full) as Record<string, unknown>,
+    wire: toWire(full, '', described) as Record<string, unknown>,
+    described,
     restore: (value) => restore(full, value),
   };
 }

@@ -1,6 +1,7 @@
 export * from './profile';
 export * from './api';
 export * from './jobs';
+export * from './freshness';
 export * from './mail';
 export * from './inbox';
 export * from './status';
@@ -14,3 +15,4 @@ export * from './ledger-api';
 export * from './reports';
 export * from './self-identification';
 export * from './inference';
+export * from './reply';

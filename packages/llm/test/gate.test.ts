@@ -158,7 +158,16 @@ describe('live execution as shipped', () => {
 
   it('no other provider can be reached: no SDK, no other executable, no address', () => {
     const src = resolve(import.meta.dirname, '../src');
+    // The one file with an address: the way to the container of the CLI, and that container's gate.
+    const wall = readFileSync(join(src, 'service.ts'), 'utf8');
+    expect(wall.match(/\bfetch\(.*/g)).toEqual(['fetch(new URL(path, url), {']);
+    expect(wall.match(/\bspawn\(.*/g)).toEqual(["spawn('codex', ['app-server'], {"]);
+    expect(wall.match(/[\w.]+\.(?:com|org|net|io|ai)\b/g)).toEqual([
+      'auth.openai.com',
+      'chatgpt.com',
+    ]);
     const code = readdirSync(src)
+      .filter((f) => f !== 'service.ts')
       .map((f) => readFileSync(join(src, f), 'utf8'))
       .join('\n');
     expect(code).not.toMatch(/@anthropic-ai|https?:\/\/|\bfetch\(|createAnthropic|'claude'|'grok'/);

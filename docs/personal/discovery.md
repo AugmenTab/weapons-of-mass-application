@@ -8,6 +8,7 @@ One command reads public job sources and saves what it finds as ordinary leads. 
 |---|---|
 | `docker compose run --rm discovery run` | One run now. |
 | `docker compose run --rm discovery due` | Runs if the daily run is due and not done yet. The schedule asks this. |
+| `docker compose run --rm discovery research` | Collects the public pages you named about employers. See [employer-research.md](employer-research.md). |
 | `docker compose run --rm discovery status` | The last five runs and what each source answered. |
 | `docker compose run --rm admin schedule discovery on` | Turns the schedule on, and `off` turns it off. |
 
@@ -17,14 +18,14 @@ Run them in `deploy/personal`, see [operating.md](operating.md). Results are on 
 
 | Source | What is read | Needs setup |
 |---|---|---|
-| Hacker News hiring thread | This month's thread, for links to Ashby, Greenhouse and Lever postings | No |
+| Hacker News hiring thread | This month's thread, for links to Ashby, Greenhouse and Lever postings and boards | No |
 | Hacker News job stories | The newest 30 job stories | No |
 | Ashby, Greenhouse and Lever boards | Every board you list, every board another source points to, and every board of a posting that is already followed | No |
 | LinkedIn and Indeed alerts | Messages in one local folder | Yes |
 
 A board that a feed or an alert points to is read through its public interface. No other address from a feed, a message or a posting is ever opened. A LinkedIn or Indeed job is therefore kept with its address and without its text. A board that was found this way has the role `unknown`: that somebody links to it does not show who runs it.
 
-A posting is kept when its title contains one of your words, or when a source named it. The others are only counted. So every Ashby, Greenhouse or Lever posting that the hiring thread links to becomes a lead, whatever its title: the words around a link are often no title at all.
+A posting is kept when its title contains one of your words, or when a source named it. The others are only counted. So every Ashby, Greenhouse or Lever posting that the hiring thread links to becomes a lead, whatever its title: the words around a link are often no title at all. From a board that it links to as a whole, only the titles with your words are kept.
 
 One run reads up to 200 boards: yours every time, then those that have waited longest. The rest are first in line the next time.
 
@@ -112,7 +113,7 @@ The source says **Nothing arrives** when no message came for `alerts_expected_da
 | links that name no job clearly | An address without a job number, or with two different ones. Nothing is guessed from it |
 | could not be read | The source did not answer, or not in a form that can be read. Nothing is concluded, no decision changes and the other sources are read all the same |
 
-A posting is the same one when its board, region, employer name on the board and number are the same, never because of its title. For LinkedIn, Indeed and Hacker News it is the job number. Leads and the application history use the same rule, so an application marks that one posting and no other with the same number elsewhere. If you recorded only the provider and the number, without an address, every board counts.
+A posting is the same one when its board, region, employer name on the board and number are the same, never because of its title. For LinkedIn, Indeed and Hacker News it is the job number. Leads and the application history use the same rule, so an application marks that one posting and no other with the same number elsewhere. If you recorded only the provider and the number, without an address, every board counts. An employer's own page with a Greenhouse number, such as `acme.com/jobs?gh_jid=42`, is the posting 42 on the board `acme`: the number and the name of the site both have to fit. It is not matched when the address holds a second number, when the site only hosts pages of others, or on a European board, since the address does not say the region.
 
 One you added by hand is joined, whichever came first, and keeps your text until the source says something new.
 
@@ -125,7 +126,7 @@ Requests go to four public interfaces: Greenhouse, Lever, Ashby and Hacker News,
 - `docker compose run --rm admin stop` stops a run before its next request and before anything more is saved. After `admin resume` the day's run is made up for.
 - A backup pauses discovery the same way.
 - `docker compose run --rm admin schedule discovery off` ends the schedule.
-- To go back to the code before postings were judged, restore a backup made before that. The earlier code does not know `evaluation/6`, and going back to it over newer data was not tried.
+- To go back to the code before postings were judged, restore a backup made before that. The earlier code does not know `evaluation/8`, and going back to it over newer data was not tried.
 - To go back to the code before discovery, end the schedule first. The four `discovery_*` tables can stay; the earlier code does not use them, and the leads that were found remain ordinary leads.
 
 | Message | What to do |
@@ -137,4 +138,10 @@ Requests go to four public interfaces: Greenhouse, Lever, Ashby and Hacker News,
 
 ## Not covered
 
-Employers' own career pages, other boards, and the text of LinkedIn and Indeed jobs. Everything here was tested with made-up sources only; the live interfaces have not been tried from this command.
+Employers' own career pages, other boards, and the text of LinkedIn and Indeed jobs. A link in the hiring thread to an employer's own site is not followed either, also when the jobs behind it are on one of the three providers.
+
+## Tried on real sources
+
+On 27 December 2026 this command read the hiring thread, the job stories and 36 boards that employers link to on their own sites, about 2,800 listings on Greenhouse, Lever and Ashby. For every configured board the number of listings and of matching titles was what its public interface gave when asked separately, and a second run changed nothing. The tests in the repository use made-up sources only. Job alerts have not been tried with real mail.
+
+What it showed: a posting is almost never read in full by rules, so none was cleared without its owner; see [evaluation.md](evaluation.md). Ashby marks hybrid work as remote in one of its two fields, so only the other one counts.

@@ -1,6 +1,6 @@
 # Operating WoMA with Docker Compose
 
-Version 1, for the stack in `deploy/personal` with migration `0038_spent_passes`. This is the supported way to run a personal instance. The host needs Docker with the Compose plugin (2.24.4 or newer) and a checkout of this repository. It needs no Node, pnpm, Playwright or TypeScript.
+Version 1, for the stack in `deploy/personal` with migration `0041_reply_issues`. This is the supported way to run a personal instance. The host needs Docker with the Compose plugin (2.24.4 or newer) and a checkout of this repository. It needs no Node, pnpm, Playwright or TypeScript.
 
 Run every command in `deploy/personal`:
 
@@ -10,7 +10,7 @@ docker compose up -d --build            # start, and upgrade
 docker compose run --rm admin secret    # what to sign in with
 ```
 
-Then open <http://127.0.0.1:4317>. The first build takes a few minutes and about 3 GB.
+Then open <http://127.0.0.1:4317>. The first build takes a few minutes and about 3.5 GB.
 
 If WoMA ran on this machine before, do *An older installation* first.
 
@@ -24,7 +24,9 @@ If WoMA ran on this machine before, do *An older installation* first.
 | `admin` | when you call it | the database and the app | everything |
 | `discovery` | when you call it | the database, the web | records |
 | `applications` | when you call it | the database, the web | records, files (receipts) |
-| `discovery-schedule`, `applications-schedule` | always, but each does nothing until you turn it on | like the command it repeats | like it |
+| `evaluation` | when you call it | the database, `codex` | records |
+| `codex`, `codex-gate` | always, but idle until `evaluation` asks | two addresses of OpenAI ([inference.md](inference.md#the-walls-around-the-cli)) | the sign-in of Codex |
+| `discovery-schedule`, `search-schedule`, `applications-schedule` | always, but each does nothing until you turn it on | like the command it repeats | like it |
 
 After the first start both schedules are off, there is no permission to send, and nothing is read or sent. The programs run without root, without capabilities and on a read-only image. With job alerts on, one more service copies your mail folder for discovery, also while the schedules are off, but never while stop is on; see [discovery.md](discovery.md). Only `init` and `admin` get the password of the database owner. No container can control Docker.
 
@@ -36,6 +38,9 @@ After the first start both schedules are off, there is no permission to send, an
 | `docker compose run --rm admin status` | Ready or not, stop, permissions, unclear attempts, backups |
 | `docker compose run --rm discovery run` | Read the sources once |
 | `docker compose run --rm discovery status` | The last runs |
+| `docker compose run --rm evaluation status` | What Codex may read, and what waits. See [inference.md](inference.md) |
+| `docker compose run --rm evaluation run` | Have Codex read open postings, inside the permission you gave |
+| `docker compose run --rm evaluation research` | What is known about employers, and whether it counts. See [employer-research.md](employer-research.md) |
 | `docker compose run --rm applications prepare LEAD_ID` | Read a form and prepare a version. Sends nothing |
 | `docker compose run --rm applications send` | Send what you approved in the app, once |
 | `docker compose run --rm applications status` | Attempts in short |
@@ -65,6 +70,7 @@ Both are off until you turn them on, and each is separate:
 
 ```bash
 docker compose run --rm admin schedule discovery on       # reads the sources when the daily run is due
+docker compose run --rm admin schedule search on          # has Codex search LinkedIn and Indeed, and assess
 docker compose run --rm admin schedule applications on    # after a run, sends what your standing permission covers
 docker compose run --rm admin schedule applications off
 ```
@@ -120,7 +126,7 @@ docker compose run --rm -T admin set-settings < ~/woma-private/discovery.json   
 docker compose run --rm admin secret
 ```
 
-A start and a restore of the same project never mix: the one that comes second waits, and a restore is refused when the project has been set up meanwhile. No schedule can be turned on during either, and a restore turns both off.
+A start and a restore of the same project never mix: the one that comes second waits, and a restore is refused when the project has been set up meanwhile. No schedule can be turned on during either, and a restore turns all of them off.
 
 Afterwards stop is on, both schedules are off, every approval and permission is withdrawn, and earlier sessions are over. Attempts, unclear ones, receipts and the history are there as they were.
 
@@ -190,4 +196,4 @@ To go back before step 8, `docker compose down` and start the old containers. No
 
 ## Checks
 
-`tests/compose/run.sh` runs this whole stack against made-up job boards in throwaway projects named `woma-ct-<run>-*`: first start, restarts, schedules, sending, stop, crash, backup, restore, upgrade and going back. It needs bash, curl and Docker. It removes only what that run made, and fails if any part does not get to its end.
+`tests/compose/run.sh` runs this whole stack against made-up job boards in throwaway projects named `woma-ct-<run>-*`: first start, restarts, schedules, sending, stop, crash, backup, restore, upgrade, going back, and reading with a stand-in for Codex. It needs bash, curl and Docker. It removes only what that run made, and fails if any part does not get to its end.

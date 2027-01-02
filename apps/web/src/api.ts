@@ -74,16 +74,37 @@ export async function request<T>(
     }
   }
 
-  if (!res.ok) {
-    const b = (body ?? {}) as { code?: unknown; message?: unknown };
-    const code = typeof b.code === 'string' ? b.code : `http_${res.status}`;
-    const message =
-      typeof b.message === 'string' && b.message
-        ? b.message
-        : `The request failed (${res.status}).`;
-    throw new ApiError(code, message, res.status, body);
-  }
+  if (!res.ok) throw refusal(res.status, body);
   return body as T;
+}
+
+function refusal(status: number, body: unknown): ApiError {
+  const b = (body ?? {}) as { code?: unknown; message?: unknown };
+  const code = typeof b.code === 'string' ? b.code : `http_${status}`;
+  const message =
+    typeof b.message === 'string' && b.message ? b.message : `The request failed (${status}).`;
+  return new ApiError(code, message, status, body);
+}
+
+/** Asks for a file, with the name that the server gives it. */
+export async function requestFile(
+  path: string,
+  json: unknown,
+): Promise<{ blob: Blob; name: string | null }> {
+  try {
+    const res = await fetch(path, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(json),
+    });
+    if (!res.ok) throw refusal(res.status, await res.json().catch(() => null));
+    const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '');
+    return { blob: await res.blob(), name: name?.[1] ?? null };
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    throw new ApiError('network', 'Could not reach the server. Check your connection.');
+  }
 }
 
 export type BoardColumnId = 'applied' | 'interviewing' | 'offer' | 'closed';

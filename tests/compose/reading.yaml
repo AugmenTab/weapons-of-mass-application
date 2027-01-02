@@ -1,0 +1,4 @@
+# For reading.sh alone: a stand-in for the CLI. The service around it and the gate are the real ones.
+services:
+  codex:
+    volumes: ['../../apps/worker/test/compose/codex.mjs:/usr/local/bin/codex:ro']

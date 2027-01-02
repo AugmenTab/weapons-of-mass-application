@@ -1,15 +1,20 @@
-import { CATEGORY_LABEL, type EmploymentMetrics, type ReportRow } from '@wma/shared';
+import {
+  CATEGORY_LABEL,
+  type EmploymentMetrics,
+  type ReportRow,
+  requirementText,
+} from '@wma/shared';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { errorMessage } from '../../api';
 import { KIND_LABEL, METHOD_LABEL, MODE_LABEL, RESULT_LABEL } from '../ledger/labels';
-import { fileUrl, reportsApi, type ReportView } from './api';
-import { ExportPanel } from './ExportPanel';
+import { reportsApi, type ReportView } from './api';
+import { DownloadPanel } from './DownloadPanel';
 import { newKey, ReportsNav, showDay, showRange } from './period';
 
 export const TYPE_TITLE: Record<string, string> = {
   employment: 'Employment history',
-  weekly: 'Weekly work-search log',
+  weekly: 'Work-search log',
   commercial: 'Commercial history (private)',
 };
 
@@ -211,12 +216,6 @@ export function ReportViewPage() {
           <thead>
             <tr>
               <th scope="col">Measure</th>
-              {d.weeks.map((w) => (
-                <th scope="col" key={w.week_start}>
-                  {showRange(w.slice_start, w.slice_end)}
-                  {w.partial && <span className="muted small"> (partial week)</span>}
-                </th>
-              ))}
               <th scope="col">Whole period</th>
             </tr>
           </thead>
@@ -224,9 +223,6 @@ export function ReportViewPage() {
             {METRICS.map(([k, label]) => (
               <tr key={k}>
                 <th scope="row">{label}</th>
-                {d.weeks.map((w) => (
-                  <td key={w.week_start}>{w.metrics?.[k] ?? 0}</td>
-                ))}
                 <td>
                   <strong>{d.employment![k]}</strong>
                 </td>
@@ -237,41 +233,10 @@ export function ReportViewPage() {
       )}
 
       {view.type === 'weekly' && (
-        <table className="plain metrics">
-          <caption>Selected actions per week</caption>
-          <thead>
-            <tr>
-              <th scope="col">Week</th>
-              <th scope="col">Selected</th>
-              <th scope="col">Number you entered</th>
-              <th scope="col">Difference</th>
-            </tr>
-          </thead>
-          <tbody>
-            {d.weeks.map((w) => (
-              <tr key={w.week_start}>
-                <th scope="row">
-                  {showRange(w.week_start, w.week_end)}
-                  {w.partial && (
-                    <span className="muted small">
-                      {' '}
-                      (partial: {showRange(w.slice_start, w.slice_end)})
-                    </span>
-                  )}
-                </th>
-                <td>{w.selected}</td>
-                <td>
-                  {w.requirement?.status === 'value'
-                    ? w.requirement.value
-                    : w.requirement?.status === 'exempt'
-                      ? 'Exempt'
-                      : 'Unknown'}
-                </td>
-                <td>{w.difference ?? '—'}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <p>
+          <strong>{d.rows.length}</strong> {d.rows.length === 1 ? 'activity' : 'activities'} ·
+          Required: {requirementText(d)}
+        </p>
       )}
 
       {d.commercial && (
@@ -300,7 +265,7 @@ export function ReportViewPage() {
         </div>
       )}
 
-      <h3>{view.type === 'weekly' ? 'Actions in this log' : 'Activities'}</h3>
+      <h3>{view.type === 'weekly' ? 'Activities in this log' : 'Activities'}</h3>
       {d.rows.length ? (
         <RowsTable
           rows={d.rows}
@@ -334,7 +299,7 @@ export function ReportViewPage() {
       )}
       {d.excluded.length > 0 && (
         <details className="card">
-          <summary>Not in this log, and why (private)</summary>
+          <summary>Not in this report, and why</summary>
           <ul className="rows">
             {d.excluded.map((x) => (
               <li key={x.reason}>
@@ -345,26 +310,8 @@ export function ReportViewPage() {
         </details>
       )}
 
-      <ExportPanel view={view} onDone={load} />
+      <DownloadPanel view={view} />
 
-      {view.files.length > 0 && (
-        <section className="card" aria-labelledby="files-h">
-          <h3 id="files-h">Saved files</h3>
-          <ul className="rows">
-            {view.files.map((f) => (
-              <li key={f.id}>
-                <a href={fileUrl(f.id)} download>
-                  {f.file_name}
-                </a>{' '}
-                <span className="muted small">
-                  {f.format.toUpperCase()} · {Math.max(1, Math.round(f.byte_count / 1024))} KB ·
-                  SHA-256 {f.sha256.slice(0, 12)}…
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
       <NotesForm view={view} onSaved={setView} />
     </section>
   );
@@ -430,7 +377,7 @@ export function SavedPage() {
     <section className="stack reports">
       <h1>Reports</h1>
       <ReportsNav />
-      <h2>Saved reports and exports</h2>
+      <h2>Past reports</h2>
       {error && (
         <p role="alert" className="banner error">
           {error}
@@ -445,7 +392,6 @@ export function SavedPage() {
               <th scope="col">Period</th>
               <th scope="col">Revision</th>
               <th scope="col">Frozen</th>
-              <th scope="col">Files</th>
             </tr>
           </thead>
           <tbody>
@@ -460,9 +406,6 @@ export function SavedPage() {
                   {!s.latest_in_chain && <span className="muted small"> (newer exists)</span>}
                 </td>
                 <td data-label="Frozen">{new Date(s.generated_at).toLocaleString()}</td>
-                <td data-label="Files">
-                  {s.file_count || <span className="muted">Preview only</span>}
-                </td>
               </tr>
             ))}
           </tbody>

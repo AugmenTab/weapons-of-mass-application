@@ -63,6 +63,51 @@ describe('board text', () => {
       'Remote\n\nTerms\n- Required on-call\n\n- One week in four\n\nEmpty\n\nBenefits\n\nUSD 150,000 & bonus',
     );
   });
+  it('reads a Lever posting that is written in its sections and has no introduction', async () => {
+    const two = [
+      { text: 'What you will do', content: '<li>Build relays</li>' },
+      { text: 'Who we look for', content: '<li>Patience</li>' },
+    ];
+    const none = { descriptionPlain: '', description: '' };
+    const text = async (over: object) =>
+      (await read('lever', [{ id: ID, text: 'E', ...none, lists: two, ...over }])).candidates[0]!
+        .description;
+    expect(await text({})).toBe('What you will do\n- Build relays\n\nWho we look for\n- Patience');
+    // Lever has to say that there is none, in both fields, and there has to be more than a footer.
+    for (const over of [
+      { descriptionPlain: undefined },
+      { description: undefined },
+      { description: null },
+      { descriptionPlain: ' ' },
+      { description: '<p></p>' },
+      { lists: two.slice(1) },
+      { lists: [two[0], { text: 'Empty', content: '<li> </li>' }] },
+      { lists: [two[0], { content: '<li>No name</li>' }] },
+      { lists: [], additionalPlain: 'Footer' },
+    ])
+      expect([over, await text(over)]).toEqual([over, null]);
+  });
+  it('does not take the remote flag of Ashby, which is on for hybrid work too, for remote', async () => {
+    const raw = async (over: object) =>
+      (await read('ashby', { jobs: [{ id: ID, title: 'E', descriptionPlain: 'T', ...over }] }))
+        .candidates[0]!.raw as { isRemote: unknown };
+    for (const [isRemote, workplaceType, says] of [
+      [true, 'Hybrid', false],
+      [true, 'Remote', true],
+      [false, 'OnSite', false],
+      [false, null, false],
+      [true, null, null],
+      [true, undefined, null],
+      [null, null, null],
+    ])
+      expect([workplaceType, (await raw({ isRemote, workplaceType })).isRemote]).toEqual([
+        workplaceType,
+        says,
+      ]);
+    expect(
+      await raw({ secondaryLocations: [{ location: 'Oslo' }, { location: ' ' }, {}] }),
+    ).toMatchObject({ otherLocations: ['Oslo'] });
+  });
   it('never offers a listing Ashby does not list', async () => {
     const r = await read('ashby', {
       jobs: [{ id: ID, title: 'Engineer', isListed: false, descriptionPlain: 'Hidden' }],

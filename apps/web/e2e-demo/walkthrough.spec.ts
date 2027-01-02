@@ -31,10 +31,10 @@ async function shot(page: Page, title: string, caption: string, files: string[] 
   writeFileSync(join(OUT!, 'steps.json'), JSON.stringify(steps, null, 2));
 }
 
-async function download(page: Page, link: RegExp): Promise<string> {
+async function download(page: Page, format: 'PDF' | 'CSV' | 'ZIP'): Promise<string> {
   const [d] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('link', { name: link }).first().click(),
+    page.getByRole('button', { name: `Download ${format}` }).click(),
   ]);
   const name = d.suggestedFilename();
   await d.saveAs(join(FILES, name));
@@ -43,7 +43,7 @@ async function download(page: Page, link: RegExp): Promise<string> {
 
 test.setTimeout(240_000);
 
-test('walkthrough: record, import, report, weekly log, export, revise, commercial, reminders', async ({
+test('walkthrough: record, import, report, work-search log, export, revise, commercial, reminders', async ({
   page,
 }) => {
   const done = guardEgress(page);
@@ -148,32 +148,25 @@ test('walkthrough: record, import, report, weekly log, export, revise, commercia
     'A frozen employment report for Dec 13–19, revision 1. Each row links back to its record. Commercial activity is never included.',
   );
 
-  // 5. Export: PDF by default, plus CSV and a ZIP with the one chosen receipt.
-  await expect(page.getByText(/Will save: PDF\./)).toBeVisible();
-  await page.getByRole('button', { name: 'Save export' }).click();
-  await expect(page.getByRole('status')).toContainText('Saved 1 file.');
-  const pdf = await download(page, /\.pdf$/);
-  await page.getByRole('checkbox', { name: 'CSV' }).check();
-  await page.getByRole('checkbox', { name: 'Bundle in a ZIP' }).check();
+  // 5. Download: the PDF, and a ZIP with the one chosen receipt.
+  const pdf = await download(page, 'PDF');
+  await page.getByText('With receipts or other files (ZIP)').click();
   await page
     .getByRole('checkbox', { name: /for Willow Example/ })
     .first()
     .check();
-  await expect(page.getByText(/in one ZIP with 1 evidence file\./)).toBeVisible();
-  await page.getByRole('button', { name: 'Save export' }).click();
-  await expect(page.getByRole('link', { name: /\.zip$/ })).toBeVisible();
-  const zip = await download(page, /\.zip$/);
+  const zip = await download(page, 'ZIP');
   await shot(
     page,
-    'Export',
-    'Exports are saved with the report: a PDF by default, then a ZIP bundling the PDF, CSV and the one receipt picked. Tracking parameters are stripped from addresses.',
+    'Download',
+    'Each file is drawn from the report when it is asked for: the PDF, then a ZIP with the one receipt picked. Tracking parameters are stripped from addresses.',
     [pdf, zip],
   );
 
-  // 6. The weekly log: nothing preselected, chosen by hand.
-  await page.goto('/reports/weekly?week=2026-12-13');
+  // 6. The work-search log: everything done in the dates, less what is unticked.
+  await page.goto('/reports/weekly?period=custom&start=2026-12-13&end=2026-12-19');
   // The number of searches you were told to make: entered by you, never looked up.
-  await page.getByText('Weekly requirement you were given (optional)').click();
+  await page.getByText('Number of searches you were told to make (optional)').click();
   await page.getByLabel('Requirement', { exact: true }).selectOption('value');
   await page.getByLabel('Number per week').fill('3');
   await page.getByLabel('From the week of (Sunday)').fill('2026-12-13');
@@ -182,30 +175,21 @@ test('walkthrough: record, import, report, weekly log, export, revise, commercia
   const willow = page
     .getByRole('checkbox', { name: /Include Application: Willow Example/ })
     .first();
-  await expect(willow).not.toBeChecked();
-  await willow.check();
-  await page
-    .getByRole('checkbox', { name: /Include Interview: Willow Example/ })
-    .first()
-    .check();
-  await expect(page.getByText(/Selected: 2/)).toBeVisible();
-  await page.getByLabel('Name to print (optional)').fill('Sample Person');
+  await expect(willow).toBeChecked();
+  await expect(
+    page.getByRole('checkbox', { name: /Include Interview: Willow Example/ }).first(),
+  ).toBeChecked();
+  await page.getByLabel('Your name, as the log prints it').fill('Sample Person');
   await shot(
     page,
-    'Weekly log: you choose',
-    'The weekly work-search log starts with nothing selected. Each action is ticked by hand, and the log never claims a week meets any requirement.',
+    'Work-search log: any dates',
+    'The work-search log lists everything done in the dates chosen. What should not be in it is unticked, and the log never claims to meet any requirement.',
   );
-  await page.getByRole('button', { name: "Prepare this week's log" }).click();
-  await expect(page.getByRole('heading', { name: /Weekly work-search log: / })).toBeVisible();
-  // Complete: the requirement is known and both actions carry the posting address.
-  await expect(page.getByRole('list', { name: 'Warnings' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Save export' }).click();
-  await expect(page.getByRole('status')).toContainText(/Saved \d+ files?\./);
-  const weeklyPdf = await download(page, /\.pdf$/);
+  const weeklyPdf = await download(page, 'PDF');
   await shot(
     page,
-    'Weekly log: prepared',
-    'The prepared log lists only the two selected actions, in the fields such logs usually ask for, beside the number you entered. The claimant ID is always left blank.',
+    'Work-search log: downloaded',
+    'The PDF holds the fields that such logs ask for and nothing else. The Social Security number is a box to type in; it is never asked for here.',
     [weeklyPdf],
   );
 
@@ -234,7 +218,7 @@ test('walkthrough: record, import, report, weekly log, export, revise, commercia
   await shot(
     page,
     'Revision 2',
-    'The frozen report flagged the change. Revision 2 reflects the correction; revision 1 and its saved files stay exactly as they were.',
+    'The frozen report flagged the change. Revision 2 reflects the correction; revision 1 stays exactly as it was.',
   );
 
   // 8. The commercial report is separate and private.
@@ -253,8 +237,8 @@ test('walkthrough: record, import, report, weekly log, export, revise, commercia
     'Commercial history (private)',
     'Commercial activity has its own report and exports. No employment activity appears in it, and amounts are shown only when asked for.',
   );
-  await page.getByRole('link', { name: 'Saved exports' }).click();
-  await shot(page, 'Saved reports', 'Every frozen report and revision, with its saved files.');
+  await page.getByRole('link', { name: 'Past reports' }).click();
+  await shot(page, 'Past reports', 'Every frozen report and revision.');
 
   // 9. A reminder on the home page.
   await page.goto('/');

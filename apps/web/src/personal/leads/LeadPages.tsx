@@ -20,6 +20,7 @@ import {
   type Observation,
 } from './api';
 import { EvaluationPanel } from './EvaluationPanel';
+import { byRank, placeOf } from './explain';
 import { FactEditor } from './FactEditor';
 import { FoundPanel } from './FoundPanel';
 import { explain, explainAll, Problem } from './shared';
@@ -73,23 +74,27 @@ export function LeadListPage() {
             </tr>
           </thead>
           <tbody>
-            {leads.map((l) => (
-              <tr key={l.id}>
-                <td>
-                  <Link to={`/leads/${l.id}`}>{l.label}</Link>
-                </td>
-                <td>{words(l.context.type)}</td>
-                <td>
-                  {whereItStands(l)}
-                  {l.latest?.duplicate && ' (repeat)'}
-                </td>
-                <td>
-                  {l.latest && l.latest.priority.level !== 'none'
-                    ? words(l.latest.priority.level)
-                    : ''}
-                </td>
-              </tr>
-            ))}
+            {[...leads]
+              .sort((a, b) => byRank(a.latest?.priority, b.latest?.priority))
+              .map((l) => (
+                <tr key={l.id}>
+                  <td>
+                    <Link to={`/leads/${l.id}`}>{l.label}</Link>
+                  </td>
+                  <td>{words(l.context.type)}</td>
+                  <td>
+                    {whereItStands(l)}
+                    {l.latest?.duplicate && ' (repeat)'}
+                  </td>
+                  <td>
+                    {l.latest && l.latest.priority.level !== 'none'
+                      ? [words(l.latest.priority.level), placeOf(l.latest.priority)]
+                          .filter(Boolean)
+                          .join(', ')
+                      : ''}
+                  </td>
+                </tr>
+              ))}
           </tbody>
         </table>
       )}
@@ -273,8 +278,9 @@ export function LeadPage() {
       <Problem text={error} />
       {done && <p role="status">{done}</p>}
       <p className="muted small">
-        WoMA does not read postings for you: reading by a model is switched off. Record what the
-        text says below, or import a draft, and evaluate. All of it works offline.
+        Postings that discovery found are read by fixed rules, and by Codex if you permitted it. You
+        can record or correct what the text says below, or import a draft. What you save yourself
+        comes first.
       </p>
       <div className="row">
         <button

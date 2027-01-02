@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { personalPaths, scheduleTurn } from './paths';
+import { personalPaths, scheduleTurn, SCHEDULE_NAMES, type ScheduleName } from './paths';
 
 /** The stop file: WMA_STOP_FILE, else the one of the personal instance in WMA_HOME. */
 export function stopFilePath(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -12,9 +12,10 @@ export const TURN_ENV = 'WMA_SCHEDULE_TURN';
 function turnIsOver(env: NodeJS.ProcessEnv): boolean {
   const mine = env[TURN_ENV];
   if (mine === undefined) return false;
-  const [, name, turn] = /^(discovery|applications):(.+)$/.exec(mine) ?? [];
-  if (!name || !env.WMA_HOME) return true;
-  return scheduleTurn(personalPaths(env.WMA_HOME, env), name as 'discovery') !== turn;
+  const [, name, turn] = /^([a-z]+):(.+)$/.exec(mine) ?? [];
+  if (!(SCHEDULE_NAMES as readonly (string | undefined)[]).includes(name) || !env.WMA_HOME)
+    return true;
+  return scheduleTurn(personalPaths(env.WMA_HOME, env), name as ScheduleName) !== turn;
 }
 
 /**

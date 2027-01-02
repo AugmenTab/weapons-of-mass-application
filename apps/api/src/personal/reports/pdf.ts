@@ -1,19 +1,14 @@
 /**
  * Local PDF rendering with pdf-lib and the bundled DejaVu fonts (embedded and subset): real,
  * searchable text, US Letter, no remote assets, no scripts, no form fields. Three templates:
- * employment history, the weekly work-search log and private commercial history.
+ * employment history, the work-search log and private commercial history.
  */
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import fontkit from '@pdf-lib/fontkit';
 import { PDFDocument, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
-import {
-  CATEGORY_LABEL,
-  type EmploymentMetrics,
-  type ReportData,
-  type WeekSection,
-} from '@wma/shared';
-import { publicRow, publicWarnings, TYPE_TITLE, type PublicRow } from './project';
+import { CATEGORY_LABEL, type EmploymentMetrics, type ReportData } from '@wma/shared';
+import { logRow, publicRow, publicWarnings, TYPE_TITLE, type PublicRow } from './project';
 
 const require = createRequire(import.meta.url);
 const FONT_REGULAR = readFileSync(require.resolve('dejavu-fonts-ttf/ttf/DejaVuSans.ttf'));
@@ -21,7 +16,6 @@ const FONT_BOLD = readFileSync(require.resolve('dejavu-fonts-ttf/ttf/DejaVuSans-
 
 const PAGE: [number, number] = [612, 792];
 const MARGIN = { top: 54, bottom: 54, left: 54, right: 54 };
-const WIDTH = PAGE[0] - MARGIN.left - MARGIN.right;
 const INK = rgb(0.1, 0.1, 0.1);
 const MUTED = rgb(0.38, 0.38, 0.38);
 const RULE = rgb(0.75, 0.75, 0.75);
@@ -38,10 +32,10 @@ export const showDay = (d: string | null) =>
 const showRange = (a: string, b: string) =>
   a === b ? showDay(a) : `${showDay(a)} – ${showDay(b)}`;
 
-interface Column {
+interface Column<R = PublicRow> {
   title: string;
   width: number;
-  get: (r: PublicRow) => string;
+  get: (r: R) => string;
 }
 
 class Layout {
@@ -49,6 +43,10 @@ class Layout {
   regular!: PDFFont;
   bold!: PDFFont;
   page!: PDFPage;
+  size = PAGE;
+  get width() {
+    return this.size[0] - MARGIN.left - MARGIN.right;
+  }
   y = 0;
   pages: PDFPage[] = [];
   replaced = 0;
@@ -61,8 +59,10 @@ class Layout {
     title: string,
     generatedAt: Date,
     draftLabel: string | null = null,
+    landscape = false,
   ): Promise<Layout> {
     const l = new Layout();
+    if (landscape) l.size = [PAGE[1], PAGE[0]];
     l.draftLabel = draftLabel;
     l.doc = await PDFDocument.create();
     l.doc.registerFontkit(fontkit);
@@ -70,8 +70,9 @@ class Layout {
     l.bold = await l.doc.embedFont(FONT_BOLD, { subset: true });
     l.supported = new Set(l.regular.getCharacterSet());
     l.doc.setTitle(title);
-    l.doc.setCreator('WoMA');
-    l.doc.setProducer('WoMA');
+    // Nothing in the file says what made it.
+    l.doc.setCreator('');
+    l.doc.setProducer('');
     l.doc.setCreationDate(generatedAt);
     l.doc.setModificationDate(generatedAt);
     l.doc.setKeywords([]);
@@ -97,15 +98,14 @@ class Layout {
   }
 
   newPage(continued = true) {
-    this.page = this.doc.addPage(PAGE);
+    this.page = this.doc.addPage(this.size);
     this.pages.push(this.page);
-    this.y = PAGE[1] - MARGIN.top;
+    this.y = this.size[1] - MARGIN.top;
     if (this.draftLabel) {
       this.text(this.draftLabel, { size: 9, font: this.bold, color: rgb(0.6, 0.1, 0.05) });
     }
     if (continued) {
-      for (const line of this.continuation)
-        this.text(`${line} (continued)`, { size: 9, color: MUTED });
+      for (const line of this.continuation) this.text(line, { size: 9, color: MUTED });
       this.gap(4);
     }
   }
@@ -158,7 +158,7 @@ class Layout {
     const size = opts.size ?? 10;
     const font = opts.font ?? this.regular;
     const indent = opts.indent ?? 0;
-    for (const line of this.wrap(raw, WIDTH - indent, size, font)) {
+    for (const line of this.wrap(raw, this.width - indent, size, font)) {
       this.ensure(size * 1.35);
       this.page.drawText(line, {
         x: MARGIN.left + indent,
@@ -182,16 +182,16 @@ class Layout {
     this.ensure(6);
     this.page.drawLine({
       start: { x: MARGIN.left, y: this.y },
-      end: { x: MARGIN.left + WIDTH, y: this.y },
+      end: { x: MARGIN.left + this.width, y: this.y },
       thickness: 0.5,
       color: RULE,
     });
     this.gap(5);
   }
 
-  table(cols: Column[], rows: PublicRow[], size = 8.5) {
+  table<R>(cols: Column<R>[], rows: R[], size = 8.5, empty = '—') {
     const total = cols.reduce((a, c) => a + c.width, 0);
-    const widths = cols.map((c) => (c.width / total) * WIDTH);
+    const widths = cols.map((c) => (c.width / total) * this.width);
     const lineH = size * 1.3;
     const drawHeader = () => {
       this.ensure(lineH * 2);
@@ -211,7 +211,9 @@ class Layout {
     };
     drawHeader();
     for (const r of rows) {
-      const cells = cols.map((c, i) => this.wrap(c.get(r) || '—', widths[i]! - 4, size));
+      const cells = cols.map((c, i) =>
+        (c.get(r) || empty).split('\n').flatMap((t) => this.wrap(t, widths[i]! - 4, size)),
+      );
       const height = Math.max(...cells.map((l) => l.length)) * lineH + 3;
       if (this.y - height < MARGIN.bottom + 18) {
         this.newPage();
@@ -233,7 +235,7 @@ class Layout {
       this.y -= height;
       this.page.drawLine({
         start: { x: MARGIN.left, y: this.y + 1 },
-        end: { x: MARGIN.left + WIDTH, y: this.y + 1 },
+        end: { x: MARGIN.left + this.width, y: this.y + 1 },
         thickness: 0.3,
         color: RULE,
       });
@@ -295,10 +297,6 @@ class Layout {
 
 const EMP_METRICS: Array<[keyof EmploymentMetrics, string]> = [
   ['submitted', 'Applications submitted'],
-  ['personal', 'by me'],
-  ['assisted', 'assisted'],
-  ['autonomous', 'autonomous'],
-  ['unknown_mode', 'unknown who'],
   ['supplemental', 'supplemental'],
   ['with_receipt', 'with an accessible receipt'],
   ['interviews', 'Interviews completed'],
@@ -318,17 +316,9 @@ const metricsLine = (m: EmploymentMetrics) =>
     .map(([k, label]) => `${label}: ${m[k]}`)
     .join(' · ');
 
-function header(l: Layout, data: ReportData, revision: number, subtitle: string) {
+function header(l: Layout, data: ReportData, subtitle: string) {
   l.heading(TYPE_TITLE[data.type]!, 16);
   l.text(subtitle, { size: 10 });
-  l.text(
-    `Dates in ${data.range.zone}. Revision ${revision}, frozen ${new Date(data.generated_at).toISOString().replace('T', ' ').slice(0, 16)} UTC. Template ${data.template}.`,
-    { size: 8, color: MUTED },
-  );
-  l.text(
-    'A private record prepared by you with WoMA. It is not an agency form and has not been filed, reviewed or certified by anyone.',
-    { size: 8, color: MUTED },
-  );
   const notes = publicWarnings(data);
   if (notes.length) {
     l.gap(4);
@@ -368,54 +358,24 @@ const EMP_COLUMNS: Column[] = [
             ? `${r.evidence_files} file(s)`
             : 'None',
   },
-  {
-    title: 'Who',
-    width: 10,
-    get: (r) => `${r.mode ?? ''}${r.job_type === 'Supplemental' ? ', supplemental' : ''}`,
-  },
 ];
 
-async function employmentPdf(
-  data: ReportData,
-  revision: number,
-): Promise<{ bytes: Uint8Array; replaced: number }> {
+async function employmentPdf(data: ReportData): Promise<{ bytes: Uint8Array; replaced: number }> {
   const l = await Layout.create(
     `${TYPE_TITLE.employment} ${data.range.start} to ${data.range.end}`,
     new Date(data.generated_at),
     data.incomplete ? INCOMPLETE_BANNER : null,
   );
-  const rows = new Map(data.rows.map((r) => [r.row_id, publicRow('employment', r, false)]));
+  const rows = data.rows.map((r) => publicRow('employment', r, false));
   header(
     l,
     data,
-    revision,
     `${showRange(data.range.start, data.range.end)}${data.range.label ? ` (${data.range.label})` : ''}`,
   );
   l.continuation = [`${TYPE_TITLE.employment}: ${showRange(data.range.start, data.range.end)}`];
-  l.heading('Whole period', 12);
   l.text(metricsLine(data.employment!), { size: 9.5 });
-  for (const w of data.weeks as WeekSection[]) {
-    l.heading(
-      `Week of ${showRange(w.week_start, w.week_end)}${w.partial ? ` — partial: ${showRange(w.slice_start, w.slice_end)} only` : ''}`,
-      11.5,
-    );
-    l.continuation = [
-      `${TYPE_TITLE.employment}: ${showRange(data.range.start, data.range.end)}`,
-      `Week of ${showRange(w.week_start, w.week_end)}`,
-    ];
-    l.text(metricsLine(w.metrics!), { size: 9 });
-    const weekRows = w.row_ids.map((id) => rows.get(id)!).filter(Boolean);
-    if (weekRows.length) l.table(EMP_COLUMNS, weekRows);
-    else l.text('Nothing recorded in this week.', { size: 9, color: MUTED });
-  }
-  l.continuation = [`${TYPE_TITLE.employment}: ${showRange(data.range.start, data.range.end)}`];
-  if (data.undated.length) {
-    l.heading('Undated: not in any dated total', 11.5);
-    l.table(
-      EMP_COLUMNS,
-      data.undated.map((r) => publicRow('employment', r, false)),
-    );
-  }
+  if (rows.length) l.table(EMP_COLUMNS, rows);
+  else l.text('Nothing recorded in this period.', { size: 9, color: MUTED });
   if (data.later.length) {
     l.heading('Later, outside this period (shown for context, not counted)', 11.5);
     l.table(
@@ -424,131 +384,75 @@ async function employmentPdf(
     );
   }
   const bytes = await l.finish(
-    `${TYPE_TITLE.employment} · ${showRange(data.range.start, data.range.end)} · revision ${revision}`,
+    `${TYPE_TITLE.employment} · ${showRange(data.range.start, data.range.end)}`,
   );
   return { bytes, replaced: l.replaced };
 }
 
-async function weeklyPdf(
-  data: ReportData,
-  revision: number,
-): Promise<{ bytes: Uint8Array; replaced: number }> {
-  const l = await Layout.create(
-    `${TYPE_TITLE.weekly} ${data.range.start} to ${data.range.end}`,
-    new Date(data.generated_at),
-    data.incomplete ? INCOMPLETE_BANNER : null,
-  );
-  const rows = new Map(data.rows.map((r) => [r.row_id, publicRow('weekly', r, false)]));
-  const name = data.claimant_name ?? null;
-  const notes = publicWarnings(data);
-  data.weeks.forEach((w, wi) => {
-    if (wi > 0) l.newPage(false);
-    const week = `Week: ${showRange(w.week_start, w.week_end)}${w.partial ? ` (partial: ${showRange(w.slice_start, w.slice_end)} only)` : ''}`;
-    l.continuation = [`${TYPE_TITLE.weekly} · ${week} · Name: ${name ?? '(blank)'}`];
-    l.heading(TYPE_TITLE.weekly!, 16);
-    l.text(
-      'A personal record of work-search activities, prepared by you with WoMA for your own review. Not an agency form; not filed, reviewed, endorsed or certified by any agency or by WoMA.',
-      { size: 8, color: MUTED },
-    );
-    l.gap(4);
-    const top = l.y;
-    const h1 = l.field('Name (as you will print it)', name, WIDTH * 0.5, MARGIN.left);
-    l.field(
-      'Claimant ID (leave blank; complete privately)',
-      null,
-      WIDTH * 0.5,
-      MARGIN.left + WIDTH * 0.5,
-    );
-    l.y = top - h1 - 4;
-    const top2 = l.y;
-    const req = w.requirement;
-    const reqText =
-      req?.status === 'value'
-        ? String(req.value)
-        : req?.status === 'exempt'
-          ? 'Exempt (as you entered)'
-          : 'Unknown';
-    const h2 = l.field(
-      'Week (Sunday through Saturday)',
-      `${showDay(w.week_start)} – ${showDay(w.week_end)}`,
-      WIDTH * 0.5,
-      MARGIN.left,
-    );
-    l.field(
-      'Number of work-search activities required, if known',
-      reqText,
-      WIDTH * 0.5,
-      MARGIN.left + WIDTH * 0.5,
-    );
-    l.y = top2 - h2 - 4;
-    l.text(
-      `Activities listed: ${w.selected ?? 0}${w.difference ? ` · ${w.difference} fewer than the number you entered` : ''}. This record does not say whether a week meets any requirement.`,
-      { size: 8.5 },
-    );
-    if (wi === 0 && notes.length) {
-      l.text('Notes', { size: 9, font: l.bold });
-      for (const x of notes) l.text(`• ${x.message}`, { size: 8.5, indent: 6 });
+type LogRow = ReturnType<typeof logRow>;
+const lines = (parts: Array<string | null | false>) => parts.filter(Boolean).join('\n');
+const LOG_COLUMNS: Column<LogRow>[] = [
+  { title: 'Date', width: 10, get: (r) => r.date },
+  { title: 'Activity', width: 14, get: (r) => r.activity },
+  { title: 'Type of Job', width: 19, get: (r) => r.job },
+  { title: 'Employer/Service/Agency', width: 28, get: (r) => lines(r.employer) },
+  { title: 'Contact', width: 19, get: (r) => lines(r.contact) },
+  { title: 'Result', width: 10, get: (r) => r.result },
+];
+
+/**
+ * The work-search log holds what the agency's own form asks for and nothing else: no notes, no
+ * draft label, no word on how it was made. Two boxes can be typed in and saved with the file: the
+ * Social Security number, which WoMA never has, and the number of required searches.
+ */
+async function weeklyPdf(data: ReportData): Promise<{ bytes: Uint8Array; replaced: number }> {
+  const l = await Layout.create(TYPE_TITLE.weekly!, new Date(data.generated_at), null, true);
+  const us = (d: string) => `${d.slice(5, 7)}/${d.slice(8)}/${d.slice(0, 4)}`;
+  const week = `${us(data.range.start)} to ${us(data.range.end)}`;
+  const name = data.claimant_name ?? '';
+  const form = l.doc.getForm();
+  const half = l.width / 2;
+  const cell = (label: string, x: number, value: string | null, box?: string, max = 0) => {
+    const text = `${label}:`;
+    l.page.drawText(text, { x, y: l.y - 11, size: 9.5, font: l.bold, color: INK });
+    const from = x + l.bold.widthOfTextAtSize(text, 9.5) + 5;
+    if (box) {
+      const f = form.createTextField(box);
+      f.setMaxLength(max);
+      if (value) f.setText(value);
+      f.addToPage(l.page, {
+        x: from,
+        y: l.y - 16,
+        width: max * 7 + 10,
+        height: 16,
+        borderWidth: 0.5,
+        borderColor: MUTED,
+        backgroundColor: rgb(1, 1, 1),
+      });
+      f.setFontSize(10);
+    } else {
+      const fit = l.wrap(value ?? '', x + half - from - 4, 9.5)[0]!;
+      l.page.drawText(fit, { x: from, y: l.y - 11, size: 9.5, font: l.regular, color: INK });
     }
-    l.rule();
-    const list = w.row_ids.map((id) => rows.get(id)!).filter(Boolean);
-    if (!list.length) {
-      l.text('No activities are listed for this week.', { size: 10 });
-      return;
-    }
-    list.forEach((r, i) => {
-      l.ensure(150);
-      l.text(`Activity ${i + 1}`, { size: 9.5, font: l.bold });
-      const c = r.contact!;
-      const grid: Array<Array<[string, string | null, number]>> = [
-        [
-          ['Date of activity', showDay(r.date), 0.25],
-          ['Activity', r.action, 0.3],
-          ['Type of job', r.title, 0.45],
-        ],
-        [
-          ['Employer, service or agency', r.organization, 0.5],
-          ['Street or internet address', c.street ?? r.address ?? c.web_address, 0.5],
-        ],
-        [
-          ['City', c.city, 0.35],
-          ['State', c.state, 0.15],
-          ['ZIP', c.postal_code, 0.2],
-          ['Phone', c.phone, 0.3],
-        ],
-        [
-          ['Person contacted, if known', c.person, 0.35],
-          ['Contact method', r.method, 0.2],
-          [
-            'Email, fax or website',
-            [c.email, c.fax, c.web_address ?? (c.street ? r.address : null)]
-              .filter(Boolean)
-              .join(' · ') || null,
-            0.45,
-          ],
-        ],
-        [
-          ['Posting intermediary (job board or agency), if any', c.intermediary, 0.45],
-          ['Result', r.result, 0.55],
-        ],
-      ];
-      for (const line of grid) {
-        l.ensure(36);
-        const start = l.y;
-        let x = MARGIN.left;
-        let tallest = 0;
-        for (const [label, value, frac] of line) {
-          tallest = Math.max(tallest, l.field(label, value, WIDTH * frac, x));
-          x += WIDTH * frac;
-        }
-        l.y = start - tallest - 3;
-      }
-      l.gap(6);
-    });
-  });
-  const bytes = await l.finish(
-    `${TYPE_TITLE.weekly} · template ${data.template} · revision ${revision} · prepared by you; not filed or certified`,
+  };
+  l.continuation = [`Name: ${name}    Week of: ${week}`];
+  l.heading(TYPE_TITLE.weekly!, 14);
+  l.gap(4);
+  cell('Name', MARGIN.left, name);
+  cell('Week of', MARGIN.left + half, week);
+  l.gap(24);
+  cell('Social Security #', MARGIN.left, null, 'Social Security Number', 11);
+  const asked = data.requirement ?? data.weeks[0]?.requirement;
+  cell(
+    'Number of Required Searches',
+    MARGIN.left + half,
+    asked?.status === 'value' ? String(asked.value) : null,
+    'Number of Required Searches',
+    3,
   );
-  return { bytes, replaced: l.replaced };
+  l.gap(28);
+  l.table(LOG_COLUMNS, data.rows.map(logRow), 8.5, '');
+  return { bytes: await l.doc.save({ useObjectStreams: false }), replaced: l.replaced };
 }
 
 const COM_COLUMNS = (terms: boolean): Column[] => [
@@ -571,10 +475,7 @@ const COM_COLUMNS = (terms: boolean): Column[] => [
     : []),
 ];
 
-async function commercialPdf(
-  data: ReportData,
-  revision: number,
-): Promise<{ bytes: Uint8Array; replaced: number }> {
+async function commercialPdf(data: ReportData): Promise<{ bytes: Uint8Array; replaced: number }> {
   const l = await Layout.create(
     `${TYPE_TITLE.commercial} ${data.range.start} to ${data.range.end}`,
     new Date(data.generated_at),
@@ -583,7 +484,6 @@ async function commercialPdf(
   header(
     l,
     data,
-    revision,
     `${showRange(data.range.start, data.range.end)}${terms ? ' · includes terms and payment observations' : ' · amounts not included'}`,
   );
   l.continuation = [`${TYPE_TITLE.commercial}: ${showRange(data.range.start, data.range.end)}`];
@@ -608,21 +508,20 @@ async function commercialPdf(
     data.rows.map((r) => publicRow('commercial', r, terms)),
   );
   const bytes = await l.finish(
-    `${TYPE_TITLE.commercial} · ${showRange(data.range.start, data.range.end)} · revision ${revision}`,
+    `${TYPE_TITLE.commercial} · ${showRange(data.range.start, data.range.end)}`,
   );
   return { bytes, replaced: l.replaced };
 }
 
 export async function renderPdf(
   data: ReportData,
-  revision: number,
 ): Promise<{ bytes: Uint8Array; replaced: number }> {
   switch (data.type) {
     case 'employment':
-      return employmentPdf(data, revision);
+      return employmentPdf(data);
     case 'weekly':
-      return weeklyPdf(data, revision);
+      return weeklyPdf(data);
     case 'commercial':
-      return commercialPdf(data, revision);
+      return commercialPdf(data);
   }
 }

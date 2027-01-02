@@ -28,6 +28,7 @@ export const REASON: Record<string, string> = {
   kind_of_work_unclear: 'Choose what kind of work this is',
   not_checked_by_owner: 'You have not checked the recorded facts',
   read_by_rules: 'Read by fixed rules, not by you',
+  read_by_model: 'Read by fixed rules and by Codex, not by you',
   only_a_summary: 'This is a summary, not the listing itself, so it decides nothing',
   text_incomplete: 'The text is marked incomplete',
   text_looks_cut: 'The text looks cut off',
@@ -43,6 +44,9 @@ export const REASON: Record<string, string> = {
   experience_absent: 'You recorded that you do not have this',
   skill_absent: 'You recorded that you do not have this skill',
   skill_not_recorded: 'Your profile does not mention this skill',
+  skill_shown_in_part:
+    'Your profile shows this skill, but not at the size or in the role asked for',
+  interest_not_recorded: 'Your profile does not say whether you would learn this',
   independent_skill_unknown: 'Your profile does not show you can do this without an agent',
   graduate_degree_not_held: 'A graduate degree is required',
   degree_field_unconfirmed: 'Your graduate degree is in another subject, or none is recorded',
@@ -57,6 +61,18 @@ export const REASON: Record<string, string> = {
   answer_conflicts: 'Your approved answer rules this out',
   owner_must_read: 'A requirement only you can judge',
   no_alternative_met: 'None of the alternatives is clearly met',
+  status_not_recorded: 'Your profile does not say',
+  status_conflicts: 'Your profile rules this out',
+  place_accepted: 'A way of working you accept',
+  place_only_on_board: 'You accept this, but only a field on the board says it',
+  place_not_stated: 'The text does not say where and how the work is done',
+  place_contradictory: 'The text contradicts itself on where and how the work is done',
+  workload_contradictory: 'The text contradicts itself on this duty',
+  workplace_not_accepted: 'You do not accept this way of working',
+  home_excluded: 'People who live in your state cannot have this job',
+  home_not_confirmed: 'It is not said that you may work from your state',
+  office_not_named: 'It is not certain which city the office is in',
+  office_elsewhere: 'The office is in none of your cities',
   typical_time_below: 'Below the typical experience, which is not a minimum',
   ordinary_degree_not_held:
     'A degree is asked for. You do not hold one, and it does not count against you',
@@ -65,6 +81,10 @@ export const REASON: Record<string, string> = {
   // Daily work
   vetoed_hand_coding: 'You would have to write this by hand',
   vetoed_learning: 'You would have to learn this',
+  hand_coding_unsettled: 'You would write this by hand, and you wanted to be asked',
+  willing_by_hand: 'You are willing to write this by hand',
+  ai_forbidden: 'The work may not use AI tools',
+  ai_forbidden_excepted: 'AI tools are forbidden, for work you would do by hand anyway',
   independent_skill_needed: 'You would need to do this without an agent',
   who_implements_unknown: 'It is not said who writes and repairs this',
   repair_unclear: 'The listing is unclear or contradicts itself on who repairs this',
@@ -117,6 +137,24 @@ export const OUTCOME = (e: Effective): string =>
         : e.review === 'owner_choice'
           ? 'Review: your choice'
           : 'Review: look something up';
+
+/** Where the work would be done, in a few words. */
+export const placeOf = (p: EvaluationResult['priority']): string =>
+  p.place
+    ? [p.place.mode === 'onsite' ? 'On site' : words(p.place.mode), p.place.city]
+        .filter(Boolean)
+        .join(', ')
+    : '';
+/** Better places first, then better fits. What has neither keeps its order. */
+export const byRank = (
+  a: EvaluationResult['priority'] | undefined,
+  b: EvaluationResult['priority'] | undefined,
+): number => {
+  const level = { higher: 0, normal: 1, lower: 2, none: 3 };
+  const of = (p: typeof a) => (p ? [p.place?.order ?? 1000, level[p.level]] : [1000, 3]);
+  const [x, y] = [of(a), of(b)];
+  return x[0]! - y[0]! || x[1]! - y[1]!;
+};
 
 export const QUESTION: Record<string, string> = {
   who_implements_unknown: 'Who writes and repairs the {} code day to day, and may an agent do it?',

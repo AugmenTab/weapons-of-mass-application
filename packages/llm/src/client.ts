@@ -6,8 +6,9 @@ import {
   InferenceDeniedError,
   selectorProblem,
   type InferenceReason,
+  type ReplyIssue,
 } from '@wma/shared';
-import { executeCodex, spawnCodex, type CodexRunner } from './codex';
+import { executeCodex, spawnCodex, type CodexOutcome, type CodexRunner } from './codex';
 import { outputContract } from './schema';
 import type {
   OperationRecord,
@@ -20,17 +21,20 @@ import type {
 /** What is known about the signed-in CLI before any content is sent to it. */
 export interface CodexAccess {
   login: 'chatgpt' | 'api_key' | 'unknown';
-  /** `included_only` needs proof that usage cannot continue on credits or any paid route. */
-  billing: 'included_only' | 'overflow_possible' | 'unknown';
+  /**
+   * `included_only` needs proof that usage cannot continue on credits or any paid route. Nothing
+   * can prove that for a personal plan. `no_credits` says that there was nothing to spend right
+   * before the call, which the owner accepted instead on December 27, 2026.
+   */
+  billing: 'included_only' | 'no_credits' | 'overflow_possible' | 'unknown';
   /** A stored provider, profile or override could still change where requests go. */
   config: 'trusted' | 'overridden' | 'unknown';
 }
 
 /**
- * The production answer. Codex moves on to ChatGPT credits by itself once the plan's usage is
- * spent, and offers no switch to refuse that and no report of which one a run used. So the
- * billing path cannot be proven, and live execution stays off. This starts no process, not even
- * a sign-in check. See docs/personal/inference.md for what would have to change.
+ * The answer everywhere but in the personal evaluation, which has its own (`live.ts`). Codex moves
+ * on to ChatGPT credits by itself once the plan's usage is spent, and offers no switch to refuse
+ * that. So nothing else may run a model. This starts no process, not even a sign-in check.
  */
 export const unverifiedAccess = async (): Promise<CodexAccess> => ({
   login: 'unknown',
@@ -50,6 +54,10 @@ export interface GateHost {
   access: () => Promise<CodexAccess>;
   run: CodexRunner;
   now: () => Date;
+  /** Runs one request somewhere else than here, instead of `run`. */
+  execute?: (req: StructuredRequest, model: string | undefined) => Promise<CodexOutcome>;
+  /** Asked last, holding the slot. A reason, or null and the call has been counted. */
+  permit?: (key: string, prompt: string) => Promise<InferenceReason | null>;
 }
 const PRODUCTION: GateHost = {
   access: unverifiedAccess,
@@ -59,7 +67,7 @@ const PRODUCTION: GateHost = {
 
 function accessProblem(a: CodexAccess): InferenceReason | null {
   if (a.billing === 'unknown') return 'billing_unverified';
-  if (a.billing !== 'included_only') return 'paid_overflow';
+  if (a.billing === 'overflow_possible') return 'paid_overflow';
   if (a.login === 'unknown') return 'login_unverified';
   if (a.login !== 'chatgpt') return 'login_not_subscription';
   return a.config === 'trusted' ? null : 'config_untrusted';
@@ -76,7 +84,9 @@ export function operationKey(req: StructuredRequest, model: string | undefined):
     req.system,
     req.user,
     outputContract(req.schema),
+    ...(req.salvage ? [outputContract(req.salvage.schema)] : []),
     ...(req.images ?? []).map((i) => i.data),
+    ...(req.search ? [`search ${req.search.domains.join(' ')}`] : []),
   ];
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
@@ -137,20 +147,31 @@ export function gatedClient(options: LlmClientOptions, host: GateHost): Structur
       reason: InferenceReason,
       over: Partial<OperationRecord> = {},
       calls = 0,
+      issues?: ReplyIssue[],
     ): Promise<never> => {
       const next: OperationRecord = { ...prior, ...over, status: 'paused', reason };
-      await store.write(key, req.prompt, next);
+      // Asking again about one that waits already says nothing new, and must not make it look recent.
+      const waits =
+        prior.status === 'paused' && prior.reason === reason && !Object.keys(over).length;
+      if (!waits) await store.write(key, req.prompt, next);
       throw new InferenceDeniedError(reason, {
         calls,
         attempts: next.attempts,
         elapsed_ms: next.elapsed_ms,
         next_retry_at: next.retry_at?.toISOString() ?? null,
+        ...(issues?.length ? { issues } : {}),
       });
     };
 
     if (prior.status === 'done') {
-      if (req.schema.safeParse(prior.output).success) {
-        return { output: prior.output, usage: prior.usage, model: 'codex' };
+      if ((req.salvage?.schema ?? req.schema).safeParse(prior.output).success) {
+        return {
+          output: prior.output,
+          usage: prior.usage,
+          model: 'codex',
+          calls: 0,
+          elapsed_ms: 0,
+        };
       }
       // Checks written in code are not part of the key, so an old reply can stop fitting.
       return pause('invalid_result', { output: null });
@@ -161,22 +182,28 @@ export function gatedClient(options: LlmClientOptions, host: GateHost): Structur
     if (prior.attempts > 0 && !prior.resume_requested && !due) return pause(prior.reason!);
     const held = prior.resume_requested ? null : await store.quotaPause(now());
     if (held) return pause('quota_exhausted', { retry_at: held.retry_at });
-    const problem = accessProblem(await access()) ?? stillAllowed(req);
+    const problem =
+      accessProblem(await access()) ??
+      stillAllowed(req) ??
+      (await host.permit?.(key, req.prompt)) ??
+      null;
     if (problem) return pause(problem);
 
     const attempts = prior.attempts + 1;
     const started = now().getTime();
     const running = { ...prior, attempts, resume_requested: false, retry_at: null };
     await store.write(key, req.prompt, { ...running, status: 'running', reason: null });
-    const result = await executeCodex(req, {
-      run,
-      model,
-      timeoutMs: options.timeoutMs ?? (Number(process.env.LLM_CLI_TIMEOUT_MS) || 300_000),
-      env: process.env,
-    });
+    const result = host.execute
+      ? await host.execute(req, model)
+      : await executeCodex(req, {
+          run,
+          model,
+          timeoutMs: options.timeoutMs ?? (Number(process.env.LLM_CLI_TIMEOUT_MS) || 300_000),
+          env: process.env,
+        });
     const elapsed_ms = prior.elapsed_ms + Math.max(0, now().getTime() - started);
-    if (!result.ok) return pause(result.reason, { ...running, elapsed_ms }, 1);
-    const { output, usage } = result;
+    if (!result.ok) return pause(result.reason, { ...running, elapsed_ms }, 1, result.issues);
+    const { output, usage, issues } = result;
     await store.write(key, req.prompt, {
       ...running,
       status: 'done',
@@ -185,7 +212,17 @@ export function gatedClient(options: LlmClientOptions, host: GateHost): Structur
       output,
       usage,
     });
-    return { output, usage, stopReason: 'end_turn', model: model ?? 'codex' };
+    const took = elapsed_ms - prior.elapsed_ms;
+    const by = model ?? 'codex';
+    return {
+      output,
+      usage,
+      stopReason: 'end_turn',
+      model: by,
+      calls: 1,
+      elapsed_ms: took,
+      ...(issues ? { issues } : {}),
+    };
   }
 
   return {

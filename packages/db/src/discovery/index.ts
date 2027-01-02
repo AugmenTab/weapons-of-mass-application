@@ -160,7 +160,7 @@ export interface Sighting {
   label: string;
   role: SourceRole;
   channel: LeadContext['channel'];
-  method: 'api' | 'email';
+  method: 'api' | 'email' | 'search';
   /** Null for a mere reference: somebody named the posting, and its text is not known. */
   text: string | null;
   /** Why the text of a reference is not known. */

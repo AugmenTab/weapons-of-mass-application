@@ -3,6 +3,7 @@ import {
   Annotation,
   detach,
   FORMS_READER,
+  readByModel,
   mergeDraft,
   Strength,
   uncoveredPassages,
@@ -21,6 +22,7 @@ const NAMED: Record<string, string> = {
   party: 'name',
   technology: 'name',
   skill: 'needs.competency',
+  interest: 'needs.competency',
   credential: 'needs.name',
 };
 
@@ -169,8 +171,16 @@ export function FactEditor({
   const unread = useMemo(() => uncoveredPassages(text, x), [text, x]);
   const quote = (r: Range) => text.slice(r.start, r.end);
 
-  const put = (next: Extraction) => {
-    if (next === x) return;
+  const put = (change: Extraction) => {
+    if (change === x) return;
+    // What the owner cites or sets aside is read now, also where a claim of a model was lost.
+    const had = new Set([...cited, ...x.ignored]);
+    const fresh = [...change.annotations.flatMap((a) => a.evidence), ...change.ignored].filter(
+      (r) => !had.has(r),
+    );
+    const { unread: open, ...rest } = change;
+    const still = open?.filter((u) => !fresh.some((r) => overlaps(r, u)));
+    const next = still?.length ? { ...rest, unread: still } : rest;
     setPast((p) => [...p.slice(-49), x]);
     setX(next);
     setRest(null);
@@ -563,7 +573,9 @@ export function FactEditor({
             <span className="muted small">
               {!dirty && x.producer === FORMS_READER
                 ? 'Read by fixed rules, not checked by you. These facts count until you save your own.'
-                : 'Facts you have not checked never decide anything.'}
+                : !dirty && readByModel(x.producer)
+                  ? 'Read by fixed rules and by Codex, not checked by you. These facts count until you save your own.'
+                  : 'Facts you have not checked never decide anything.'}
             </span>
           )}
         </div>

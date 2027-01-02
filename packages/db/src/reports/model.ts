@@ -24,13 +24,6 @@ import {
 } from '@wma/shared';
 import type { LedgerReadRow } from '../ledger/read';
 
-export interface WeeklySelection {
-  week_start: string;
-  activity_id: string;
-  revision: number;
-  reviewed_assisted: boolean;
-}
-
 export interface RequirementRow {
   effective_sunday: string;
   end_sunday: string | null;
@@ -47,7 +40,6 @@ export interface BuildContext {
   rowSalt: string;
   /** Whether an evidence file is present and intact now (by evidence id). */
   fileAvailable: (evidenceId: string) => boolean;
-  selections?: WeeklySelection[];
   requirements?: RequirementRow[];
 }
 
@@ -207,7 +199,7 @@ function baseData(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Employment population (employment history and the weekly log)
+// Employment population (employment history and the work-search log)
 // ---------------------------------------------------------------------------------------------
 
 interface Candidacy {
@@ -429,7 +421,7 @@ export function buildEmploymentReport(ctx: BuildContext): ReportData {
   const inRange = filtered
     .filter((d) => d.date !== null && d.date >= r.start && d.date <= r.end)
     .sort(compareDated);
-  const undated = filtered.filter((d) => d.date === null).sort(compareDated);
+  const undated = filtered.filter((d) => d.date === null).length;
   const rows = inRange.map((d) => m.project(d));
   const weeks = weekSections(r.start, r.end).map((w) => {
     const ds = inRange.filter((d) => d.date! >= w.slice_start && d.date! <= w.slice_end);
@@ -467,20 +459,7 @@ export function buildEmploymentReport(ctx: BuildContext): ReportData {
       message: `Filtered by ${filterNames.join(', ')}: totals cover only the matching records.`,
     });
   }
-  if (undated.length) {
-    warnings.push({
-      code: 'undated',
-      message: `${undated.length} ${undated.length === 1 ? 'activity has' : 'activities have'} no date and ${undated.length === 1 ? 'is' : 'are'} not in any dated total.`,
-    });
-  }
-  if (weeks.some((w) => w.partial)) {
-    warnings.push({
-      code: 'partial_week',
-      message: 'The period starts or ends mid-week; partial weeks are labeled.',
-    });
-  }
-  const undatedRows = undated.map((d) => m.project(d));
-  warnings.push(...missingReceiptWarnings([...rows, ...undatedRows]));
+  warnings.push(...missingReceiptWarnings(rows));
   for (const row of rows) {
     const src = m.all.find((d) => d.row.activity_id === row.activity_id)!;
     if (row.warnings.includes('incomplete_provenance')) {
@@ -502,11 +481,11 @@ export function buildEmploymentReport(ctx: BuildContext): ReportData {
   return {
     ...baseData(ctx),
     rows,
-    undated: undatedRows,
+    undated: [],
     weeks,
     employment: m.metricsOf(inRange),
     later,
-    excluded: [],
+    excluded: undated ? [{ reason: 'Undated', count: undated }] : [],
     warnings,
     evidence: evidenceFor(ctx, rows, source, m.cands),
     incomplete: warnings.some((w) => w.code === 'attachment_unavailable'),
@@ -514,7 +493,7 @@ export function buildEmploymentReport(ctx: BuildContext): ReportData {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Weekly work-search log: only reviewed, selected employment actions
+// Work-search log: what the owner did to find work, in any period
 // ---------------------------------------------------------------------------------------------
 
 /** Categories that can be a work-search action (incoming decisions and attempts never are). */
@@ -536,130 +515,59 @@ export function requirementFor(
   return hit ? { status: hit.status, value: hit.value } : { status: 'none', value: null };
 }
 
-export type SelectState =
-  'selectable' | 'needs_review' | 'not_creditable' | 'not_an_action' | 'outside_week';
+/** `needs_review`: not recorded as done by the owner, so it is listed only when they tick it. */
+export type SelectState = 'selectable' | 'needs_review' | 'not_an_action';
 
-/** Whether an employment activity may be selected for a week's log, and why not. */
-export function selectability(
-  row: LedgerReadRow,
-  d: { date: string | null },
-  week: string,
-  isFirst: boolean,
-): SelectState {
-  if (!d.date || d.date < week || d.date > addDays(week, 6)) return 'outside_week';
+/** Whether an employment activity belongs in a work-search log, and why not. */
+export function selectability(row: LedgerReadRow, isFirst: boolean): SelectState {
   const cat = categoryOf(row.kind, row.result);
   if (!WEEKLY_CATEGORIES.has(cat)) return 'not_an_action';
   if (cat === 'submission' && !isFirst) return 'not_an_action';
   if (cat === 'interview' && row.result !== 'completed') return 'not_an_action';
-  if (row.mode === 'autonomous' || row.mode === 'unknown') return 'not_creditable';
-  if (row.mode === 'assisted') return 'needs_review';
-  return 'selectable';
+  return row.mode === 'personal' || row.mode === 'assisted' ? 'selectable' : 'needs_review';
+}
+
+/** The number entered for the weeks of a period, when it is the same in all of them. */
+export function requirementOver(
+  reqs: RequirementRow[],
+  start: string,
+  end: string,
+): NonNullable<ReportData['requirement']> {
+  const all = weekSections(start, end).map((w) => requirementFor(reqs, w.week_start));
+  const first = all[0]!;
+  return all.every((q) => q.status === first.status && q.value === first.value)
+    ? first
+    : { status: 'varies', value: null };
 }
 
 export function buildWeeklyReport(ctx: BuildContext): ReportData {
   const r = ctx.request;
   if (r.type !== 'weekly') throw new Error('weekly request expected');
   const m = employmentModel(ctx);
-  const byId = new Map(m.all.map((d) => [d.row.activity_id, d]));
-  const sections = weekSections(r.start, r.end);
-  const selections = (ctx.selections ?? []).filter((s) =>
-    sections.some((w) => w.week_start === s.week_start),
-  );
+  const leaveOut = new Set(r.leave_out);
+  const reviewed = new Set(r.reviewed);
   const chosen: Dated[] = [];
   const warnings: ReportWarning[] = [];
   const excluded = new Map<string, number>();
   const exclude = (reason: string) => excluded.set(reason, (excluded.get(reason) ?? 0) + 1);
-  const chosenIds = new Set<string>();
-  for (const s of selections) {
-    const d = byId.get(s.activity_id);
-    const w = sections.find((x) => x.week_start === s.week_start)!;
-    if (!d) {
-      exclude('Selected, but voided or no longer an employment activity');
-      continue;
-    }
-    if (d.row.revision !== s.revision) {
-      exclude('Selected before a correction: reconfirm');
-      warnings.push({
-        code: 'stale_selection',
-        message: `${d.row.organization_name ?? 'A selected action'} changed after you selected it; reconfirm it to include it.`,
-        row_id: publicRowId(ctx.rowSalt, d.row.activity_id),
-      });
-      continue;
-    }
-    const state = selectability(d.row, d, s.week_start, m.isFirstSubmission(d));
-    if (state === 'outside_week' || (d.date && (d.date < w.slice_start || d.date > w.slice_end))) {
-      exclude('Selected, but now dated outside this week or period: reconfirm');
-      warnings.push({
-        code: 'stale_selection',
-        message: `${d.row.organization_name ?? 'A selected action'} is now dated outside the selected week.`,
-        row_id: publicRowId(ctx.rowSalt, d.row.activity_id),
-      });
-      continue;
-    }
-    if (state === 'not_an_action') {
-      exclude('Not a work-search action (confirmation, attempt, incoming decision)');
-      continue;
-    }
-    if (state === 'not_creditable' || (state === 'needs_review' && !s.reviewed_assisted)) {
-      exclude(
-        state === 'not_creditable'
-          ? 'Autonomous or unknown mode'
-          : 'Assisted entry not individually reviewed',
-      );
-      continue;
-    }
-    chosen.push(d);
-    chosenIds.add(d.row.activity_id);
-  }
-  // What was not selected, by reason (employment only; nothing else is in this population).
   for (const d of m.all) {
-    if (
-      chosenIds.has(d.row.activity_id) ||
-      selections.some((s) => s.activity_id === d.row.activity_id)
-    )
-      continue;
     if (!d.date) {
       exclude('Undated');
       continue;
     }
     if (d.date < r.start || d.date > r.end) continue;
-    const state = selectability(d.row, d, weekStart(d.date), m.isFirstSubmission(d));
-    exclude(
-      state === 'not_an_action'
-        ? 'Not a work-search action (confirmation, attempt, incoming decision)'
-        : state === 'not_creditable'
-          ? 'Autonomous or unknown mode'
-          : 'Not selected',
-    );
+    const state = selectability(d.row, m.isFirstSubmission(d));
+    if (state === 'not_an_action')
+      exclude('Not a work-search action (confirmation, attempt, incoming decision)');
+    else if (leaveOut.has(d.row.activity_id)) exclude('Left out by you');
+    else if (state === 'needs_review' && !reviewed.has(d.row.activity_id))
+      exclude('Not recorded as done by you, and not ticked');
+    else chosen.push(d);
   }
   chosen.sort(compareDated);
   const rows = chosen.map((d) => m.project(d));
-  const weeks = sections.map((w) => {
-    const ids = chosen
-      .filter((d) => d.date! >= w.slice_start && d.date! <= w.slice_end)
-      .map((d) => publicRowId(ctx.rowSalt, d.row.activity_id));
-    const requirement = requirementFor(ctx.requirements ?? [], w.week_start);
-    const difference =
-      requirement.status === 'value' && requirement.value !== null
-        ? Math.max(requirement.value - ids.length, 0)
-        : null;
-    return { ...w, row_ids: ids, requirement, selected: ids.length, difference };
-  });
   if (rows.length === 0)
-    warnings.push({ code: 'empty', message: 'No actions are selected for this log.' });
-  if (weeks.some((w) => w.partial)) {
-    warnings.push({
-      code: 'partial_week',
-      message: 'This log covers part of a week; it is labeled partial.',
-    });
-  }
-  if (weeks.some((w) => w.requirement?.status === 'unknown' || w.requirement?.status === 'none')) {
-    warnings.push({
-      code: 'requirement_unknown',
-      message: 'The number of required searches is unknown for at least one week.',
-    });
-  }
-  warnings.push(...missingReceiptWarnings(rows));
+    warnings.push({ code: 'empty', message: 'Nothing you did in this period is recorded.' });
   for (const row of rows) {
     const missing: string[] = [];
     if (!row.organization) missing.push('employer');
@@ -671,31 +579,35 @@ export function buildWeeklyReport(ctx: BuildContext): ReportData {
       row.warnings.push('missing_fields');
       warnings.push({
         code: 'missing_fields',
-        message: `${row.organization ?? 'A selected action'}: missing ${missing.join('; ')}.`,
+        message: `${row.organization ?? 'An entry'}: missing ${missing.join('; ')}.`,
         row_id: row.row_id,
       });
     }
+    // The agency asks for these too. What is missing is said on the screen and never in the file.
+    const c = row.contact;
+    const blank = [
+      !c.phone && 'phone number',
+      !(c.city && c.state && c.postal_code) && 'city, state and ZIP',
+    ].filter(Boolean);
+    const message = `${row.organization ?? 'An entry'}: the ${blank.join(' and the ')} ${blank.length > 1 ? 'are' : 'is'} blank.`;
+    // Two applications to one employer lack the same, and it is said once.
+    if (blank.length && !warnings.some((w) => w.message === message))
+      warnings.push({ code: 'blank_fields', message, row_id: row.row_id });
   }
-  const source = new Map(m.all.map((d) => [d.row.activity_id, d.row]));
+  if (rows.length && !r.claimant_name)
+    warnings.push({ code: 'blank_fields', message: 'Your name is blank.' });
   return {
     ...baseData(ctx),
     claimant_name: r.claimant_name,
+    requirement: requirementOver(ctx.requirements ?? [], r.start, r.end),
     rows,
     undated: [],
-    weeks,
+    weeks: [],
     later: [],
     excluded: [...excluded.entries()].map(([reason, count]) => ({ reason, count })),
     warnings,
-    evidence: evidenceFor(ctx, rows, source, m.cands),
-    incomplete: warnings.some((w) =>
-      [
-        'partial_week',
-        'missing_fields',
-        'stale_selection',
-        'empty',
-        'attachment_unavailable',
-      ].includes(w.code),
-    ),
+    evidence: [],
+    incomplete: false,
   };
 }
 

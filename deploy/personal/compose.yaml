@@ -3,10 +3,11 @@
 #   docker compose up -d --build                      start, and upgrade
 #   docker compose run --rm admin secret              what to sign in with
 #   docker compose run --rm discovery run             read public job sources once
+#   docker compose run --rm evaluation status         what Codex may read, and what waits
 #   docker compose down                               stop; every volume stays
 #
 # All commands: docs/personal/operating.md. Never add -v to `down`: that deletes your data.
-# Nothing is read or sent by itself until you turn a schedule on, and both are off at first.
+# Nothing is read or sent by itself until you turn a schedule on, and all are off at first.
 name: woma
 
 x-service: &service
@@ -65,6 +66,25 @@ x-applications: &applications
     - files:/woma/files
     - run:/woma/run:ro
   depends_on: *ready
+
+x-evaluation: &evaluation
+  <<: *service
+  working_dir: /app/apps/worker
+  entrypoint: [node, --import, tsx, src/personal/evaluation-main.ts]
+  environment: { <<: *env, WMA_MODE: read }
+  networks: [db, reading]
+  volumes:
+    - db-app:/secrets/db-app:ro
+    - config:/woma/config:ro
+    - run:/woma/run:ro
+  depends_on:
+    <<: *ready
+    codex: { condition: service_healthy }
+
+x-codex: &codex
+  <<: *service
+  working_dir: /app/apps/worker
+  entrypoint: [node, --import, tsx, src/personal/codex-main.ts]
 
 services:
   # Makes the two database passwords, once. The image is built here and used by all.
@@ -136,11 +156,19 @@ services:
       retries: 12
     depends_on: *ready
 
-  # The two schedules wait and do nothing until `admin schedule <name> on`, each by itself.
+  # The three schedules wait and do nothing until `admin schedule <name> on`, each by itself.
   # This one starts the daily run when it is due. It cannot open a form or send anything.
   discovery-schedule:
     <<: *discovery
     entrypoint: [node, --import, tsx, src/personal/schedule.ts, discovery]
+    restart: unless-stopped
+    stop_grace_period: 2m
+
+  # Has Codex search LinkedIn and Indeed, and assess what is open. Like `evaluation`, it has your
+  # rules and no way out of its own.
+  search-schedule:
+    <<: *evaluation
+    entrypoint: [node, --import, tsx, src/personal/schedule.ts, search]
     restart: unless-stopped
     stop_grace_period: 2m
 
@@ -171,6 +199,44 @@ services:
     profiles: [by-name]
     command: [status]
 
+  # Has Codex read open postings, inside the permission you gave with `evaluation allow`, and judges
+  # them again here. It has your rules and no way out.
+  evaluation:
+    <<: *evaluation
+    profiles: [by-name]
+    command: [status]
+
+  # Runs the Codex CLI. It has the sign-in and nothing else of yours, and one way out: the gate.
+  # It starts with the rest, so that `down` ends it too, and does nothing until `evaluation` asks.
+  codex:
+    <<: *codex
+    restart: unless-stopped
+    command: [serve]
+    environment: { <<: *env, WMA_MODE: read }
+    networks: [reading, gate]
+    volumes:
+      - codex:/codex
+      - run:/woma/run:ro
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:4400/health').then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      codex-gate: { condition: service_started }
+
+  # Opens a line to the sign-in and the plan of ChatGPT, and to no other address. The one where
+  # usage is sold by the token is not among them.
+  codex-gate:
+    <<: *codex
+    restart: unless-stopped
+    command: [gate]
+    networks: [gate, outside]
+
 networks:
   # No way out of here, and no port on the host.
   db: { internal: true }
@@ -178,6 +244,9 @@ networks:
   front:
     driver_opts: { com.docker.network.bridge.enable_ip_masquerade: 'false' }
   outside: {}
+  # Between the evaluation and Codex, and between Codex and its gate. No way out of either.
+  reading: { internal: true }
+  gate: { internal: true }
 
 volumes:
   pgdata: {}
@@ -189,3 +258,5 @@ volumes:
   files: {}
   run: {}
   backups: {}
+  # The sign-in of the Codex CLI. In no backup: sign in again instead.
+  codex: {}

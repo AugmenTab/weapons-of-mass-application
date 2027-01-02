@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { discovery } from '@wma/db';
 import { parseBoardUrl } from '@wma/discovery';
+import { PageKind, Publisher } from '@wma/shared/research';
 import { onDomain, OrganizationInput } from '@wma/shared/verification';
 import { isValidZone, LedgerTimeError, addDays, localDateOf, resolveWallTime } from '@wma/shared';
 
@@ -24,7 +25,26 @@ export const Employer = z
     domain: OrganizationInput.shape.domain.unwrap(),
     boards: z.array(board).min(1).max(10),
     pages: z.array(page).max(5).default([]),
+    /** Other domains it runs itself. */
+    other_domains: z.array(OrganizationInput.shape.domain.unwrap()).max(10).default([]),
+    /** Public pages that say what kind of organization it is, and who put each of them up. */
+    research: z
+      .array(z.strictObject({ url: page, publisher: Publisher, kind: PageKind }))
+      .max(24)
+      .default([]),
   })
+  .refine(
+    (e) =>
+      e.research.every(
+        (r) =>
+          (r.publisher === 'employer') ===
+          [e.domain, ...e.other_domains].some((d) => onDomain(r.url, d)),
+      ),
+    {
+      path: ['research'],
+      message: 'a page on its own domains is by the employer, and no other is',
+    },
+  )
   .refine((e) => e.pages.every((p) => onDomain(p, e.domain)), {
     path: ['pages'],
     message: 'only pages on its own domain',

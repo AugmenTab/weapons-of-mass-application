@@ -20,6 +20,10 @@ function AutomationCard({ now }: { now: LocalStatus['automation'] }) {
           <dd>{now.stop ? 'On: nothing is read or sent' : 'Off'}</dd>
           <dt>Reads job sources on a schedule</dt>
           <dd>{word(now.discovery)}</dd>
+          <dt>Searches LinkedIn and Indeed on a schedule</dt>
+          <dd>
+            {word(now.search)}. See <Link to="/openings">Openings</Link>
+          </dd>
           <dt>Applies on a schedule</dt>
           <dd>
             {word(now.applications)}

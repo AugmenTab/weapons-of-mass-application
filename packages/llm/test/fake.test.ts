@@ -43,9 +43,14 @@ describe('prompts and schema', () => {
     expect(schema.required).toContain('work_history');
   });
 
-  it('wire schema has no nullable unions; restore puts null back and the result validates', () => {
-    const wire = JSON.stringify(outputJsonSchema(profileModelOutputSchema));
-    expect(wire).not.toContain('"null"');
+  it('every field is asked for; restore puts null back where one is missing all the same', () => {
+    const wire = outputJsonSchema(profileModelOutputSchema) as {
+      properties: { identity: { required: string[]; properties: Record<string, unknown> } };
+    };
+    // The strict format refuses an object with a field that is not required.
+    const { required, properties } = wire.properties.identity;
+    expect(required).toEqual(Object.keys(properties));
+    expect(properties.headline).toMatchObject({ type: ['string', 'null'] });
     const { restore } = outputFormatFor(profileModelOutputSchema);
     const sparse = {
       identity: { full_name: 'A' },

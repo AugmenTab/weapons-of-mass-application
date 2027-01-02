@@ -1,6 +1,6 @@
 # Personal instance (Record mode)
 
-A private, local workspace for recording your own employment and commercial history. It runs on your machine, binds only to 127.0.0.1, and needs no Google account, model, mailbox, browser worker or profile. The app itself never applies, sends mail or contacts anyone, fetches nothing and runs no background work. Two separate commands do more, when you start or schedule them: one reads public job sources ([discovery.md](discovery.md)), the other sends an application you approved, or allowed in advance ([applying.md](applying.md)). See [record-mode.md](record-mode.md) for the guarantees, [capability-inventory.md](capability-inventory.md) for what is turned off, and [ledger.md](ledger.md) for recording, evidence and importing history, and [reports.md](reports.md) for reports, weekly logs and exports. [screening.md](screening.md) describes the offline vacancy screen, [evaluation.md](evaluation.md) how leads you supply are judged with it, and [verification.md](verification.md) how you verify who is behind them. [profile.md](profile.md) covers your private profile, and [inference.md](inference.md) why no model runs.
+A private, local workspace for recording your own employment and commercial history. It runs on your machine, binds only to 127.0.0.1, and needs no Google account, model, mailbox, browser worker or profile. The app itself never applies, sends mail or contacts anyone, fetches nothing and runs no background work. Separate services do more, when you turn them on: one searches LinkedIn and Indeed and assesses what is open ([search.md](search.md)), and three have commands of their own: one reads public job sources ([discovery.md](discovery.md)), one has Codex read what the rules could not, inside a permission you give ([inference.md](inference.md)), and one sends an application you approved, or allowed in advance ([applying.md](applying.md)). Searching, reading job sources and applying can each be scheduled. See [record-mode.md](record-mode.md) for the guarantees, [capability-inventory.md](capability-inventory.md) for what is turned off, and [ledger.md](ledger.md) for recording, evidence and importing history, and [reports.md](reports.md) for reports, work-search logs and downloads. [screening.md](screening.md) describes the offline vacancy screen, [evaluation.md](evaluation.md) how leads you supply are judged with it, and [verification.md](verification.md) how you verify who is behind them. [profile.md](profile.md) covers your private profile, [employer-research.md](employer-research.md) what public pages say about an employer, and [release.md](release.md) what to check before a new version.
 
 ## Running it
 
@@ -25,13 +25,13 @@ start and prints the path of an `index.html` to open:
 2. Record an application with a synthetic receipt, then an interview from it.
 3. Import a synthetic history (preview first), then the employment and commercial histories.
 4. Freeze an employment report for Dec 13–19, 2026.
-5. Export a PDF, then a ZIP with the CSV and the one receipt picked.
-6. Enter a weekly requirement, select two actions by hand, prepare and export the weekly log.
+5. Download the PDF, then a ZIP with the one receipt picked.
+6. Enter the number of searches asked for, prepare the work-search log of the dates chosen and download it.
 7. Correct the application with a reason; the report flags the change; prepare revision 2.
 8. Prepare the separate commercial (private) report; list saved reports.
 9. Add a reminder on the home page.
 
-Each step has a screenshot and caption, and the exported files are kept in `files/` beside it.
+Each step has a screenshot and caption, and the downloaded files are kept in `files/` beside it.
 The instance is removed at the end. To look around in it yourself, use
 `pnpm personal:demo --keep`: it prints the address and where the owner secret is, and
 `pnpm personal:demo --clean <root>` removes it later (the walkthrough itself is kept).
@@ -50,6 +50,7 @@ In Docker volumes named after the project (`woma_…`). Nothing is stored in the
 | `run` | Stop, the pause for a backup, changes in progress | all but `postgres`; only `app` and `admin` can write |
 | `backups` | Encrypted backups | `admin` |
 | `key` | The backup key | `admin` |
+| `codex` | The sign-in of the Codex CLI. In no backup | `codex` |
 
 A backup covers the database and the whole file store, including private commercial terms. The key is not in it, and without the key nobody can read it.
 
@@ -62,10 +63,10 @@ A backup that is killed can leave saving paused, and an unencrypted working copy
 - `pnpm db:test-up && pnpm db:test-reset` provides the isolated integration-test database. Set `TEST_DATABASE_URL=postgres://wma:wma@127.0.0.1:55432/wma_test`, then run `pnpm test`.
 - `tests/compose/run.sh` checks the Compose stack itself, see [operating.md](operating.md#checks).
 - `pnpm test:personal` starts everything from scratch, with the API as a process on the host:
-  1. Checks the browser flows with an egress monitor, including ledger quick entry, every manual entry path, CSV import, reports, a weekly log, exports and the separate commercial history.
+  1. Checks the browser flows with an egress monitor, including ledger quick entry, every manual entry path, CSV import, reports, a work-search log, downloads and the separate commercial history.
   2. Restarts the instance twice. Imports a synthetic history with a linked receipt, then checks that the ledger and files are identical after another restart. Prepares and exports a report (PDF, CSV, JSON and a ZIP with one receipt) and checks the saved files are byte-identical after a restart.
   3. Backs it up, then checks that wrong keys, altered archives and invalid archives are refused, and that restoring in place is refused.
-  4. Restores into a second instance and signs in to it. Checks that its ledger events, links, evidence and file hashes match the original, that the receipt downloads unchanged, and that the saved report and its export files match byte for byte.
+  4. Restores into a second instance and signs in to it. Checks that its ledger events, links, evidence and file hashes match the original, that the receipt downloads unchanged, and that the report and the files drawn from it match byte for byte.
   5. Removes the throwaway projects.
 
   Evidence, meaning screenshots, a status transcript and `summary.json`, stays in the printed temporary directory, outside the repository.

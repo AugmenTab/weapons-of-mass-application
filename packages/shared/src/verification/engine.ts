@@ -2,12 +2,22 @@ import { createHash } from 'node:crypto';
 import type { Effective, EvaluationResult } from '../evaluation';
 import type { PrincipleItem, SectionItems } from '../owner-profile/contract';
 import { nameKey } from '../owner-profile/rules';
+import {
+  assess,
+  identified,
+  staleFrom,
+  type Assessment,
+  type Dossier,
+  type Standard,
+} from '../research';
 import type { SourceRole } from '../screening/vocabulary';
 import {
   boardAddress,
+  namesPosting,
   namesTenant,
   otherPosting,
   onDomain,
+  postingOf,
   postingsConflict,
   tenantOf,
 } from './address';
@@ -85,6 +95,14 @@ export interface VerifyInput {
   evidence: EvidenceDoc[];
   /** Null when the owner has not approved any version of that section. */
   principles: SectionItems['principles'] | null;
+  /**
+   * Employer research, and the standard the owner switched on for it. Absent while none is: then
+   * nothing here looks at research, and decisions are what they were without it.
+   */
+  research?: {
+    standard: Standard;
+    dossiers: { organization_id: string; sha256: string; dossier: Dossier }[];
+  };
   answers: {
     question_key: string;
     answer: 'accept' | 'exclude';
@@ -306,6 +324,7 @@ class Verifier {
 const CLEARING = new Set<string>([
   'confirmed',
   'endorsed',
+  'listed',
   'open',
   'authorized',
   'available',
@@ -353,6 +372,72 @@ const orderMatters = (v: Verifier, a: Conduct, b: Conduct): boolean => {
     ? means(a) !== means(b)
     : [a, b].some((r) => ['none_found', 'unclear'].includes(r.check.relation));
 };
+/** What a finding quotes, so that an answer to it holds for these words and no others. */
+const quoted = (d: Dossier, a: Assessment) =>
+  a.reasons.map((r) => ({
+    code: r.code,
+    words: r.statements.map((i) => {
+      const s = d.statements[i]!;
+      return [d.sources.find((x) => x.id === s.source)!.url, s.quote, s.field, s.connection];
+    }),
+  }));
+
+/** What research adds for one principle. The owner's own records are never set aside by it. */
+function researched(
+  v: Verifier,
+  out: VerificationFinding[],
+  opening: VerifyInput['openings'][number],
+  p: PrincipleItem,
+  /** What the records on file came to, and whether there are any. */
+  recorded: CheckState | null,
+): CheckState | null {
+  const { research, as_of } = v.input;
+  const mine = research?.dossiers.find((d) => d.organization_id === opening.organization_id);
+  if (!research || !mine) return null;
+  const a = assess(mine.dossier, research.standard, p, opening.division, as_of);
+  const f = { topic: 'conduct' as const, subject: p.category, check_ids: [], profile_ids: [p.id] };
+  const add = (code: string, effect: VerificationFinding['effect']) =>
+    out.push({ ...f, code, effect, question_key: null });
+  if (recorded !== null) {
+    // Records decide. Research that found something else reopens the matter, and clears nothing.
+    if (recorded === 'verified' && a.result !== 'adequate' && a.result !== 'insufficient') {
+      add('research_disagrees', 'investigate');
+      return 'conflicting';
+    }
+    return null;
+  }
+  if (a.result !== 'insufficient') v.expiries.push(a.until);
+  switch (a.result) {
+    case 'violation':
+      add('research_violation', 'reject');
+      return 'negative';
+    case 'contradictory':
+      add('research_contradictory', 'investigate');
+      return 'conflicting';
+    case 'insufficient':
+      add('research_insufficient', 'investigate');
+      return 'unverified';
+    case 'adequate':
+      add('research_adequate', 'note');
+      return 'verified';
+    case 'ambiguous': {
+      // Asked once there is nothing left to read that could answer it.
+      if (a.missing.length) {
+        add('research_unfinished', 'investigate');
+        return 'unverified';
+      }
+      const scope = {
+        principle: { category: p.category, rules: p.rules, label: p.label },
+        organization: opening.organization_id,
+        division: opening.division,
+        opening: opening.id,
+        research: quoted(mine.dossier, a),
+      };
+      ask(v, out, { ...f, code: 'research_ambiguous' }, scope, []);
+      return 'negative';
+    }
+  }
+}
 const sameUnit = (a: string | null, b: string | null) =>
   a !== null && b !== null && nameKey(a) === nameKey(b);
 
@@ -475,6 +560,11 @@ function conduct(
       if (!live.length) continue;
     }
     if (!live.length) {
+      const instead = mine.length ? null : researched(v, out, opening, p, null);
+      if (instead) {
+        states.push(instead);
+        continue;
+      }
       states.push(mine.length ? 'stale' : 'unverified');
       settled(mine.length ? 'conduct_stale' : 'conduct_not_checked', 'investigate', mine);
       continue;
@@ -501,6 +591,8 @@ function conduct(
     if (!found.length) {
       states.push('verified');
       settled('nothing_found', 'note', clears);
+      const other = researched(v, out, opening, p, 'verified');
+      if (other) states.push(other);
       continue;
     }
     for (const r of found) {
@@ -696,7 +788,21 @@ function verifySource(
     (r) => r.check.says,
     (r) => v.docsOf(r).some(apart),
   );
-  if (!simple('identity', identity, 'confirmed') && identity.value) {
+  const studied = input.research?.dossiers.find((d) => d.organization_id === org.id);
+  if (
+    !identity.ids.length &&
+    studied &&
+    studied.dossier.employer.domain === org.domain &&
+    input.research!.standard.readers.includes(studied.dossier.reader) &&
+    input.as_of >= studied.dossier.as_of &&
+    input.as_of < staleFrom(studied.dossier, input.research!.standard) &&
+    identified(studied.dossier)
+  ) {
+    // Nobody recorded anything about who this is. Somebody else's page names it and its domain.
+    v.expiries.push(staleFrom(studied.dossier, input.research!.standard));
+    states.identity = 'verified';
+    add('identity', 'research_identity', 'note');
+  } else if (!simple('identity', identity, 'confirmed') && identity.value) {
     add('identity', 'identity_doubtful', 'investigate', { check_ids: identity.ids });
   }
 
@@ -718,9 +824,58 @@ function verifySource(
     }
     return boards.get(tenant)!;
   };
-  const official = (url: string | null) => own(url) || endorsement(url)?.value === 'endorsed';
-  const officialDocs = (r: RecordedCheck) => v.docsOf(r).every((d) => official(d.url));
-  const officialDoc = (r: RecordedCheck) => v.docsOf(r).some((d) => official(d.url));
+  const jobs = new Map<string, ReturnType<typeof v.settle>>();
+  /**
+   * Without that, a link on the employer's own site to one posting vouches for this posting alone:
+   * same provider, region, board and number, for the opening it was recorded for.
+   */
+  const jobLink = (posting: string) => {
+    if (!jobs.has(posting)) {
+      jobs.set(
+        posting,
+        v.settle(
+          v.newest('job', (c) => c.opening_id === opening.id && c.posting === posting),
+          (r) => ownDocs(r) && r.check.evidence.some((e) => namesPosting(e.quote, posting)),
+          (r) => r.check.says,
+          ownDoc,
+        ),
+      );
+    }
+    return jobs.get(posting)!;
+  };
+  const listedJob = (url: string | null): boolean => {
+    const posting = url && postingOf(url);
+    if (!posting) return false;
+    // A site that disowns the board, or contradicts itself about it, vouches for nothing there.
+    const b = endorsement(url);
+    if (b && (b.value === 'denied' || b.doubt)) return false;
+    return jobLink(posting).value === 'listed';
+  };
+  /** Its own site speaks against this one posting, whatever it says about the board. */
+  const disowned = (url: string | null) => {
+    const posting = url && postingOf(url);
+    const j = posting ? jobLink(posting) : null;
+    return j !== null && (j.value === 'denied' || j.doubt);
+  };
+  const official = (url: string | null) =>
+    own(url) || (!disowned(url) && (endorsement(url)?.value === 'endorsed' || listedJob(url)));
+  /** A page of the board speaks for that one posting where the words themselves link to it. */
+  const speaks = (r: RecordedCheck) =>
+    r.check.evidence.map((e) => {
+      const { url } = v.docs.get(e.observation_id)!;
+      const posting = source.url && postingOf(source.url);
+      return (
+        official(url) ||
+        (!!url &&
+          !!posting &&
+          tenantOf(url) === tenantOf(source.url!) &&
+          (postingOf(url) ?? posting) === posting &&
+          namesPosting(e.quote, posting) &&
+          listedJob(source.url))
+      );
+    });
+  const officialDocs = (r: RecordedCheck) => speaks(r).every(Boolean);
+  const officialDoc = (r: RecordedCheck) => speaks(r).some(Boolean);
 
   /** Somebody who can know said it: the employer, or a page apart from every listing and broker. */
   const attributable = (r: RecordedCheck) =>
@@ -736,8 +891,14 @@ function verifySource(
   const intermediary = intermediaries.has(source.source_id);
   const direct = !intermediary && official(source.url);
   let submit = direct;
-  if (direct) states.board = own(source.url) ? 'not_needed' : 'verified';
-  else if (!intermediary) {
+  if (direct && listedJob(source.url) && endorsement(source.url)?.value !== 'endorsed') {
+    states.board = 'not_needed';
+    states.job = 'verified';
+  } else if (direct) states.board = own(source.url) ? 'not_needed' : 'verified';
+  else if (!intermediary && disowned(source.url)) {
+    states.job = 'negative';
+    add('job', 'job_denied', 'investigate', { check_ids: jobLink(postingOf(source.url!)!).ids });
+  } else if (!intermediary) {
     const b = endorsement(source.url);
     states.board = b?.value === 'denied' ? 'negative' : (b?.state ?? 'unverified');
     add('board', b?.value === 'denied' ? 'board_denied' : `board_${states.board}`, 'investigate', {

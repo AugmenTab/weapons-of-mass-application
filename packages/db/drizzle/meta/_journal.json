@@ -274,6 +274,48 @@
       "when": 1798402380231,
       "tag": "0038_spent_passes",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1798438055858,
+      "tag": "0039_inference_permissions",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1798441561165,
+      "tag": "0040_employer_research",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1798478273729,
+      "tag": "0041_reply_issues",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1798518906320,
+      "tag": "0042_inference_confirmations",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1798528276243,
+      "tag": "0043_unattended_work",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1798740905010,
+      "tag": "0044_posting_rejections",
+      "breakpoints": true
     }
   ]
 }

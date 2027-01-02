@@ -20,6 +20,11 @@ import {
   parseDraft,
   pointOf,
   resolveDraft,
+  SEMANTIC_READER,
+  SEMANTIC_READERS,
+  semanticHolds,
+  together,
+  uncoveredPassages,
   type DatedDecision,
   type EvaluationResult,
   type EvaluationRuleset,
@@ -29,12 +34,13 @@ import { evaluateLead, type EvaluateInput } from '@wma/shared/evaluation/engine'
 import type { Observation, ScreeningSource, SourceRole } from '@wma/shared/screening';
 import { cleanUrl, redact } from '@wma/shared/verification';
 import type { TenantHandle, Tx } from '../client';
+import { heldRejections } from './rejected';
 import { listLedgerSubmittedJobKeys } from '../ledger';
 import { LedgerConflictError, LedgerNotFoundError, LedgerValidationError } from '../ledger/errors';
 import { canonicalJson, sha256Hex } from '../ledger/util';
 import { freezeManifest, loadManifest } from '../owner-profile';
 import { withUserLock } from '../repos/locks';
-import { mustBeNewest, type Basis } from '../verification/by-rule';
+import { mustBeNewest, newestText, type Basis } from '../verification/by-rule';
 import {
   leadDecisions,
   leadEvaluations,
@@ -91,7 +97,8 @@ function sameRequest(row: { requestSha256: string }, sha: string): void {
 
 export interface NewObservation {
   request_key: string;
-  method: 'page' | 'api' | 'email' | 'manual';
+  /** `search`: read through a web search, so its words are close to the page and no copy of it. */
+  method: 'page' | 'api' | 'email' | 'manual' | 'search';
   /** When it was seen. Defaults to now. */
   observed_at?: string;
   text?: string;
@@ -333,11 +340,29 @@ export async function observe(
   );
 }
 
-async function newestReading(tx: Tx, h: TenantHandle, userId: string, observationId: string) {
+/** What a model read and the owner has not checked. */
+const isProposal = (body: unknown): boolean =>
+  (body as Extraction | undefined)?.method === 'model' && !(body as Extraction).reviewed;
+
+async function newestReading(
+  tx: Tx,
+  h: TenantHandle,
+  userId: string,
+  observationId: string,
+  proposals = true,
+) {
   const [last] = await tx
     .select()
     .from(leadExtractions)
-    .where(and(mine(leadExtractions, h, userId), eq(leadExtractions.observationId, observationId)))
+    .where(
+      and(
+        mine(leadExtractions, h, userId),
+        eq(leadExtractions.observationId, observationId),
+        proposals
+          ? undefined
+          : sql`not (${leadExtractions.body}->>'method' = 'model' and not (${leadExtractions.body}->>'reviewed')::boolean)`,
+      ),
+    )
     .orderBy(desc(leadExtractions.revision))
     .limit(1);
   return last;
@@ -475,7 +500,11 @@ export async function readByRules(
     lh.run(async (tx) => {
       const o = await own(tx, h, userId, leadObservations, observationId);
       if (o.body === null || o.method !== 'api' || sha256Hex(o.body) !== o.sha256) return null;
-      const last = await newestReading(tx, h, userId, observationId);
+      // What a model read stands beside this, and neither replaces the other.
+      const newest = await newestReading(tx, h, userId, observationId);
+      const last = isProposal(newest?.body)
+        ? await newestReading(tx, h, userId, observationId, false)
+        : newest;
       if (last && !readByForms((last.body as Extraction).producer)) return null;
       if (last && (last.body as Extraction).reviewed) return null;
       const x = readForms(o.body);
@@ -485,12 +514,120 @@ export async function readByRules(
           tenantId: h.tenantId,
           userId,
           observationId,
-          revision: (last?.revision ?? 0) + 1,
+          revision: (newest?.revision ?? 0) + 1,
           body: x,
           sha256,
         });
       }
       return x;
+    }),
+  );
+}
+
+/**
+ * Leads that are still open, the most promising first. One of a posting that was applied for, or
+ * that is here twice, is not among them. With `named` it is that lead alone, repeat or not: to read
+ * a posting is not to apply for it, and nothing about the repeat changes.
+ */
+export async function openLeads(h: TenantHandle, userId: string, deps: LeadDeps, named?: string) {
+  const level = { higher: 0, normal: 1, lower: 2, none: 3 };
+  return (await listLeads(h, userId, deps))
+    .filter(
+      (l) =>
+        l.latest?.effective.action === 'review' && (named ? l.id === named : !l.latest.duplicate),
+    )
+    .sort((a, b) => {
+      const [p, q] = [a.latest!.priority, b.latest!.priority];
+      return (
+        level[p.level] - level[q.level] ||
+        (p.place?.order ?? 1e9) - (q.place?.order ?? 1e9) ||
+        (a.id < b.id ? -1 : 1)
+      );
+    });
+}
+
+export interface UnreadText {
+  lead_id: string;
+  basis: Basis;
+  text: string;
+}
+/**
+ * The newest texts of a lead that rules read in part only and the owner has not touched. Only what
+ * an interface returned: a pasted text or a page may hold more than a public posting.
+ */
+export async function unreadTexts(
+  h: TenantHandle,
+  userId: string,
+  leadId: string,
+): Promise<UnreadText[]> {
+  return h.run(async (tx) => {
+    const sources = await tx
+      .select({ id: leadSources.id })
+      .from(leadSources)
+      .where(
+        and(
+          mine(leadSources, h, userId),
+          eq(leadSources.leadId, leadId),
+          eq(leadSources.purpose, 'listing'),
+        ),
+      )
+      .orderBy(asc(leadSources.createdAt), asc(leadSources.id));
+    const out: UnreadText[] = [];
+    for (const s of sources) {
+      const at = await newestText(tx, h, userId, s.id);
+      if (!at) continue;
+      const o = await own(tx, h, userId, leadObservations, at.id);
+      if (o.method !== 'api' || o.body === null || sha256Hex(o.body) !== o.sha256) continue;
+      const newest = (await newestReading(tx, h, userId, o.id))?.body as Extraction | undefined;
+      // One of an earlier reader still counts, and may be read again.
+      if (newest?.producer === SEMANTIC_READER && semanticHolds(o.body, newest)) continue;
+      const last = isProposal(newest)
+        ? ((await newestReading(tx, h, userId, o.id, false))?.body as Extraction | undefined)
+        : newest;
+      if (!last || last.reviewed || !readByForms(last.producer)) continue;
+      if (!uncoveredPassages(o.body, last).length) continue;
+      const basis = { source_id: s.id, observation_id: o.id, sha256: o.sha256! };
+      out.push({ lead_id: leadId, basis, text: o.body });
+    }
+    return out;
+  });
+}
+
+/**
+ * Keeps what a model read in a text. It counts beside what the rules read, for as long as its words
+ * pass the checks. Nothing is kept for a text that is no longer the newest, or that the owner has
+ * read.
+ */
+export async function saveSemantic(
+  h: TenantHandle,
+  userId: string,
+  basis: Basis,
+  read: Extraction,
+): Promise<'saved' | 'unchanged' | 'owner_has_read_it'> {
+  const x = Extraction.parse(read);
+  return withUserLock(h, userId, (lh) =>
+    lh.run(async (tx) => {
+      await mustBeNewest(tx, h, userId, basis);
+      const o = await own(tx, h, userId, leadObservations, basis.observation_id);
+      if (o.body === null || sha256Hex(o.body) !== o.sha256 || !semanticHolds(o.body, x)) {
+        throw invalid('extraction', 'does_not_fit', 'This does not fit the text.');
+      }
+      const last = await newestReading(tx, h, userId, o.id);
+      const body = last?.body as Extraction | undefined;
+      if (body && !isProposal(body) && !(readByForms(body.producer) && !body.reviewed)) {
+        return 'owner_has_read_it';
+      }
+      const sha256 = sha256Hex(canonicalJson(x));
+      if (last?.sha256 === sha256) return 'unchanged';
+      await tx.insert(leadExtractions).values({
+        tenantId: h.tenantId,
+        userId,
+        observationId: o.id,
+        revision: (last?.revision ?? 0) + 1,
+        body: x,
+        sha256,
+      });
+      return 'saved';
     }),
   );
 }
@@ -510,6 +647,8 @@ export interface PinnedInput {
   extractions: Record<string, string>;
   /** Newer drafts, by observation. Absent when there are none. */
   drafts?: Record<string, string>;
+  /** What a model read beside the rules, by observation. Absent when nothing was. */
+  semantic?: Record<string, string>;
   duplicate: EvaluationResult['duplicate'];
 }
 
@@ -534,7 +673,7 @@ async function assemble(
           .where(and(mine(leadObservations, h, userId), inArray(leadObservations.id, obsIds)))
           .orderBy(asc(leadObservations.sequence))
       : [];
-    const xIds = Object.values(pinned.extractions);
+    const xIds = [...Object.values(pinned.extractions), ...Object.values(pinned.semantic ?? {})];
     const xs = xIds.length
       ? await tx
           .select()
@@ -581,6 +720,12 @@ async function assemble(
         }),
       ),
       unchecked: Object.keys(pinned.drafts ?? {}),
+      semantic: Object.fromEntries(
+        Object.entries(pinned.semantic ?? {}).flatMap(([o, id]) => {
+          const x = xs.find((q) => q.id === id)?.body as Extraction | undefined;
+          return x ? [[o, x]] : [];
+        }),
+      ),
       profile: { as_of: profile.as_of, items: profile.items, revisions: profile.revisions },
       duplicate: pinned.duplicate,
     };
@@ -635,12 +780,13 @@ function basis(
   e: typeof leadEvaluations.$inferSelect,
   m: typeof profileManifests.$inferSelect,
 ): string {
-  const { context, sources, extractions } = e.input as PinnedInput;
+  const { context, sources, extractions, semantic } = e.input as PinnedInput;
   return canonicalJson({
     ruleset: e.ruleset,
     context,
     sources,
     extractions,
+    ...(semantic ? { semantic } : {}),
     profile: [
       m.factsId,
       m.preferencesId,
@@ -700,6 +846,8 @@ async function evaluationView(
     .filter(({ e, m }) => e.id === row.id || basis(e, m) === basis(row, manifest!))
     .map(({ d }) => ({ id: d.id, decided_on: d.decidedOn, ...(d.body as OwnerDecision) }));
   const result = row.result as EvaluationResult;
+  // Turned down on the page Openings. That is about the job, so it outlasts a new text.
+  const rejected = (await heldRejections(tx, h, userId, row.leadId)).length > 0;
   return {
     id: row.id,
     lead_id: row.leadId,
@@ -710,7 +858,9 @@ async function evaluationView(
     result,
     result_sha256: row.resultSha256,
     decisions,
-    effective: effective(result, decisions, today),
+    effective: rejected
+      ? { action: 'skipped', review: null, waived: [] }
+      : effective(result, decisions, today),
     basis_sha256: sha256Hex(
       canonicalJson({
         basis: basis(row, manifest!),
@@ -769,6 +919,7 @@ export async function evaluate(
                 observationId: leadExtractions.observationId,
                 reviewed: sql<boolean>`(${leadExtractions.body}->>'reviewed')::boolean`,
                 byRules: sql<boolean>`coalesce(${leadExtractions.body}->>'producer' like 'posting-forms/%', false)`,
+                byModel: sql<boolean>`${leadExtractions.body}->>'method' = 'model' and ${inArray(sql`${leadExtractions.body}->>'producer'`, [...SEMANTIC_READERS])}`,
               })
               .from(leadExtractions)
               .where(
@@ -803,14 +954,20 @@ export async function evaluate(
         // The same goes for what the rules read, which only the owner's own check replaces.
         const rank = (x: (typeof xs)[number]) => (x.reviewed ? 2 : x.byRules ? 1 : 0);
         const best = new Map<string, number>();
-        for (const x of xs)
+        const semantic: Record<string, string> = {};
+        const read = xs.filter((x) => x.reviewed || !x.byModel);
+        for (const x of read)
           best.set(x.observationId, Math.max(rank(x), best.get(x.observationId) ?? 0));
-        for (const x of xs) {
+        for (const x of read) {
           if (rank(x) === best.get(x.observationId)) {
             extractions[x.observationId] = x.id;
             delete drafts[x.observationId];
           } else if (rank(x) === 0) drafts[x.observationId] = x.id;
         }
+        // Only beside what the rules read. Facts the owner checked are never added to.
+        for (const x of xs)
+          if (!read.includes(x) && best.get(x.observationId) === 1)
+            semantic[x.observationId] = x.id;
         return {
           lead_id: leadId,
           context: lead.context as LeadContext,
@@ -823,6 +980,7 @@ export async function evaluate(
           })),
           extractions,
           ...(Object.keys(drafts).length ? { drafts } : {}),
+          ...(Object.keys(semantic).length ? { semantic } : {}),
           urls: sources.filter((s) => s.locatorKind === 'url').map((s) => s.locator),
         };
       },
@@ -981,9 +1139,9 @@ export async function getLead(h: TenantHandle, userId: string, leadId: string, d
         ),
       )
       .orderBy(asc(leadObservations.sequence));
-    const xs = obs.length
+    const all = obs.length
       ? await tx
-          .selectDistinctOn([leadExtractions.observationId])
+          .select()
           .from(leadExtractions)
           .where(
             and(
@@ -994,8 +1152,18 @@ export async function getLead(h: TenantHandle, userId: string, leadId: string, d
               ),
             ),
           )
-          .orderBy(leadExtractions.observationId, desc(leadExtractions.revision))
+          .orderBy(asc(leadExtractions.revision))
       : [];
+    // Shown as it counts: what the model read together with what the rules read.
+    const shown = (o: (typeof obs)[number]) => {
+      const own = all.filter((x) => x.observationId === o.id);
+      const last = own.at(-1);
+      if (!last) return null;
+      const body = last.body as Extraction;
+      const rules = own.findLast((x) => !isProposal(x.body))?.body as Extraction | undefined;
+      const add = rules && !rules.reviewed && o.body !== null && semanticHolds(o.body, body);
+      return { revision: last.revision, body: add ? together(o.body!, rules, body) : body };
+    };
     const evals = await tx
       .select()
       .from(leadEvaluations)
@@ -1018,7 +1186,6 @@ export async function getLead(h: TenantHandle, userId: string, leadId: string, d
         observations: obs
           .filter((o) => o.sourceId === s.id)
           .map((o) => {
-            const x = xs.find((q) => q.observationId === o.id);
             return {
               id: o.id,
               kind: o.kind as 'capture' | 'failure',
@@ -1027,7 +1194,7 @@ export async function getLead(h: TenantHandle, userId: string, leadId: string, d
               sha256: o.sha256,
               removed: o.removed,
               outcome: o.outcome,
-              extraction: x ? { revision: x.revision, body: x.body as Extraction } : null,
+              extraction: shown(o),
             };
           }),
       })),

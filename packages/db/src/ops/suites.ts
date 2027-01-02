@@ -194,7 +194,7 @@ export const ledgerSuite: PersonalSuite = async (ctx) => {
   );
 };
 
-/** Saved reports and export files: snapshot hashes, file hashes and bytes on disk. */
+/** Frozen reports, and the files that versions before kept of them: hashes and bytes on disk. */
 async function reportFingerprint(
   home: string,
 ): Promise<{ digest: string; snapshots: number; files: number; bad: number }> {
@@ -226,11 +226,18 @@ async function reportFingerprint(
   }
 }
 
-async function downloadSha(url: string, cookie: string, fileId: string) {
-  const r = await fetch(`${url}/api/reports/files/${fileId}`, { headers: { cookie } });
+type Wanted = { report: string; format: string; evidence?: string[] };
+
+async function downloadSha(url: string, cookie: string, w: Wanted) {
+  const r = await fetch(`${url}/api/reports/${w.report}/download`, {
+    method: 'POST',
+    headers: { cookie, origin: url, 'content-type': 'application/json' },
+    body: JSON.stringify({ format: w.format, evidence_link_ids: w.evidence ?? [] }),
+  });
   const bytes = Buffer.from(await r.arrayBuffer());
   return {
     status: r.status,
+    bytes,
     sha: createHash('sha256').update(bytes).digest('hex'),
     disposition: r.headers.get('content-disposition') ?? '',
     cache: r.headers.get('cache-control') ?? '',
@@ -239,7 +246,7 @@ async function downloadSha(url: string, cookie: string, fileId: string) {
 
 const reportSeen: {
   digest?: string;
-  files?: Record<string, string>;
+  files?: Array<Wanted & { sha: string }>;
   reportId?: string;
   revision2?: string;
   digests?: { r1: string; r2: string };
@@ -280,53 +287,43 @@ export const reportsSuite: PersonalSuite = async (ctx) => {
       `status ${made.status}; submitted ${view.data?.employment?.submitted}, with receipt ${view.data?.employment?.with_receipt}`,
     );
     const receipt = view.data?.evidence?.find((e) => e.purpose === 'confirmation');
-    const ex = await call('POST', `/api/reports/${view.id}/exports`, {
-      request_key: 'test-personal-export-01',
-      formats: ['pdf', 'csv', 'json'],
-      zip: false,
-    });
-    const zip = await call('POST', `/api/reports/${view.id}/exports`, {
-      request_key: 'test-personal-export-02',
-      formats: ['pdf'],
-      zip: true,
-      evidence_link_ids: receipt ? [receipt.link_id] : [],
-    });
-    const files = [
-      ...(((ex.body as unknown as { files?: Array<{ id: string; format: string }> }).files ??
-        []) as Array<{ id: string; format: string }>),
-      ...(((zip.body as unknown as { files?: Array<{ id: string; format: string }> }).files ??
-        []) as Array<{ id: string; format: string }>),
-    ];
-    const shas: Record<string, string> = {};
+    const files: Array<Wanted & { sha: string }> = [];
     let headersOk = true;
-    for (const f of files) {
-      const d = await downloadSha(ctx.url, cookie, f.id);
-      shas[f.id] = d.sha;
+    for (const w of [
+      { report: view.id!, format: 'pdf' },
+      { report: view.id!, format: 'csv' },
+      { report: view.id!, format: 'json' },
+      { report: view.id!, format: 'zip', evidence: receipt ? [receipt.link_id] : [] },
+    ]) {
+      const d = await downloadSha(ctx.url, cookie, w);
+      files.push({ ...w, sha: d.sha });
       headersOk &&=
         d.status === 200 &&
         d.disposition.startsWith('attachment;') &&
         d.cache === 'private, no-store';
     }
+    const unchanged = async (at: string, as: string, all = files) => {
+      for (const f of all) if ((await downloadSha(at, as, f)).sha !== f.sha) return false;
+      return true;
+    };
     check(
       '02-E',
       'PDF, CSV, JSON and a ZIP with one chosen receipt download as private attachments',
-      ex.status === 201 && zip.status === 201 && files.length === 4 && headersOk,
+      headersOk,
       `${files.length} files`,
     );
     const before = await reportFingerprint(ctx.home);
     const url = await ctx.restart();
     const after = await reportFingerprint(ctx.home);
     const again = await session(url, ctx.secretFile);
-    let same = true;
-    for (const [id, sha] of Object.entries(shas))
-      same &&= (await downloadSha(url, again, id)).sha === sha;
+    const same = await unchanged(url, again);
     check(
       '02-F',
-      'saved reports and export files are unchanged across a restart',
+      'reports and the files drawn from them are unchanged across a restart',
       before.digest === after.digest && after.bad === 0 && same,
-      `${after.snapshots} reports, ${after.files} files`,
+      `${after.snapshots} reports`,
     );
-    // 02-F: correct a record, prepare revision 2; revision 1 and its files stay as they were.
+    // 02-F: correct a record, prepare revision 2; revision 1 stays as it was.
     const call2 = api(url, again);
     const r1 = (await call2('GET', `/api/reports/${view.id}`)).body as unknown as {
       data_sha256?: string;
@@ -355,18 +352,9 @@ export const reportsSuite: PersonalSuite = async (ctx) => {
       request_key: 'test-personal-regenerate-01',
     });
     const v2 = rev2.body as unknown as { id?: string; revision?: number; data_sha256?: string };
-    const ex2 = await call2('POST', `/api/reports/${v2.id}/exports`, {
-      request_key: 'test-personal-export-03',
-      formats: ['csv'],
-    });
-    const f2 = ((ex2.body as unknown as { files?: Array<{ id: string }> }).files ?? [])[0];
-    const csv2 = f2
-      ? await fetch(`${url}/api/reports/files/${f2.id}`, { headers: { cookie: again } })
-      : null;
-    const csv2Text = csv2 ? await csv2.text() : '';
-    let rev1Same = true;
-    for (const [id, sha] of Object.entries(shas))
-      rev1Same &&= (await downloadSha(url, again, id)).sha === sha;
+    const second = { report: v2.id!, format: 'csv' };
+    const csv2 = await downloadSha(url, again, second);
+    const rev1Same = await unchanged(url, again);
     check(
       '02-F',
       'after a correction, revision 1 keeps its digest and file bytes; revision 2 shows the change',
@@ -376,15 +364,15 @@ export const reportsSuite: PersonalSuite = async (ctx) => {
         rev2.status === 201 &&
         v2.revision === 2 &&
         v2.data_sha256 !== r1.data_sha256 &&
-        csv2Text.includes('Corrected Synthetic Role') &&
+        csv2.bytes.toString().includes('Corrected Synthetic Role') &&
         rev1Same,
       `correction ${fixed.status}, revision ${v2.revision}`,
     );
-    if (f2) shas[f2.id] = createHash('sha256').update(Buffer.from(csv2Text)).digest('hex');
+    files.push({ ...second, sha: csv2.sha });
     reportSeen.digest = (await reportFingerprint(ctx.home)).digest;
     // The correction is a new ledger event; the backup (taken after every suite) includes it.
     seen.digest = (await ledgerFingerprint(ctx.home)).digest;
-    reportSeen.files = shas;
+    reportSeen.files = files;
     reportSeen.reportId = view.id;
     reportSeen.revision2 = v2.id;
     reportSeen.digests = { r1: r1.data_sha256 ?? '', r2: v2.data_sha256 ?? '' };
@@ -393,14 +381,14 @@ export const reportsSuite: PersonalSuite = async (ctx) => {
   const fp = await reportFingerprint(ctx.home);
   check(
     '02-F',
-    'restored reports match: snapshot hashes, export records and file bytes',
+    'restored reports match: snapshot hashes, and any files kept before',
     reportSeen.digest !== undefined && fp.digest === reportSeen.digest && fp.bad === 0,
     `${fp.snapshots} reports, ${fp.files} files`,
   );
   const cookie = await session(ctx.url, ctx.secretFile);
-  let same = Object.keys(reportSeen.files ?? {}).length === 5;
-  for (const [id, sha] of Object.entries(reportSeen.files ?? {}))
-    same &&= (await downloadSha(ctx.url, cookie, id)).sha === sha;
+  let same = reportSeen.files?.length === 5;
+  for (const f of reportSeen.files ?? [])
+    same &&= (await downloadSha(ctx.url, cookie, f)).sha === f.sha;
   const get = api(ctx.url, cookie);
   const one = (await get('GET', `/api/reports/${reportSeen.reportId}`)).body as unknown as {
     data_sha256?: string;

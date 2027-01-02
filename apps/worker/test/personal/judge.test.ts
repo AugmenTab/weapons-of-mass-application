@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { discovery, leads, ownerProfile, verification } from '@wma/db';
+import { discovery, leads, verification } from '@wma/db';
 import { readForms } from '@wma/shared/evaluation';
 import { publicHttp, runDiscovery } from '../../src/personal/discover';
 import { Settings } from '../../src/personal/settings';
@@ -10,12 +10,21 @@ import {
   form,
   GOOD,
   html,
+  ID,
+  JOB,
+  JOB_BOARD,
+  JOB_REGISTER,
+  JOB_SITE,
+  JOB_WORLD,
+  jobPage,
+  jobSettings,
   post,
   REGISTER,
   SETTINGS,
   SITE,
   WORLD,
 } from './opening';
+import { approve } from './approve';
 import { setupEnv, type TestEnv, type TestTenant } from '../helpers';
 
 /** Everything here is made up. No lead, link, check or decision exists before a run makes it. */
@@ -28,60 +37,8 @@ afterAll(() => env.cleanup());
 beforeEach(async () => {
   now = new Date('2026-12-21T14:30:00Z');
   o = await env.makeTenant();
-  await approve(o);
+  await approve(o, deps);
 });
-
-const stated = { state: 'stated', confidence: 'documented' };
-async function approve(t: TestTenant) {
-  const { id } = await ownerProfile.addSource(t.handle, t.userId, {
-    kind: 'document',
-    label: 'Synthetic letter',
-  });
-  const b = { ...stated, sources: [{ source_id: id }] };
-  const paid = { basis: 'paid_production', authorship: 'independent' };
-  const sections: Record<string, Record<string, unknown>[]> = {
-    facts: [
-      {
-        ...b,
-        ...paid,
-        id: 'haskell',
-        kind: 'experience',
-        competency: 'Haskell',
-        periods: [{ start: '2018-01-01', end: '2022-01-01' }],
-      },
-    ],
-    preferences: [
-      { ...b, id: 'home', kind: 'location', fully_remote: true, home: 'OH', portability: [] },
-      { ...b, id: 'out', kind: 'exclusions', undisclosed_party: true, unrelated_labor: true },
-      { ...b, id: 'oc', kind: 'workload', what: 'on_call', limit: null, beyond: 'exclude' },
-    ],
-    principles: [
-      {
-        ...b,
-        id: 'p1',
-        kind: 'principle',
-        label: 'Synthetic principle',
-        category: 'neutral_a',
-        rules: [{ relation: 'own_activity', stance: 'exclude' }],
-      },
-    ],
-  };
-  for (const [section, items] of Object.entries(sections)) {
-    const name = section as 'facts';
-    await ownerProfile.saveDraft(t.handle, t.userId, name, { expected_version: 0, items }, deps);
-    await ownerProfile.approve(
-      t.handle,
-      t.userId,
-      name,
-      {
-        expected_version: 1,
-        expected_revision_id: null,
-        item_ids: items.map((i) => i.id as string),
-      },
-      deps,
-    );
-  }
-}
 
 async function run(
   over: Record<string, unknown> = {},
@@ -136,7 +93,7 @@ describe('one opening from its board to a verified decision, with nobody’s hel
     const lead = await leads.getLead(o.handle, o.userId, (await all())[0]!.id, deps);
     const read = lead.sources.flatMap((s) => s.observations.flatMap((x) => x.extraction ?? []));
     expect(read.map((x) => [x.body.producer, x.body.reviewed])).toEqual([
-      ['posting-forms/2', false],
+      ['posting-forms/3', false],
     ]);
     const known = await verification.checksByRule(
       o.handle,
@@ -200,6 +157,87 @@ describe('one opening from its board to a verified decision, with nobody’s hel
   });
 });
 
+describe('an employer whose site links to one job and not to its board', () => {
+  const go = (over: Record<string, unknown> = {}) =>
+    run({ ...JOB_WORLD, ...over }, jobSettings('neutral_a'));
+  it('verifies that job, and the other one on the same board stays unverified', async () => {
+    const { said } = await go();
+    expect(said).toEqual({
+      verified: 1,
+      eligible: 1,
+      'needs.board_unverified': 1,
+      'needs.route_unverified': 1,
+      'needs.vacancy_unverified': 1,
+    });
+    const list = await all();
+    const of = async (title: string) =>
+      verification.currentDecision(
+        o.handle,
+        o.userId,
+        list.find((l) => l.label.startsWith(title))!.id,
+        deps,
+      );
+    const d = (await of('Tools Engineer'))!;
+    expect([d.standing, d.result.destination]).toEqual(['verified', JOB]);
+    const rules = await verification.checksByRule(o.handle, o.userId, d.result.opening_id!);
+    expect(rules.filter((c) => c.topic === 'job')).toMatchObject([
+      { rule: 'job-link/1', posting: `lever:rowan/${ID}1`, says: 'listed' },
+    ]);
+    expect((await of('Platform Engineer'))!.standing).toBe('review');
+    // It holds for two weeks at most, and the day after the page is not asked for it again.
+    now = new Date('2026-12-22T14:30:00Z');
+    expect((await go()).said).toMatchObject({ verified: 1 });
+  });
+  it.each<[string, Record<string, unknown>]>([
+    ['the link leads to another posting', { [JOB_SITE]: jobPage(`${JOB.slice(0, -1)}9`) }],
+    [
+      'the link leads to that number on another board',
+      { [JOB_SITE]: jobPage(JOB.replace('rowan', 'rowan-staffing')) },
+    ],
+    [
+      'the link leads to that number elsewhere',
+      { [JOB_SITE]: jobPage(JOB.replace('jobs.lever.co', 'jobs.eu.lever.co')) },
+    ],
+    ['the link names another job', { [JOB_SITE]: jobPage(JOB, 'Sales Lead') }],
+    [
+      'the site warns',
+      { [JOB_SITE]: jobPage(JOB, 'Tools Engineer', '<p>Beware of fake jobs.</p>') },
+    ],
+    [
+      'the site moved to another domain',
+      {
+        [JOB_SITE]: new Response(null, {
+          status: 302,
+          headers: { location: 'https://other.example/' },
+        }),
+      },
+    ],
+    [
+      'nobody else confirms who the employer is',
+      { [JOB_REGISTER]: html('<p>Nothing was found.</p>') },
+    ],
+    [
+      'something is found under a principle',
+      { 'watch.example.org/rowan.example': html('<p>3 entries were found for rowan.example.</p>') },
+    ],
+  ])('verifies nothing when %s', async (_n, over) => {
+    expect((await go(over)).said.verified).toBeUndefined();
+  });
+  it('a job that its board no longer lists is not verified by an old link', async () => {
+    await go();
+    now = new Date('2026-12-29T14:30:00Z');
+    const { said } = await go({ [JOB_BOARD]: [] });
+    expect(said.verified).toBeUndefined();
+    const d = await verification.currentDecision(
+      o.handle,
+      o.userId,
+      (await all()).find((l) => l.label.startsWith('Tools Engineer'))!.id,
+      deps,
+    );
+    expect(d!.standing).not.toBe('verified');
+  });
+});
+
 describe('what stays open', () => {
   const only = async (lines: string[], terms?: string[]) =>
     (await run({ [BOARD]: [post(1, 'Tools Engineer', lines, terms)] })).said;
@@ -234,7 +272,7 @@ describe('what stays open', () => {
     const unnamed = await only(GOOD.slice(1));
     expect(unnamed.verified).toBeUndefined();
     o = await env.makeTenant();
-    await approve(o);
+    await approve(o, deps);
     expect(await only(['Company: Birch Example', GOOD[1]!])).toEqual({
       eligible: 1,
       'needs.employer_differs': 1,
@@ -775,7 +813,7 @@ describe('the owner’s word', () => {
     expect(again.standing).toBe('review');
     // Later that day the pages are read again, and not taken from what the earlier reader kept.
     await env.owner.query(
-      `update lead_attempts set request_key = replace(request_key, 'page6.', 'page5.') where user_id = $1`,
+      `update lead_attempts set request_key = replace(request_key, 'page7.', 'page5.') where user_id = $1`,
       [o.userId],
     );
     now = new Date('2026-12-21T16:30:00Z');

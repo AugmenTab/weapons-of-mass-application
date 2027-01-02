@@ -9,6 +9,7 @@ Record mode is the only mode the personal app runs in. The separate commands for
 | `record` | Personal instance. Local capabilities only. |
 | `discover` | Only for the `discovery` services, and only with `WMA_HOME`. Adds `external_read`, `lead_fetch` and `scheduler_dispatch` to the local capabilities; everything else stays denied. The API and the old worker refuse to start in it. |
 | `apply` | Only for the `applications` services, and only with `WMA_HOME`. Adds `external_read`, `browser_action` and `job_board_write`; mail, accounts, models and accepting terms stay denied. The API and the old worker refuse to start in it. |
+| `read` | Only for the `evaluation` and `codex` services, and only with `WMA_HOME`. Adds `model_call` and `cli_exec`; everything else stays denied, and neither can reach the web by itself ([inference.md](inference.md)). The API and the old worker refuse to start in it. |
 | `legacy` | The original multi-tenant app, by deliberate opt-in only. It is refused when `WMA_HOME` is set, meaning a personal configuration is present. |
 | missing, empty, misspelled, other | The API and worker exit non-zero before constructing anything. Every external guard denies. |
 

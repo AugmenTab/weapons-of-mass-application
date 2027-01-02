@@ -288,9 +288,46 @@ const withoutBoard = (key: string): string | null => {
   const m = /^(ashby|greenhouse|lever)(?:-eu)?:[^/]+\/([^/]+)$/.exec(key);
   return m && `${m[1]}:${m[2]}`;
 };
+const CAREERS = /^(?:www|careers?|jobs?|join|work|hiring|apply)\.(?=[^.]+\.)/;
+/**
+ * An employer's own page for a Greenhouse posting, such as `acme.com/jobs?gh_jid=42`: the site, the
+ * name it goes by, and the number. Null when the address gives more than one number, or stands on a
+ * part of a site that somebody else may have been given, as in `acme.sites.example`.
+ */
+function ownPage(key: string): { site: string; name: string; id: string } | null {
+  const u = parse(key);
+  if (!u || !/^https?:$/.test(u.protocol) || u.port || u.username || u.password) return null;
+  if (onSharedBoard(u.href)) return null;
+  const ids = new Set<string>();
+  for (const [k, v] of u.searchParams) if (v && keptParam(k)) ids.add(v);
+  for (const p of u.pathname.split('/')) if (/^\d+$/.test(p)) ids.add(p);
+  const [id] = ids;
+  const given = [...u.searchParams.keys()].some((k) => k.toLowerCase() === 'gh_jid');
+  if (!given || ids.size !== 1 || !isAtsJobId('greenhouse', id!)) return null;
+  const site = u.hostname.toLowerCase().replace(/\.$/, '').replace(CAREERS, '');
+  const name = /^([a-z0-9-]+)\.(?:(?:com?|org|net)\.[a-z]{2}|[a-z]{2,})$/.exec(site)?.[1];
+  return name ? { site, name, id: id! } : null;
+}
+/**
+ * One posting under the employer's own address and under its board. The number has to be the same,
+ * and the site has to go by the name of the board. A number alone is never enough, and a board of
+ * the European region is not matched, since the employer's address does not say the region.
+ */
+function sameOwnPage(a: string, b: string): boolean {
+  const own = ownPage(a);
+  if (!own) return false;
+  const other = ownPage(b);
+  return other
+    ? other.site === own.site && other.id === own.id
+    : b === `greenhouse:${own.name}/${own.id}` || b === `greenhouse:${own.id}`;
+}
 /** Whether two keys are one posting. A key without a board fits its number on any board. */
 export const sameJobKey = (a: string, b: string): boolean =>
-  a === b || withoutBoard(a) === b || withoutBoard(b) === a;
+  a === b ||
+  withoutBoard(a) === b ||
+  withoutBoard(b) === a ||
+  sameOwnPage(a, b) ||
+  sameOwnPage(b, a);
 export const hasJobKey = (keys: Iterable<string>, key: string): boolean => {
   for (const k of keys) if (sameJobKey(k, key)) return true;
   return false;

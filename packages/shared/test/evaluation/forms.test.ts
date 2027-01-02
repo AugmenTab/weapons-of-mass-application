@@ -50,7 +50,13 @@ describe('what a fixed form states', () => {
       '40 hours per week.',
       [{ kind: 'workload', what: 'typical_hours', value: 40, obligation: 'required' }],
     ],
-    ['Location: Remote, US', [{ kind: 'location_badge', mode: 'remote' }]],
+    [
+      'Location: Remote, US',
+      [
+        { kind: 'location_badge', mode: 'remote' },
+        { kind: 'location', mode: 'remote', residence: { rule: 'anywhere_us' }, board: true },
+      ],
+    ],
     [
       'This role is fully remote. Ohio residents are eligible.',
       [{ kind: 'location', mode: 'remote', residence: { rule: 'including', states: ['OH'] } }],
@@ -243,7 +249,7 @@ describe('the cases the owner cares about', () => {
     );
     expect(judged(label).action).toBe('review');
   });
-  it('compares a yearly base salary with the owner’s minimum, and only says so', () => {
+  it('compares a yearly base salary with the owner’s minimum, whose published top is the most there is', () => {
     const minimum = {
       state: 'stated',
       confidence: 'documented',
@@ -262,7 +268,7 @@ describe('the cases the owner cares about', () => {
         `${FULL}\nBase salary: $120,000 - ${top} per year`,
         withPrefs(minimum),
       ).sources[0]!.findings.find((x) => x.dimension === 'compensation')!;
-    expect([at('$150,000').code, at('$150,000').effect]).toEqual(['below_minimum', 'owner_choice']);
+    expect([at('$150,000').code, at('$150,000').effect]).toEqual(['below_minimum', 'reject']);
     expect(at('$170,000').code).toBe('reaches_minimum');
   });
 });

@@ -45,7 +45,11 @@ check() {
 settings() { sed "s/AT/$1/" <<'JSON'
 { "boards": ["https://jobs.ashbyhq.com/willow"], "at": "AT",
   "employers": [{ "name": "Alder Example", "domain": "alder.example",
-    "boards": ["https://jobs.lever.co/alder"], "pages": ["https://alder.example/careers"] }],
+    "boards": ["https://jobs.lever.co/alder"], "pages": ["https://alder.example/careers"],
+    "research": [
+      { "url": "https://alder.example/about", "publisher": "employer", "kind": "about" },
+      { "url": "https://alder.example/nowhere", "publisher": "employer", "kind": "privacy" },
+      { "url": "https://news.example.org/alder", "publisher": "press", "kind": "article" }] }],
   "references": [
     { "url": "https://register.example.org/search?q={name}",
       "sentence": "{name} is an active registered company.", "shows": "registered" },

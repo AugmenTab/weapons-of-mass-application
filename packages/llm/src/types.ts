@@ -1,4 +1,4 @@
-import type { InferenceReason, LlmTokenUsage } from '@wma/shared';
+import type { InferenceReason, LlmTokenUsage, ReplyIssue } from '@wma/shared';
 import type { z } from 'zod';
 
 export type LlmUsage = LlmTokenUsage;
@@ -8,6 +8,13 @@ export interface StructuredImage {
   mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
   /** Base64, no data-URI prefix. */
   data: string;
+}
+
+/** A page that a web search really returned or opened, as the CLI reports it and not the model. */
+export interface SeenPage {
+  url: string;
+  title: string;
+  snippet: string;
 }
 
 /** What is remembered about one operation, so it can pause and resume across restarts. */
@@ -45,6 +52,23 @@ export interface StructuredRequest<T = unknown> {
   images?: StructuredImage[];
   /** The output must conform to this schema; its JSON schema is sent as the output format. */
   schema: z.ZodType<T>;
+  /**
+   * Keeps the sound parts of a reply that does not fit as a whole. Null when nothing can be kept.
+   * What it gives has to fit its own schema, and only that is stored. It has to say what is
+   * missing, so that a hole is never taken for silence.
+   */
+  salvage?: {
+    schema: z.ZodType;
+    take: (
+      reply: unknown,
+      pages: readonly SeenPage[],
+    ) => { output: unknown; issues?: ReplyIssue[] } | null;
+  };
+  /**
+   * Lets the model search the public web for this one request. Nothing private may be in it, since
+   * what it searches for leaves. No domains: the whole web.
+   */
+  search?: { domains: string[] };
   maxTokens?: number;
   /**
    * Marks the end of `system` as stable. Has no effect on the Codex CLI; kept so callers can say
@@ -70,6 +94,11 @@ export interface StructuredResponse {
   stopReason?: string | null;
   /** The model id that was used; absent from test doubles. */
   model?: string;
+  /** Processes started for this reply. Zero for one that was kept; absent from test doubles. */
+  calls?: number;
+  elapsed_ms?: number;
+  /** What was wrong with parts of the reply. */
+  issues?: ReplyIssue[];
 }
 
 /** The port the rest of the system codes against. Tests use FakeLlm. */

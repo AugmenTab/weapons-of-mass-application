@@ -717,7 +717,7 @@ async function findPossibleDuplicates(
     ? [
         ...new Set(
           (await employmentPostings(tx, tenantId, userId))
-            .filter((r) => r.key === matchKey && !r.voided)
+            .filter((r) => r.key && sameJobKey(r.key, matchKey) && !r.voided)
             .map((r) => r.opportunity_id),
         ),
       ]
@@ -816,7 +816,7 @@ async function appendRevision(
   occurred: Occurred,
   reason: string,
   deps: LedgerDeps,
-  actor: 'user' | 'import' = 'user',
+  actor: 'user' | 'import' | 'agent' = 'user',
 ): Promise<{ eventId: string; revision: number }> {
   const seq = await nextSeq(tx);
   const eventId = randomUUID();
@@ -868,6 +868,8 @@ export async function correctActivity(
   activityId: string,
   request: CorrectActivityRequest,
   deps: LedgerDeps = defaultLedgerDeps,
+  /** `agent`: WoMA added something by itself, and the owner did not write it. */
+  actor: 'user' | 'agent' = 'user',
 ): Promise<RevisionResult> {
   const input = CorrectActivityInput.parse(request);
   const { idempotency_key: key, ...rest } = input;
@@ -920,6 +922,7 @@ export async function correctActivity(
       checked.occurred!,
       input.reason,
       deps,
+      actor,
     );
     await refuseOpenAttempt(tx, handle.tenantId, userId, activity.id, activity.kind, false);
     const result: RevisionResult = {

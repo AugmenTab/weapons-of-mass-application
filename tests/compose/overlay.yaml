@@ -45,3 +45,5 @@ networks:
   db: { ipam: { config: [{ subnet: '10.213.${WOMA_CT_NET:-0}.0/28' }] } }
   front: { ipam: { config: [{ subnet: '10.213.${WOMA_CT_NET:-0}.16/28' }] } }
   outside: { internal: true, ipam: { config: [{ subnet: '10.213.${WOMA_CT_NET:-0}.32/28' }] } }
+  reading: { ipam: { config: [{ subnet: '10.213.${WOMA_CT_NET:-0}.48/28' }] } }
+  gate: { ipam: { config: [{ subnet: '10.213.${WOMA_CT_NET:-0}.64/28' }] } }

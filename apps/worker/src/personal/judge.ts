@@ -2,9 +2,17 @@ import { createHash } from 'node:crypto';
 import { boardPublicUrl } from '@wma/discovery';
 import { discovery, leads, verification } from '@wma/db';
 import { partyKey } from '@wma/shared/screening';
-import type { CheckRule } from '@wma/shared/verification';
+import { postingOf, type CheckRule } from '@wma/shared/verification';
 import { NOT_SHOWN } from './html';
-import { boardLine, formAddress, linksTo, pageReader, pageWords, readFormText } from './pages';
+import {
+  boardLine,
+  formAddress,
+  jobLinkOn,
+  linksTo,
+  pageReader,
+  pageWords,
+  readFormText,
+} from './pages';
 import { postingUrl } from '../discovery/alerts';
 import type { DiscoverDeps } from './discover';
 import type { Employer, Reference } from './settings';
@@ -18,8 +26,10 @@ import type { Employer, Reference } from './settings';
 /** Days a rule's record about an organization counts, and when it is worth reading again. */
 const KEEP = 30;
 const AGAIN = 23;
+/** Days a link to one posting counts. Its own site may take a job down sooner than its board. */
+const JOB_KEEP = 14;
 /** The version of the page reader. What an earlier one kept today is not taken for its answer. */
-const PAGES = 'page6';
+const PAGES = 'page7';
 const addDays = (day: string, n: number) =>
   new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
@@ -81,6 +91,7 @@ export const filled = (s: string, e: Employer, encode = false) =>
 
 class Judge {
   readonly today: string;
+  readonly employers: Employer[];
   readonly reader: verification.SourceReader;
   readonly deps: { now: () => Date };
   constructor(
@@ -90,7 +101,9 @@ class Judge {
   ) {
     this.deps = { now: d.now };
     this.today = d.now().toISOString().slice(0, 10);
-    const pages = d.settings.employers.flatMap((e) => [
+    // Only the owner's word says whose a board or a domain is. What a search found is for reading.
+    this.employers = d.settings.employers;
+    const pages = this.employers.flatMap((e) => [
       ...e.pages,
       ...d.settings.references.map((r) => filled(r.url, e, true)),
     ]);
@@ -164,6 +177,7 @@ class Judge {
     p: Posting,
     e: Employer,
     org: string,
+    job: { opening: string; url: string; title: string },
   ) {
     const { handle: h, userId, settings } = this.d;
     const kept = (await verification.checksByRule(h, userId, org)).filter(
@@ -179,10 +193,23 @@ class Judge {
           c.topic === topic &&
           Object.entries(about).every(([k, v]) => (c as Record<string, unknown>)[k] === v),
       );
-    if (!has('board', { tenant }) || (authority && !has('authority', { source_id: source.id }))) {
+    const posting = postingOf(job.url);
+    const listed = (await verification.checksByRule(h, userId, job.opening)).some(
+      (c) => c.topic === 'job' && c.posting === posting && c.expires_on > addDays(this.today, 7),
+    );
+    const known = has('board', { tenant }) || listed;
+    if (!known || (authority && !has('authority', { source_id: source.id }))) {
+      let one: { id: string; line: string } | null = null;
+      let whole = false;
       for (const url of e.pages) {
         const page = await this.page(lead, url);
-        if (!page || !linksTo(page.text, line)) continue;
+        if (!page) continue;
+        if (!linksTo(page.text, line)) {
+          const found = posting && jobLinkOn(page.text, posting, job.title);
+          if (found) one ??= { id: page.id, line: found };
+          continue;
+        }
+        whole = true;
         await this.record(basis, 'board-link/6', page.id, line, KEEP, {
           topic: 'board',
           organization_id: org,
@@ -197,6 +224,21 @@ class Judge {
             says: 'authorized',
           });
         break;
+      }
+      // No page links to the whole board. A link to this one posting vouches for this one posting.
+      if (!whole && one) {
+        await this.record(basis, 'job-link/1', one.id, one.line, JOB_KEEP, {
+          topic: 'job',
+          opening_id: job.opening,
+          posting,
+          says: 'listed',
+        });
+        if (authority)
+          await this.record(basis, 'job-link/1', one.id, one.line, JOB_KEEP, {
+            topic: 'authority',
+            source_id: source.id,
+            says: 'authorized',
+          });
       }
     }
     for (const r of settings.references) {
@@ -214,11 +256,11 @@ class Judge {
    * what is in the way of that, if anything.
    */
   async prepare(lead: Lead, p: Posting, basis: verification.Basis): Promise<string[]> {
-    const { handle: h, userId, settings } = this.d;
+    const { handle: h, userId } = this.d;
     const source = lead.sources.find((s) => s.id === p.source_id)!;
     const look = source.observations.find((o) => o.id === basis.observation_id)!;
     const facts = look.extraction?.body.annotations ?? [];
-    const e = settings.employers.find(
+    const e = this.employers.find(
       (x) => p.board && x.boards.some((b) => discovery.boardKey(b) === p.board),
     );
     if (!p.board || !e) return ['employer_not_set_up'];
@@ -245,18 +287,20 @@ class Judge {
       reason: `Its number on ${p.board}, a board of this employer in your settings`,
     });
     if (!opening) return ['link_is_yours'];
-    await this.organization(lead, basis, source, p, e, org);
+    const url = postingUrl(ref);
+    await this.organization(lead, basis, source, p, e, org, { opening, url, title });
 
     // That the board lists it today, as its interface said a moment ago.
     await this.go();
-    const url = postingUrl(ref);
     const { id: board } = await leads.addSource(h, userId, lead.id, {
       role: 'unknown',
       purpose: 'evidence',
       url: boardPublicUrl(b.ats, b.slug, b.region),
     });
     const text = `Listed on ${p.board}, by its public interface on ${this.today}.\nPosting ${number}: ${title}\nAddress: <${url}>`;
-    const [, posted, address] = text.split('\n');
+    const address = text.split('\n')[2];
+    // With its address, so that the words themselves say which posting they are about.
+    const posted = text.slice(text.indexOf('\n') + 1);
     const seen = await leads.observe(
       h,
       userId,
@@ -268,7 +312,7 @@ class Judge {
       },
       this.deps,
     );
-    await this.record(basis, 'listed-today/1', seen.id, posted!, 7, {
+    await this.record(basis, 'listed-today/1', seen.id, posted, 7, {
       topic: 'vacancy',
       opening_id: opening,
       says: 'open',

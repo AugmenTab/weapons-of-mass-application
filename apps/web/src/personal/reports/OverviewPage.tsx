@@ -245,7 +245,7 @@ export function CommercialPage() {
       <h2>Commercial history (private)</h2>
       <p className="muted">
         Prospects, proposals, engagements, deliveries, acceptances, payment observations and
-        experiments. Kept apart from employment reports and the weekly log; amounts are hidden
+        experiments. Kept apart from employment reports and the work-search log; amounts are hidden
         unless you include them.
       </p>
       <ReportForm scope="commercial" />

@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReportData, ReportRow } from '@wma/shared';
 import { App } from '../src/App';
 import { server } from './server';
@@ -138,7 +138,6 @@ function view(over: Partial<ReportData> = {}, extra: Record<string, unknown> = {
     filing_date: null,
     hold: false,
     live_changed: false,
-    files: [],
     revisions: [{ id: 's1', revision: 1, generated_at: data.generated_at }],
     retention: { suggested_review_after: null, reason: 'Keep it while it might be asked for.' },
     ...extra,
@@ -180,15 +179,24 @@ const record =
   };
 
 describe('report view and export (02-A, 02-E)', () => {
-  it('shows counts, undated rows and drill-down links; the export default is minimal', async () => {
+  it('shows counts, undated rows and drill-down links; the PDF is one click', async () => {
     const user = userEvent.setup();
     server.use(
       http.get('/api/reports/s1', () => HttpResponse.json(view())),
-      http.post(
-        '/api/reports/s1/exports',
-        record(201, { export_id: 'e1', files: [], replayed: false }),
-      ),
+      http.post('/api/reports/s1/download', async ({ request }) => {
+        posted.push({ url: '', body: (await request.json()) as Record<string, unknown> });
+        return new HttpResponse('file', {
+          headers: { 'Content-Disposition': 'attachment; filename="woma-x-r1.pdf"' },
+        });
+      }),
     );
+    const names: string[] = [];
+    Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => undefined });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      names.push(this.download);
+    });
     renderAt('/reports/view/s1');
     expect(
       await screen.findByRole('heading', { name: /Employment history: / }),
@@ -198,27 +206,29 @@ describe('report view and export (02-A, 02-E)', () => {
       '/ledger/activities/a1',
     );
     expect(screen.getByText(/Undated \(1\)/)).toBeInTheDocument();
-    expect(screen.getByText(/Will save: PDF\./)).toBeInTheDocument();
+    // One click hands the PDF to the browser. Nothing is kept or listed.
+    await user.click(screen.getByRole('button', { name: 'Download PDF' }));
+    await waitFor(() => expect(names).toEqual(['woma-x-r1.pdf']));
+    expect(posted[0]!.body).toEqual({
+      format: 'pdf',
+      evidence_link_ids: [],
+      accept_incomplete: false,
+    });
+    expect(screen.queryByText(/Saved files/)).toBeNull();
     // A ZIP lists evidence one by one, none chosen; a missing file cannot be chosen.
-    await user.click(screen.getByRole('checkbox', { name: 'Bundle in a ZIP' }));
+    await user.click(screen.getByText('With receipts or other files (ZIP)'));
     const pdf = screen.getByRole('checkbox', { name: /Confirmation page for Cedar Example/ });
     const gone = screen.getByRole('checkbox', { name: /Receipt for Cedar Example/ });
     expect(pdf).not.toBeChecked();
     expect(gone).toBeDisabled();
     await user.click(pdf);
-    expect(screen.getByText(/in one ZIP with 1 evidence file\./)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Save export' }));
-    await waitFor(() => expect(posted).toHaveLength(1));
-    expect(posted[0]!.body).toMatchObject({
-      formats: ['pdf'],
-      zip: true,
-      evidence_link_ids: ['l1'],
-      accept_incomplete: false,
-    });
-    expect(await screen.findByRole('status')).toHaveTextContent('Saved 0 files.');
+    await user.click(screen.getByRole('button', { name: 'Download ZIP' }));
+    await waitFor(() => expect(posted).toHaveLength(2));
+    expect(posted[1]!.body).toMatchObject({ format: 'zip', evidence_link_ids: ['l1'] });
+    click.mockRestore();
   });
 
-  it('an incomplete report needs an explicit decision before export', async () => {
+  it('an incomplete report needs an explicit decision before the download', async () => {
     const user = userEvent.setup();
     server.use(
       http.get('/api/reports/s1', () =>
@@ -231,11 +241,9 @@ describe('report view and export (02-A, 02-E)', () => {
       ),
     );
     renderAt('/reports/view/s1');
-    const save = await screen.findByRole('button', { name: 'Save export' });
+    const save = await screen.findByRole('button', { name: 'Download PDF' });
     expect(save).toBeDisabled();
-    expect(screen.queryByText(/The CSV has rows only/)).toBeNull();
-    await user.click(screen.getByRole('checkbox', { name: /CSV/ }));
-    expect(screen.getByText(/The CSV has rows only/)).toBeInTheDocument();
+    expect(screen.getByText(/A CSV has rows only/)).toBeInTheDocument();
     await user.click(screen.getByRole('checkbox', { name: /This report is incomplete/ }));
     expect(save).toBeEnabled();
   });
@@ -274,11 +282,10 @@ describe('report view and export (02-A, 02-E)', () => {
   });
 });
 
-describe('weekly selection (02-C)', () => {
+describe('work-search log (02-C)', () => {
   const candidates = [
     {
       activity_id: 'a1',
-      revision: 1,
       date: '2026-12-13',
       time: null,
       kind: 'application',
@@ -287,13 +294,9 @@ describe('weekly selection (02-C)', () => {
       organization: 'Birch, Example',
       title: 'Developer',
       state: 'selectable',
-      selected: false,
-      stale: false,
-      reviewed_assisted: false,
     },
     {
       activity_id: 'a2',
-      revision: 1,
       date: '2026-12-14',
       time: null,
       kind: 'application',
@@ -301,14 +304,10 @@ describe('weekly selection (02-C)', () => {
       mode: 'assisted',
       organization: 'Cedar Example',
       title: null,
-      state: 'needs_review',
-      selected: false,
-      stale: false,
-      reviewed_assisted: false,
+      state: 'selectable',
     },
     {
       activity_id: 'a3',
-      revision: 1,
       date: '2026-12-15',
       time: null,
       kind: 'application',
@@ -316,14 +315,10 @@ describe('weekly selection (02-C)', () => {
       mode: 'autonomous',
       organization: 'Dogwood Example',
       title: null,
-      state: 'not_creditable',
-      selected: false,
-      stale: false,
-      reviewed_assisted: false,
+      state: 'needs_review',
     },
     {
       activity_id: 'a4',
-      revision: 2,
       date: '2026-12-16',
       time: null,
       kind: 'interview',
@@ -332,53 +327,64 @@ describe('weekly selection (02-C)', () => {
       organization: 'Acorn Example',
       title: null,
       state: 'selectable',
-      selected: true,
-      stale: true,
-      reviewed_assisted: false,
     },
   ];
 
-  it('selects nothing by default, asks for review of assisted actions and reconfirms changes', async () => {
+  it('lists what the owner did in the dates, and leaves out what they untick', async () => {
     const user = userEvent.setup();
+    const asked: string[] = [];
+    let files = 0;
+    Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => undefined });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     server.use(
-      http.get('/api/reports/weeks/2026-12-13', () =>
-        HttpResponse.json({
-          week_start: '2026-12-13',
-          week_end: '2026-12-19',
+      http.get('/api/reports/log', ({ request }) => {
+        asked.push(new URL(request.url).search);
+        return HttpResponse.json({
           candidates,
           requirement: { status: 'value', value: 3 },
-        }),
+          claimant_name: 'Sample Person',
+        });
+      }),
+      http.post(
+        '/api/reports',
+        record(201, view({ warnings: [{ code: 'blank_fields', message: 'A phone is blank.' }] })),
       ),
-      http.post('/api/reports/selections', record()),
+      http.post('/api/reports/s1/download', () => {
+        files++;
+        return new HttpResponse('file');
+      }),
     );
-    renderAt('/reports/weekly?week=2026-12-13');
-    const birch = await screen.findByRole('checkbox', {
-      name: /Include Application: Birch, Example/,
-    });
-    expect(birch).not.toBeChecked();
-    expect(screen.getByText(/Selected:/).parentElement).toHaveTextContent(
-      'Selected: 0 · Number you entered: 3 · 3 more to reach it',
+    // Dates that are no whole week are fine.
+    renderAt('/reports/weekly?period=custom&start=2026-12-10&end=2026-12-17');
+    // The name of the profile stands there, and another can be typed.
+    const name = await screen.findByDisplayValue('Sample Person');
+    expect(asked).toEqual(['?start=2026-12-10&end=2026-12-17']);
+    await user.clear(name);
+    await user.type(name, 'S. Person');
+    const birch = screen.getByRole('checkbox', { name: /Include Application: Birch, Example/ });
+    expect(birch).toBeChecked();
+    expect(screen.getByText(/In the log:/)).toHaveTextContent(
+      'In the log: 3 · Number you entered: 3 per week',
     );
-    // Autonomous: no checkbox at all.
-    expect(screen.queryByRole('checkbox', { name: /Dogwood/ })).not.toBeInTheDocument();
-    const cedar = screen.getByRole('checkbox', { name: /Include Application: Cedar Example/ });
-    expect(cedar).toBeDisabled();
-    await user.click(screen.getByRole('checkbox', { name: 'I reviewed this entry' }));
-    expect(cedar).toBeEnabled();
-    await user.click(cedar);
+    // Not recorded as done by the owner: only when ticked.
+    const dogwood = screen.getByRole('checkbox', { name: /Include Application: Dogwood/ });
+    expect(dogwood).not.toBeChecked();
+    await user.click(dogwood);
+    await user.click(birch);
+    await user.click(screen.getByRole('button', { name: 'Download PDF' }));
     await waitFor(() => expect(posted).toHaveLength(1));
-    expect(posted[0]!.body).toEqual({
-      week_start: '2026-12-13',
-      activity_id: 'a2',
-      revision: 1,
-      reviewed_assisted: true,
+    expect(posted[0]!.body).toMatchObject({
+      type: 'weekly',
+      start: '2026-12-10',
+      end: '2026-12-17',
+      claimant_name: 'S. Person',
+      leave_out: ['a1'],
+      reviewed: ['a3'],
     });
-    // A selection whose record changed is not counted and must be reconfirmed at its new revision.
-    const stale = screen.getByText('Changed since selected').closest('td')!;
-    await user.click(within(stale).getByRole('button', { name: 'Reconfirm' }));
-    await waitFor(() => expect(posted).toHaveLength(2));
-    expect(posted[1]!.body).toMatchObject({ activity_id: 'a4', revision: 2 });
-    expect(screen.getByText(/never says whether a week meets any requirement/)).toBeInTheDocument();
+    // One click. What the file still lacks is said here and not in it.
+    expect(await screen.findByText('A phone is blank.')).toBeInTheDocument();
+    expect(files).toBe(1);
+    click.mockRestore();
   });
 });
 
@@ -409,7 +415,7 @@ describe('home reminders (02-C)', () => {
               week_start: '2026-12-13',
               week_end: '2026-12-19',
               requirement: { status: 'none', value: null },
-              selected: 0,
+              done: 0,
               incomplete: true,
               in_progress: false,
             },
@@ -417,7 +423,7 @@ describe('home reminders (02-C)', () => {
               week_start: '2026-12-20',
               week_end: '2026-12-26',
               requirement: { status: 'none', value: null },
-              selected: 0,
+              done: 0,
               incomplete: true,
               in_progress: true,
             },
@@ -434,7 +440,7 @@ describe('home reminders (02-C)', () => {
     expect(list).toHaveTextContent('Overdue · Filing: File the weekly claim');
     expect(screen.getByRole('link', { name: /Last week/ })).toHaveAttribute(
       'href',
-      '/reports/weekly?week=2026-12-13',
+      '/reports/weekly?period=custom&start=2026-12-13&end=2026-12-19',
     );
     await user.click(within(list).getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.getByText('No open reminders.')).toBeInTheDocument());

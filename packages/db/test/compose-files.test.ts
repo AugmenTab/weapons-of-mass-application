@@ -33,6 +33,9 @@ describe('deploy/personal', () => {
       .map((m) => m[1])
       .filter((i) => i !== '${COMPOSE_PROJECT_NAME}');
     expect([from.length, images.length]).toEqual([2, 1]);
+    expect(at('deploy/personal/Dockerfile')).toMatch(
+      /^ARG CODEX=\d+\.\d+\.\d+\nARG CODEX_SHA512=\S{88}$/m,
+    );
     for (const i of [...from, ...images]) expect(i).toMatch(/@sha256:[0-9a-f]{64}$/);
   });
   it('opens one port, on 127.0.0.1, and that is the app', () => {
@@ -47,10 +50,10 @@ describe('deploy/personal', () => {
     expect(part('x-discovery')).not.toContain('files:');
     expect(bare(compose)).not.toMatch(/docker\.sock|privileged: true|env_file/);
   });
-  it('starts with the app nothing but its database and the two clocks', () => {
+  it('starts with the app its database, the three clocks and the idle reader, and no more', () => {
     const names = [...compose.slice(compose.indexOf('\nservices:')).matchAll(/^ {2}([\w-]+):$/gm)]
       .map((m) => m[1]!)
-      .slice(0, 9);
+      .slice(0, 13);
     const always = names.filter((n) => !part(n).includes('profiles: [by-name]'));
     expect(always).toEqual([
       'setup',
@@ -58,10 +61,33 @@ describe('deploy/personal', () => {
       'init',
       'app',
       'discovery-schedule',
+      'search-schedule',
       'applications-schedule',
+      'codex',
+      'codex-gate',
     ]);
-    // Those two wait for the owner: see schedule.ts and tests/compose/basic.sh.
-    expect(names).toHaveLength(9);
+    // The clocks wait for the owner: see schedule.ts and tests/compose/basic.sh.
+    expect(names).toHaveLength(13);
+  });
+  it('keeps the sign-in of Codex apart from everything else of the owner', () => {
+    const service = (name: string) =>
+      new RegExp(`^ {2}${name}:\\n(?: {4}.*\\n| *\\n)*`, 'm').exec(compose)![0];
+    const mounts = (name: string) =>
+      service(name)
+        .match(/^ {6}- [\w-]+:\/.*$/gm)!
+        .map((m) => m.trim());
+    expect(mounts('codex')).toEqual(['- codex:/codex', '- run:/woma/run:ro']);
+    expect(bare(compose).match(/- codex:\/codex/g)).toHaveLength(1);
+    expect(service('codex')).toContain('networks: [reading, gate]');
+    for (const name of ['evaluation', 'search-schedule'])
+      expect(service(name)).toContain('<<: *evaluation');
+    expect(part('x-evaluation')).toContain('networks: [db, reading]');
+    expect(part('x-evaluation')).not.toMatch(/codex:\/|files:|db-owner|key:|access:/);
+    expect(service('codex-gate')).toContain('networks: [gate, outside]');
+    expect(service('codex-gate')).not.toMatch(/volumes:|environment:/);
+    expect(compose).toMatch(/^ {2}reading: \{ internal: true \}\n {2}gate: \{ internal: true \}$/m);
+    // Those that may run a model, and no other.
+    expect(bare(compose).match(/WMA_MODE: read\b/g)).toHaveLength(2);
   });
   it('builds once, and lets nothing into the build that it does not name', () => {
     expect(bare(compose).match(/^\s+build:/gm)).toHaveLength(1);
