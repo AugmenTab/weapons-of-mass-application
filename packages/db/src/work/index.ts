@@ -13,6 +13,8 @@ import { employmentPostings } from '../ledger/identity';
 import { heldRejections } from '../leads/rejected';
 import {
   discoveryAliases,
+  discoveryOutcomes,
+  discoveryRuns,
   employerSources,
   leadEvaluations,
   leadObservations,
@@ -35,6 +37,7 @@ type Own =
   | typeof employerSources
   | typeof workPasses
   | typeof discoveryAliases
+  | typeof discoveryOutcomes
   | typeof leads
   | typeof leadSources
   | typeof leadObservations
@@ -192,35 +195,50 @@ export async function readListings(h: TenantHandle, userId: string) {
   );
 }
 
-/** Postings that boards list, by their label, to find one again that a search only described. */
-export async function onBoards(h: TenantHandle, userId: string) {
-  return h.run((tx) =>
-    tx
-      .select({
-        key: discoveryAliases.key,
-        board: sql<string>`${discoveryAliases.board}`,
-        label: leads.label,
+/** A board that nobody could read for so long may have changed since. */
+const BOARD_DAYS = 8;
+/**
+ * Postings that have a number on a board, to find one again that a search only described. `current`
+ * says that the text is from the board itself and that its last reading went through. The number
+ * alone shows nothing of the kind: a search result can have it too.
+ */
+export async function onBoards(h: TenantHandle, userId: string, now: Date) {
+  return h.run(async (tx) => {
+    const texts = await newestTexts(tx, h, userId);
+    const last = await tx
+      .selectDistinctOn([discoveryOutcomes.source], {
+        source: discoveryOutcomes.source,
+        status: discoveryOutcomes.status,
+        at: discoveryRuns.startedAt,
       })
-      .from(discoveryAliases)
+      .from(discoveryOutcomes)
       .innerJoin(
-        leadSources,
+        discoveryRuns,
         and(
-          eq(leadSources.tenantId, discoveryAliases.tenantId),
-          eq(leadSources.id, discoveryAliases.sourceId),
+          eq(discoveryRuns.tenantId, discoveryOutcomes.tenantId),
+          eq(discoveryRuns.id, discoveryOutcomes.runId),
         ),
       )
-      .innerJoin(
-        leads,
-        and(eq(leads.tenantId, leadSources.tenantId), eq(leads.id, leadSources.leadId)),
-      )
-      .where(
-        and(
-          mine(discoveryAliases, h, userId),
-          eq(discoveryAliases.state, 'listed'),
-          isNotNull(discoveryAliases.board),
-        ),
-      ),
-  );
+      .where(mine(discoveryOutcomes, h, userId))
+      .orderBy(discoveryOutcomes.source, desc(discoveryRuns.startedAt));
+    const since = now.getTime() - BOARD_DAYS * 24 * HOUR;
+    const good = new Set(
+      last.filter((o) => o.status === 'ok' && o.at.getTime() >= since).map((o) => o.source),
+    );
+    return texts.flatMap((t) =>
+      t.key !== null && t.board !== null && t.state === 'listed'
+        ? [
+            {
+              key: t.key,
+              board: t.board,
+              label: t.label,
+              text: t.text,
+              current: t.method === 'api' && good.has(t.board),
+            },
+          ]
+        : [],
+    );
+  });
 }
 
 // Applications made before -----------------------------------------------------------------------

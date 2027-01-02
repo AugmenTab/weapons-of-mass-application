@@ -38,7 +38,7 @@ import {
   JUDGING,
   rankOf,
 } from '@wma/shared/assessment';
-import { employerKey, isBoardKey, titleKey } from '@wma/shared/same-posting';
+import { employerKey, titleKey } from '@wma/shared/same-posting';
 import { partyKey } from '@wma/shared/screening';
 import { postingUrl } from '../discovery/alerts';
 import { readEmployers } from './research/commands';
@@ -163,56 +163,87 @@ export const factsOf = (l: Listing | null) =>
     lines(l.terms),
   ]);
 
-/** The posting it counts as: the one on the employer's board, one that is here already, or itself. */
+/** The address on a board of this employer that a reading found. */
+const boardLink = (l: Listing | null, employer: string | null) =>
+  l?.same_opening.find((u) => {
+    const r = parseAtsJobUrl(u);
+    return r !== null && boardFits(r.boardSlug, employer);
+  });
+/** A place without its country, which one site adds and another does not. */
+const placeKey = (s: string) =>
+  plain(s).replace(/(?<=\S) (?:united states(?: of america)?|usa?)$/, '');
+const placesOf = (s: string) => s.split(/[;|]/).map(placeKey).filter(Boolean);
+/** The places that the text of a board states. */
+const boardPlaces = (text: string) =>
+  [...text.matchAll(/^(?:other )?locations?: (.+)$/gim)].flatMap((m) => placesOf(m[1]!));
+
+interface Known {
+  boards: { key: string; board: string; label: string; text: string }[];
+  read: { key: string; same_as: string | null; listing: unknown }[];
+}
+/**
+ * The posting it counts as. An address on the employer's board shows it, from this reading or an
+ * earlier one. Without one, title, employer and place have to agree with a single posting that no
+ * other number of this site may be as well. Whatever is left open stays a posting of its own.
+ */
 export function identify(
   l: Listing,
   own: string,
-  known: {
-    boards: { key: string; board: string; label: string }[];
-    read: { key: string; same_as: string | null; listing: unknown }[];
-  },
-): { key: string; ref: AtsJobRef | null; here: boolean } {
-  const ref = l.same_opening
-    .map(parseAtsJobUrl)
-    .find((r) => r !== null && boardFits(r.boardSlug, l.employer));
-  if (ref) return { key: atsJobKey(ref), ref, here: false };
+  known: Known,
+): { key: string; ref: AtsJobRef | null; here: boolean; link: string | null } {
+  const alone = { key: own, ref: null, here: false, link: null };
+  const at = (link: string, here: boolean) => {
+    const ref = parseAtsJobUrl(link)!;
+    return { key: atsJobKey(ref), ref, here, link };
+  };
+  const link = boardLink(l, l.employer);
+  if (link) return at(link, false);
   const title = l.title && titleKey(l.title);
   const onBoard = (label: string) => titleKey(label.replace(/ \([^()]*\)$/, ''));
-  // That it is one of a board was found out before. A reading that does not say so again changes
-  // nothing about it, unless the board has another title for that one.
-  const had = known.read.find((r) => r.key === own)?.same_as;
-  if (had && isBoardKey(had)) {
-    const there = known.boards.find((b) => b.key === had);
-    if (!there || onBoard(there.label) === title) return { key: had, ref: refOf(had), here: true };
+  // A reading that does not find the address again changes nothing about it, unless the board has
+  // another title for that one.
+  const had = known.read.find((r) => r.key === own)?.listing as Listing | null | undefined;
+  const earlier = had && boardLink(had, l.employer);
+  if (earlier) {
+    const r = at(earlier, true);
+    const there = known.boards.find((b) => b.key === r.key);
+    if (!there || onBoard(there.label) === title) return r;
   }
-  if (l.employer && title) {
-    const listed = known.boards.filter(
-      (b) =>
-        boardFits(b.board.slice(b.board.indexOf(':') + 1), l.employer) &&
-        onBoard(b.label) === title,
+  if (!l.employer || !title || !l.location) return alone;
+
+  const place = placeKey(l.location);
+  const named = known.read.filter((r) => {
+    const o = r.listing as Listing | null;
+    return (
+      r.key !== own &&
+      r.same_as &&
+      !wasApplied(r.same_as) &&
+      o?.employer &&
+      o.title &&
+      employerKey(o.employer) === employerKey(l.employer!) &&
+      titleKey(o.title) === title &&
+      // One that does not say where it is may be this one or not.
+      (!o.location || placeKey(o.location) === place)
     );
-    // Two of the same name are two jobs, and which one this is cannot be told.
-    if (listed.length === 1) return { key: listed[0]!.key, ref: null, here: true };
-    const twins = known.read.filter((r) => {
-      const o = r.listing as Listing | null;
-      return (
-        // A site that gave two numbers may mean two jobs. Only another site can have the same one.
-        siteOf(r.key) !== siteOf(own) &&
-        r.same_as &&
-        !wasApplied(r.same_as) &&
-        o?.employer &&
-        o.title &&
-        employerKey(o.employer) === employerKey(l.employer!) &&
-        titleKey(o.title) === title &&
-        (o.location ?? '') === (l.location ?? '')
-      );
-    });
-    const keys = new Set(twins.map((t) => t.same_as!));
-    const [twin] = keys;
-    if (twin && keys.size === 1)
-      return { key: twin, ref: isBoardKey(twin) ? refOf(twin) : null, here: true };
-  }
-  return { key: own, ref: null, here: false };
+  });
+  // A site that gave two numbers may mean two jobs, and then it is open which one another copy is.
+  if (named.some((r) => siteOf(r.key) === siteOf(own))) return alone;
+  const listed = known.boards.flatMap((b) => {
+    if (!boardFits(b.board.slice(b.board.indexOf(':') + 1), l.employer)) return [];
+    if (onBoard(b.label) !== title) return [];
+    const places = boardPlaces(b.text);
+    const agrees = places.length > 0 && placesOf(l.location!).every((p) => places.includes(p));
+    return agrees || !places.length ? [{ key: b.key, agrees }] : [];
+  });
+  const may = new Set([...named.map((r) => r.same_as!), ...listed.map((b) => b.key)]);
+  const [key] = may;
+  if (!key || may.size > 1) return alone;
+  if (!listed.some((b) => b.agrees) && !named.some((r) => (r.listing as Listing).location))
+    return alone;
+  // The others that count as that posting are part of the match, whatever they are called.
+  const taken = [key, ...known.read.filter((r) => r.same_as === key).map((r) => r.key)];
+  if (taken.some((k) => k !== own && siteOf(k) === siteOf(own))) return alone;
+  return { key, ref: refOf(key), here: true, link: null };
 }
 
 export const basisOf = (s: WorkSettings): string =>
@@ -419,6 +450,14 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     const newest = await work.newestNumber(h, userId);
     const points = (l: work.WebListing) =>
       pointsOf(settings, l.title, l.snippet) - ageOf(l.key, newest);
+    const known = { boards, read: await work.readListings(h, userId) };
+    /** It was put with another posting, and by what is known now that no longer holds. */
+    const misplaced = (l: work.WebListing) =>
+      l.state === 'read' &&
+      l.listing !== null &&
+      l.sameAs !== null &&
+      l.sameAs !== l.key &&
+      identify(l.listing as Listing, l.key, known).key !== l.sameAs;
     const due = all
       // A second look is for those that still count. What was never read comes first.
       .filter((l) => !looked.has(l.key))
@@ -428,14 +467,13 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
         (l) =>
           !l.readAt ||
           l.state === 'closed' ||
-          wasApplied(l.sameAs) ||
-          (l.sameAs !== null && counting.has(l.sameAs)),
+          (l.sameAs !== null && counting.has(l.sameAs)) ||
+          misplaced(l),
       )
       .sort((a, b) => Number(!!a.readAt) - Number(!!b.readAt) || points(b) - points(a))
       .slice(0, ROUND.read);
     if (!due.length) return false;
     const applied = await work.appliedTo(h, userId);
-    const known = { boards, read: await work.readListings(h, userId) };
     const found: { sighting: discovery.Sighting; settle: () => Promise<void>; main: boolean }[] =
       [];
     let end: unknown = null;
@@ -453,7 +491,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
           continue;
         }
         broken = 0;
-        const l = r.listing;
+        let l = r.listing;
         const enough = l.required.length + l.duties.length + l.terms.length >= 3;
         if (l.state === 'closed') {
           await work.settleListing(h, userId, w.key, { state: 'closed', listing: l }, now());
@@ -466,6 +504,9 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
           continue;
         }
         const same = identify(l, w.key, known);
+        // The address is kept with what was read, since a later reading may not find it again.
+        if (same.link && !l.same_opening.includes(same.link))
+          l = { ...l, same_opening: [same.link, ...l.same_opening] };
         // Only its number shows that it was applied to. What merely has the same name stays in view,
         // and the page says so there. This one is kept too, in case the application is taken back.
         const before = applied.keys.some((k) => sameJobKey(k, same.key) || sameJobKey(k, w.key));
@@ -482,11 +523,14 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
             },
             now(),
           );
+        known.read = known.read.filter((x) => x.key !== w.key);
         known.read.push({ key: w.key, same_as: same.key, listing: l });
         const again = w.state === 'read' && !wasApplied(w.sameAs);
-        const unchanged = again && factsOf(w.listing as Listing | null) === factsOf(l);
-        // The words of the board itself are here already, and newer than those of any copy.
-        const onBoard = boards.some((b) => b.key === same.key);
+        // Put apart from another posting, it needs a text of its own.
+        const apart = same.key === w.key && w.sameAs !== w.key;
+        const unchanged = again && !apart && factsOf(w.listing as Listing | null) === factsOf(l);
+        // Only words that the board itself gave, and still gives, go before those of a copy.
+        const onBoard = boards.some((b) => b.key === same.key && b.current);
         if (unchanged || onBoard || (same.here && !again)) {
           await settle();
           add('read', before ? 'applied_before' : unchanged ? 'still_open' : 'known_already');
@@ -556,7 +600,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
   };
   /** The words of a board's own interface are never replaced by what a search made of them. */
   const fresh = async (list: { sighting: discovery.Sighting }[]) => {
-    const there = new Set(boards.map((b) => b.key));
+    const there = new Set(boards.filter((b) => b.current).map((b) => b.key));
     return list.map(({ sighting: s }) => (there.has(s.key) ? { ...s, text: null } : s));
   };
 
@@ -793,7 +837,7 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
     await inference.retryPassing(h, userId, PROMPTS, now());
     for (const site of Object.keys(JOB_SITES) as JobSite[]) await search(site);
     await rejudge();
-    boards = await work.onBoards(h, userId);
+    boards = await work.onBoards(h, userId, now());
     counting = new Set(
       (await work.openings(h, userId))
         .filter((o) => o.state !== 'rejected')

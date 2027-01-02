@@ -745,6 +745,34 @@ describe('a pass', () => {
       ]);
     });
 
+    it.each([
+      ['LinkedIn first', [LI, IN, other]],
+      ['Indeed first', [IN, LI, other]],
+    ])('leave a second number of one site in view after a copy elsewhere: %s', async (_, order) => {
+      await apply('Tools Engineer', LI);
+      const all = (...urls: string[]) =>
+        codex({
+          linkedin: urls.filter((u) => u !== IN).map((u) => page(u)),
+          indeed: urls.includes(IN) ? [page(IN)] : [],
+          read: () => ({ listing: listing(), pages: [LI, IN, other].map((u) => page(u)) }),
+        });
+      for (const url of order) {
+        await go(all(url));
+        later(24);
+      }
+      const second = async () => (await seen()).find((x) => x.key === 'linkedin:7002');
+      const open = { state: 'ranked', recommendation: 'pursue' };
+      expect(await second()).toMatchObject(open);
+      expect((await second())!.maybe_same.some((x) => x.applied)).toBe(true);
+      // A later look finds that it is open which one the copy is, and shows it by itself.
+      later(24 * 6);
+      await go(all(LI, IN, other));
+      expect(await second()).toMatchObject(open);
+      const copy = (await seen()).find((x) => x.key === 'indeed:00000000000000aa');
+      expect(copy).toMatchObject({ state: 'ranked' });
+      expect(copy!.maybe_same.some((x) => x.applied)).toBe(true);
+    });
+
     it('are one when the number was applied to on either site, until that is taken back', async () => {
       const a = await apply('Tools Engineer', LI);
       const c = codex({ linkedin: [page(LI)], indeed: [page(IN)] });
@@ -827,6 +855,108 @@ describe('a pass', () => {
       const all = await seen();
       expect(all).toHaveLength(1);
       expect(all[0]!.recommendation).not.toBe('pursue');
+    });
+
+    describe('and has a number on the board of the employer', () => {
+      const BOARD = 'greenhouse:hazelexample';
+      const at = 'https://job-boards.greenhouse.io/hazelexample/jobs/42';
+      const linked = (over: Partial<Listing> = {}) => {
+        const c = codex({
+          linkedin: [page(LI)],
+          indeed: [],
+          read: () => ({
+            listing: listing({ same_opening: [at], ...over }),
+            pages: [page(LI), page(at)],
+          }),
+        });
+        return c;
+      };
+      const failing = (c: ReturnType<typeof codex>) => {
+        const run = c.port.run;
+        c.port.run = async (r) =>
+          r.search ? run(r) : (c.asked.push('assess'), { ok: false, reason: 'timeout' });
+        return c;
+      };
+      /** What a reading of the board itself leaves. */
+      const fetched = async (status: 'ok' | 'failed') => {
+        const { run } = await discovery.claimRun(o.handle, o.userId, null, { now });
+        await discovery.saveReport(
+          o.handle,
+          o.userId,
+          run!,
+          {
+            source: BOARD,
+            status,
+            detail: null,
+            sightings:
+              status === 'failed'
+                ? []
+                : [
+                    {
+                      key: `${BOARD}/42`,
+                      board: BOARD,
+                      url: at,
+                      label: 'Tools Engineer (hazelexample)',
+                      role: 'unknown',
+                      channel: 'direct',
+                      method: 'api',
+                      text: `Tools Engineer\nLocation: United States\nWorkplace type: remote\n${'Write Haskell services. '.repeat(12)}`,
+                    },
+                  ],
+          },
+          { now },
+        );
+        await discovery.finishRun(o.handle, o.userId, run!, 'finished', { now });
+      };
+      const texts = async () => {
+        const [x] = await seen();
+        const { sources } = await leads.getLead(o.handle, o.userId, x!.lead_id, { now });
+        return sources.flatMap((y) => y.observations).length;
+      };
+
+      it('is saved and waits when only a search ever saw it', async () => {
+        await go(linked());
+        expect(await seen()).toMatchObject([{ key: `${BOARD}/42`, recommendation: 'pursue' }]);
+        const had = await texts();
+        later(24 * 6);
+        // The second reading does not find the address again, and still means the same posting.
+        for (const same_opening of [[at], []]) {
+          const c = failing(linked({ terms: ON_CALL, same_opening }));
+          await go(c);
+          expect(await seen()).toMatchObject([
+            {
+              key: `${BOARD}/42`,
+              state: 'waiting',
+              changed: true,
+              recommendation: null,
+              score: null,
+            },
+          ]);
+          expect(await texts()).toBe(had + 1);
+          later(24 * 6);
+        }
+      });
+
+      it('goes by the words of the board while they are read, and no longer when that fails', async () => {
+        await go(linked());
+        await fetched('ok');
+        const c = linked();
+        await go(c);
+        const before = await seen();
+        expect(before).toMatchObject([{ state: 'ranked', changed: false }]);
+        const had = await texts();
+        later(24 * 6);
+        await go(failing(linked({ terms: ON_CALL })));
+        expect(await texts()).toBe(had);
+        expect(await seen()).toMatchObject([
+          { state: 'ranked', recommendation: before[0]!.recommendation, score: before[0]!.score },
+        ]);
+        await fetched('failed');
+        later(24 * 6);
+        await go(failing(linked({ terms: [...ON_CALL, 'Nights too.'] })));
+        expect(await texts()).toBe(had + 1);
+        expect(await seen()).toMatchObject([{ state: 'waiting', recommendation: null }]);
+      });
     });
 
     it('is the same when only case, points and order differ', async () => {
@@ -1276,12 +1406,68 @@ describe('telling postings apart', () => {
       key: `lever:hazelexample/${n}`,
       board: 'lever:hazelexample',
       label: 'Tools Engineer (hazelexample)',
+      text: 'Tools Engineer\nLocation: United States',
     }));
     expect(identify(listing(), 'linkedin:7', { boards, read: [] }).key).toBe('linkedin:7');
     expect(identify(listing(), 'linkedin:7', { boards: boards.slice(1), read: [] })).toMatchObject({
       key: 'lever:hazelexample/2',
       here: true,
     });
+  });
+  it('takes the place of a board posting into account, and needs one', () => {
+    const at = (text: string, location: string | null = 'Austin, TX') =>
+      identify(listing({ location }), 'linkedin:7', {
+        boards: [
+          {
+            key: 'lever:hazelexample/1',
+            board: 'lever:hazelexample',
+            label: 'Tools Engineer (hazelexample)',
+            text,
+          },
+        ],
+        read: [],
+      });
+    const board = { key: 'lever:hazelexample/1', here: true, ref: { atsJobId: '1' } };
+    expect(at('Location: Austin, TX')).toMatchObject(board);
+    expect(at('Location: Austin, TX, USA')).toMatchObject(board);
+    expect(at('Location: Denver, CO\nOther locations: Austin, TX; Reno, NV')).toMatchObject(board);
+    for (const [text, place] of [
+      ['Location: Denver, CO', 'Austin, TX'],
+      ['Write Haskell.', 'Austin, TX'],
+      ['Location: Austin, TX', null],
+    ] as const)
+      expect(at(text, place)).toMatchObject({ key: 'linkedin:7', here: false });
+  });
+  it('never puts two numbers of one site together, in whatever order they come', () => {
+    const [A, B, I] = ['linkedin:7001', 'linkedin:7002', 'indeed:00000000000000aa'] as const;
+    const run = (order: string[], over: Record<string, Partial<Listing>> = {}) => {
+      const read: { key: string; same_as: string | null; listing: unknown }[] = [];
+      // The second round is what a later look at each of them finds.
+      for (const key of [...order, ...order]) {
+        const l = listing(over[key]);
+        const same = identify(l, key, { boards: [], read });
+        const had = read.findIndex((r) => r.key === key);
+        if (had >= 0) read.splice(had, 1);
+        read.push({ key, same_as: same.key, listing: l });
+      }
+      return Object.fromEntries(read.map((r) => [r.key, r.same_as]));
+    };
+    for (const order of [
+      [A, I, B],
+      [B, I, A],
+      [I, A, B],
+      [I, B, A],
+      [A, B, I],
+      [B, A, I],
+    ])
+      expect(run(order)).toEqual({ [A]: A, [B]: B, [I]: I });
+    expect(new Set(Object.values(run([A, I]))).size).toBe(1);
+    // In another city the second one is no rival.
+    expect(run([A, I, B], { [B]: { location: 'Denver, CO' } })).toEqual({ [A]: A, [I]: A, [B]: B });
+    // An address on the board of the employer does show that two numbers are one posting.
+    const same_opening = ['https://job-boards.greenhouse.io/hazelexample/jobs/42'];
+    const both = run([A, B], { [A]: { same_opening }, [B]: { same_opening } });
+    expect(new Set(Object.values(both))).toEqual(new Set(['greenhouse:hazelexample/42']));
   });
   it('reads the newest first, as far as a number tells', () => {
     expect(ageOf('linkedin:4000000000', 4_000_000_000)).toBe(0);
