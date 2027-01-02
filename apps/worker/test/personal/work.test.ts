@@ -937,25 +937,55 @@ describe('a pass', () => {
         }
       });
 
-      it('goes by the words of the board while they are read, and no longer when that fails', async () => {
+      it('is saved at the first reading of a copy when the board no longer answers', async () => {
+        await fetched('ok');
+        await go(codex({}));
+        expect(await seen()).toMatchObject([{ key: `${BOARD}/42`, state: 'ranked' }]);
+        later(1);
+        await fetched('failed');
+        later(24);
+        await go(failing(linked({ terms: ON_CALL, same_opening: [] })));
+        expect(await texts()).toBe(2);
+        expect(await seen()).toMatchObject([
+          { key: `${BOARD}/42`, state: 'waiting', recommendation: null, score: null },
+        ]);
+      });
+
+      it.each([
+        ['its last reading failed', 6, () => fetched('failed')],
+        ['nobody read it for too long', 9, async () => {}],
+      ])('goes by the words of the board until %s', async (_, days, lose) => {
         await go(linked());
         await fetched('ok');
-        const c = linked();
-        await go(c);
+        await go(linked());
         const before = await seen();
         expect(before).toMatchObject([{ state: 'ranked', changed: false }]);
         const had = await texts();
+        // While the board is read, its words count, and not what a search makes of a copy.
         later(24 * 6);
         await go(failing(linked({ terms: ON_CALL })));
         expect(await texts()).toBe(had);
         expect(await seen()).toMatchObject([
           { state: 'ranked', recommendation: before[0]!.recommendation, score: before[0]!.score },
         ]);
-        await fetched('failed');
-        later(24 * 6);
-        await go(failing(linked({ terms: [...ON_CALL, 'Nights too.'] })));
+        // Then the very same reading counts, although it was there before.
+        await lose();
+        later(24 * days);
+        await go(failing(linked({ terms: ON_CALL })));
         expect(await texts()).toBe(had + 1);
-        expect(await seen()).toMatchObject([{ state: 'waiting', recommendation: null }]);
+        const waits = { state: 'waiting', changed: true, recommendation: null, score: null };
+        expect(await seen()).toMatchObject([waits]);
+        // Once it is the text that counts, the same again adds nothing.
+        later(24 * 6);
+        const c = failing(linked({ terms: ON_CALL }));
+        await go(c);
+        expect(await texts()).toBe(had + 1);
+        expect(await seen()).toMatchObject([waits]);
+        // The board is believed again as soon as it is read.
+        await fetched('ok');
+        await go(linked({ terms: ON_CALL }));
+        expect(await texts()).toBe(had + 2);
+        expect(await seen()).toMatchObject([{ state: 'ranked', score: before[0]!.score }]);
       });
     });
 

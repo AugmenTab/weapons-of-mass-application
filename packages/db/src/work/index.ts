@@ -198,9 +198,9 @@ export async function readListings(h: TenantHandle, userId: string) {
 /** A board that nobody could read for so long may have changed since. */
 const BOARD_DAYS = 8;
 /**
- * Postings that have a number on a board, to find one again that a search only described. `current`
- * says that the text is from the board itself and that its last reading went through. The number
- * alone shows nothing of the kind: a search result can have it too.
+ * Postings that have a number on a board, to find one again that a search only described. `by_board`
+ * says that the text is from the board itself, and `current` that its last reading went through too.
+ * The number alone shows nothing of the kind: a search result can have it too.
  */
 export async function onBoards(h: TenantHandle, userId: string, now: Date) {
   return h.run(async (tx) => {
@@ -233,6 +233,7 @@ export async function onBoards(h: TenantHandle, userId: string, now: Date) {
               board: t.board,
               label: t.label,
               text: t.text,
+              by_board: t.method === 'api',
               current: t.method === 'api' && good.has(t.board),
             },
           ]

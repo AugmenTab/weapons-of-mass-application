@@ -528,10 +528,15 @@ export async function runWork(d: WorkDeps): Promise<WorkResult> {
         const again = w.state === 'read' && !wasApplied(w.sameAs);
         // Put apart from another posting, it needs a text of its own.
         const apart = same.key === w.key && w.sameAs !== w.key;
-        const unchanged = again && !apart && factsOf(w.listing as Listing | null) === factsOf(l);
+        // While the board was read, what a search said was noted here and not saved. Once the board no
+        // longer answers, it is saved also when it says just the same. After that it is the text.
+        const text = boards.find((b) => b.key === same.key);
+        const unsaved = !!text?.by_board && !text.current;
+        const unchanged =
+          again && !apart && !unsaved && factsOf(w.listing as Listing | null) === factsOf(l);
         // Only words that the board itself gave, and still gives, go before those of a copy.
-        const onBoard = boards.some((b) => b.key === same.key && b.current);
-        if (unchanged || onBoard || (same.here && !again)) {
+        const onBoard = !!text?.current;
+        if (unchanged || onBoard || (same.here && !again && !unsaved)) {
           await settle();
           add('read', before ? 'applied_before' : unchanged ? 'still_open' : 'known_already');
           continue;
